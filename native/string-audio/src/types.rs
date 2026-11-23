@@ -31,7 +31,7 @@ impl Track {
 }
 
 /// A stretch of one song played over and over: from `start` seconds to `end` (or the song's
-/// end), as the JS player's loops. Shorter than half a second counts as no loop.
+/// end). A stretch shorter than one second counts as no loop.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LoopRange {
     pub start: f64,
@@ -105,7 +105,12 @@ pub enum Event {
     /// The end is near: the engine is about to ask what follows (`left` seconds remain).
     NearEnd { track: Track, left: f64 },
     /// This song couldn't be opened, or broke while playing.
-    Failed { track: Track, error: String },
+    Failed {
+        track: Track,
+        error: String,
+        /// Opening the selected song failed and the engine cut the active decks.
+        selection: bool,
+    },
     /// The last song ended and nothing followed.
     Stopped,
     /// Sound goes to this output now (at the start, and after the device changed).
@@ -129,6 +134,8 @@ pub struct Status {
     pub key: Option<u64>,
     /// Seconds into it.
     pub position: f64,
+    /// Cumulative seconds the mixer actually jumped back at loop boundaries.
+    pub loop_offset: f64,
     /// Its length, when known.
     pub duration: Option<f64>,
     pub playing: bool,
@@ -143,9 +150,15 @@ pub(crate) enum Command {
         start: bool,
     },
     Resume,
+    Toggle,
+    RewindPaused,
     Pause,
     Stop,
     Seek(f64),
+    SeekTrack {
+        key: u64,
+        position: f64,
+    },
     Volume(f32),
     Mute(bool),
     Crossfade(f64),

@@ -52,11 +52,12 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     );
     controls.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.;
-        if ui::seg(ui, "RECORD", !lyrics).clicked() {
-            v.views.overlay = Some(Overlay::Record);
-        }
-        if ui::seg(ui, "LYRICS", lyrics).clicked() {
-            v.views.overlay = Some(Overlay::Lyrics);
+        // the same dark segmented switch as the Library page's, its chosen side lit with a soft glow
+        let current = if lyrics { "lyrics" } else { "record" };
+        match crate::ui::panel::seg(ui, &[("record", "Record"), ("lyrics", "Lyrics")], current, t) {
+            Some("record") => v.views.overlay = Some(Overlay::Record),
+            Some("lyrics") => v.views.overlay = Some(Overlay::Lyrics),
+            _ => {}
         }
         let (b, _) = ui.allocate_exact_size(vec2(30., 26.), egui::Sense::hover());
         if ui::icon_btn(ui, b, "down", "Close Now Playing", false, t).clicked() {
@@ -160,17 +161,12 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                         }
                     });
                 }
-                "more" => {
-                    egui::Popup::menu(&resp).show(|ui| {
-                        if ui.button("Show in songs").clicked() {
-                            v.jump_current();
-                            ui.close();
-                        }
-                        if ui.button("Play next").clicked() {
-                            v.s.insert(v.player, std::slice::from_ref(&song.id), false);
-                            ui.close();
-                        }
-                    });
+                "more" if resp.clicked() => {
+                    ui::menus::track_menu(
+                        vec![song.id.clone()],
+                        resp.rect.left_bottom(),
+                        ui::menus::Origin::none(),
+                    );
                 }
                 _ => {}
             }

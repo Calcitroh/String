@@ -15,7 +15,13 @@ use std::{
     time::{Duration, Instant},
 };
 use string_core::stats::{Listening, PeriodKind, PeriodKind::*, Unit};
-use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK};
+use windows::{
+    Win32::Globalization::{
+        GetUserPreferredUILanguages, MUI_LANGUAGE_NAME, U_ZERO_ERROR, ULOC_FULLNAME_CAPACITY,
+        uloc_addLikelySubtags,
+    },
+    core::{PCSTR, PWSTR},
+};
 
 const KINDS: [(PeriodKind, &str, &str, &str); 5] = [
     (Day, "day", "Today", "Yesterday"),
@@ -47,23 +53,112 @@ fn duration(seconds: f64, short: bool) -> String {
 }
 
 fn week_start() -> Weekday {
-    let mut buf = [0u16; 4];
-    // A null locale name reads the user's Windows regional preference (Monday = 0).
-    if unsafe { GetLocaleInfoEx(None, LOCALE_IFIRSTDAYOFWEEK, Some(&mut buf)) } > 0 {
-        [
-            Weekday::Mon,
-            Weekday::Tue,
-            Weekday::Wed,
-            Weekday::Thu,
-            Weekday::Fri,
-            Weekday::Sat,
-            Weekday::Sun,
-        ]
-        .get(buf[0].saturating_sub(48) as usize)
-        .copied()
-        .unwrap_or(Weekday::Mon)
-    } else {
-        Weekday::Mon
+    let (mut count, mut size) = (0, 0);
+    let language = unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, None, &mut size)
+            .ok()
+            .and_then(|()| {
+                let mut names = vec![0; size as usize];
+                GetUserPreferredUILanguages(
+                    MUI_LANGUAGE_NAME,
+                    &mut count,
+                    Some(PWSTR(names.as_mut_ptr())),
+                    &mut size,
+                )
+                .ok()?;
+                let first = names.split(|&c| c == 0).next().filter(|s| !s.is_empty())?;
+                String::from_utf16(first).ok()
+            })
+    };
+    week_start_for_language(language.as_deref().unwrap_or("en-US"))
+}
+
+// The web view uses CLDR week data. Windows ICU supplies the likely territory for a
+// language-only tag and decodes Unicode locale extensions, but its week table can be older.
+fn week_start_for_language(language: &str) -> Weekday {
+    let Ok(input) = std::ffi::CString::new(language) else {
+        return Weekday::Mon;
+    };
+    let mut status = U_ZERO_ERROR;
+    let mut output = [0u8; ULOC_FULLNAME_CAPACITY as usize];
+    let len = unsafe {
+        uloc_addLikelySubtags(
+            PCSTR(input.as_ptr().cast()),
+            PCSTR(output.as_mut_ptr()),
+            output.len() as i32,
+            &mut status,
+        )
+    };
+    if status.0 > 0 || len < 0 || len as usize >= output.len() {
+        return Weekday::Mon;
+    }
+    let Ok(locale) = std::str::from_utf8(&output[..len as usize]) else {
+        return Weekday::Mon;
+    };
+    let (base, keywords) = locale.split_once('@').unwrap_or((locale, ""));
+    let keyword = |name: &str| {
+        keywords
+            .split(';')
+            .filter_map(|s| s.split_once('='))
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v)
+    };
+    if let Some(first) = keyword("fw")
+        .filter(|s| s.len() == 3)
+        .and_then(|s| s.parse::<Weekday>().ok())
+    {
+        return first;
+    }
+    if keyword("calendar") == Some("iso8601") {
+        return Weekday::Mon;
+    }
+
+    let is_region = |s: &str| {
+        (s.len() == 2 && s.bytes().all(|c| c.is_ascii_alphabetic()))
+            || (s.len() == 3 && s.bytes().all(|c| c.is_ascii_digit()))
+    };
+    let region = keyword("rg")
+        .and_then(|s| s.strip_suffix("zzzz"))
+        .filter(|s| is_region(s))
+        .or_else(|| {
+            language
+                .split('-')
+                .skip(1)
+                .take_while(|s| s.len() > 1)
+                .find(|s| is_region(s))
+        })
+        .or_else(|| {
+            base.rsplit_once('_')
+                .map(|(_, region)| region)
+                .filter(|s| is_region(s))
+        })
+        // Older Windows ICU leaves its Quechua name (quz) unexpanded. CLDR maps quz to qu-Latn-PE.
+        .unwrap_or(if base.split('_').next() == Some("quz") {
+            "PE"
+        } else {
+            "001"
+        });
+    // Non-Monday territories (including aliases), generated with Intl.Locale weekInfo,
+    // ICU 78.2 / CLDR 48, for und-AA through und-ZZ and und-000 through und-999.
+    match region.to_ascii_uppercase().as_str() {
+        "MV" | "462" => Weekday::Fri,
+        "AF" | "BH" | "DJ" | "DZ" | "EG" | "IQ" | "IR" | "JO" | "KW" | "LY" | "OM" | "QA"
+        | "SD" | "SY" | "004" | "012" | "048" | "262" | "364" | "368" | "400" | "414" | "434"
+        | "512" | "634" | "729" | "736" | "760" | "818" => Weekday::Sat,
+        "AG" | "AS" | "BD" | "BR" | "BS" | "BT" | "BU" | "BW" | "BZ" | "CA" | "CO" | "DM"
+        | "DO" | "ET" | "GT" | "GU" | "HK" | "HN" | "ID" | "IL" | "IN" | "IS" | "JM" | "JP"
+        | "JT" | "KE" | "KH" | "KR" | "LA" | "MH" | "MI" | "MM" | "MO" | "MT" | "MX" | "MZ"
+        | "NI" | "NP" | "NT" | "PA" | "PE" | "PH" | "PK" | "PR" | "PT" | "PU" | "PY" | "PZ"
+        | "RH" | "SA" | "SG" | "SV" | "TH" | "TT" | "TW" | "UM" | "US" | "VE" | "VI" | "WK"
+        | "WS" | "YD" | "YE" | "ZA" | "ZW" | "016" | "028" | "044" | "050" | "064" | "072"
+        | "076" | "084" | "104" | "116" | "124" | "158" | "170" | "212" | "214" | "222" | "230"
+        | "231" | "316" | "320" | "340" | "344" | "352" | "356" | "360" | "376" | "388" | "392"
+        | "404" | "410" | "418" | "446" | "470" | "484" | "508" | "524" | "536" | "558" | "581"
+        | "584" | "586" | "591" | "600" | "604" | "608" | "620" | "630" | "682" | "702" | "710"
+        | "716" | "720" | "764" | "780" | "840" | "850" | "862" | "882" | "886" | "887" => {
+            Weekday::Sun
+        }
+        _ => Weekday::Mon,
     }
 }
 struct Bucket {
@@ -399,7 +494,7 @@ fn periods(ui: &mut Ui, v: &mut View<'_>, snapshot: &Snapshot) {
             p.rect(
                 r,
                 0,
-                if selected { v.tint.ink(0.06) } else { PANEL },
+                if selected { v.tint.ink(0.06) } else { STATS_PANEL },
                 (1., border),
                 StrokeKind::Inside,
             );
@@ -461,9 +556,11 @@ fn periods(ui: &mut Ui, v: &mut View<'_>, snapshot: &Snapshot) {
         });
     ui.add_space(14.);
 }
+/// Stats' panels and tiles sit a shade darker than the other pages' panels, so the white bars carry the page.
+const STATS_PANEL: egui::Color32 = egui::Color32::from_rgb(8, 8, 10);
 fn panel() -> egui::Frame {
     egui::Frame::new()
-        .fill(PANEL)
+        .fill(STATS_PANEL)
         .stroke((1., HAIR2))
         .inner_margin(egui::Margin::symmetric(21, 19))
 }
@@ -573,12 +670,10 @@ fn rank_row(ui: &mut Ui, v: &mut View<'_>, i: usize, item: &Rank, max: f64) -> b
         w,
         4.,
     );
-    p.rect_filled(bar, 2, RAISED);
-    p.rect_filled(
-        bar.with_max_x(x + w * (item.seconds / max.max(0.1)) as f32),
-        2,
-        v.tint.ink(if text { 0.7 } else { 0.35 }),
-    );
+    p.rect_filled(bar, 2, PANEL2);
+    let fill = bar.with_max_x(x + w * (item.seconds / max.max(0.1)) as f32);
+    ui::glow(p, fill, 2., 8., v.tint.ink(if text { 0.3 } else { 0.12 }));
+    p.rect_filled(fill, 2, v.tint.ink(if text { 0.75 } else { 0.35 }));
     if item.key.is_some() {
         response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -590,35 +685,40 @@ fn rank_row(ui: &mut Ui, v: &mut View<'_>, i: usize, item: &Rank, max: f64) -> b
         false
     }
 }
+fn phone_note(phone: &serde_json::Value) -> String {
+    let plays = phone["plays"].as_u64().unwrap_or(0);
+    let noun = if plays == 1 { "play" } else { "plays" };
+    let mut note = format!(
+        "Phone listening comes from Navidrome on this PC: {plays} {noun} counted, as whole songs"
+    );
+    if let Some(at) = phone["at"].as_i64().filter(|&at| at > 0) {
+        let elapsed = Local::now().timestamp_millis().saturating_sub(at).max(0);
+        let minutes = (elapsed + 30_000) / 60_000;
+        let ago = match minutes {
+            0 => "just now".into(),
+            1..60 => format!("{minutes} min ago"),
+            _ => format!("{} h ago", (minutes + 30) / 60),
+        };
+        note.push_str(&format!(" · checked {ago}"));
+    }
+    if phone["error"].as_str().is_some_and(|s| !s.is_empty()) {
+        note.push_str(" · couldn't read it last time");
+    }
+    note.push_str(" ·");
+    note
+}
 struct PhoneSummary {
-    found: bool,
+    show_status: bool,
     note: String,
     users: Vec<(String, String)>,
 }
 impl PhoneSummary {
     fn read(v: &View<'_>) -> Self {
         let phone = v.s.field("phone");
-        let plays = phone["plays"].as_u64().unwrap_or(0);
-        let noun = if plays == 1 { "play" } else { "plays" };
-        let mut note = format!(
-            "Phone listening comes from Navidrome on this PC: {plays} {noun} counted, as whole songs"
-        );
-        if let Some(at) = phone["at"].as_i64().filter(|&at| at > 0) {
-            let elapsed = Local::now().timestamp_millis().saturating_sub(at).max(0);
-            let minutes = (elapsed + 30_000) / 60_000;
-            let ago = match minutes {
-                0 => "just now".into(),
-                1..60 => format!("{minutes} min ago"),
-                _ => format!("{} h ago", (minutes + 30) / 60),
-            };
-            note.push_str(&format!(" ? checked {ago}"));
-        }
-        if phone["error"].as_str().is_some_and(|s| !s.is_empty()) {
-            note.push_str(" ? couldn't read it last time");
-        }
-        note.push_str(" ?");
+        let read_failed = phone["error"].as_str().is_some_and(|s| !s.is_empty());
+        let note = phone_note(phone);
         Self {
-            found: phone["found"] == true,
+            show_status: phone["found"] == true || read_failed,
             note,
             users: v.views.stats.phone_users.clone(),
         }
@@ -626,7 +726,7 @@ impl PhoneSummary {
 }
 fn phone(ui: &mut Ui, v: &mut View<'_>, summary: &PhoneSummary) {
     let enabled = v.s.setting("phoneStats") != false;
-    if enabled && !summary.found {
+    if enabled && !summary.show_status {
         return;
     }
     let chosen = v.s.setting("phoneUser").as_str().unwrap_or("").to_owned();
@@ -650,7 +750,7 @@ fn phone(ui: &mut Ui, v: &mut View<'_>, summary: &PhoneSummary) {
             ui.add_space(8.);
             if selected.is_none() {return;}
         }
-        let (note, action) = if enabled { (summary.note.as_str(), "stop counting") } else { ("Phone listening isn't counted ?", "count it") };
+        let (note, action) = if enabled { (summary.note.as_str(), "stop counting") } else { ("Phone listening isn't counted ·", "count it") };
         ui.horizontal_wrapped(|ui| {
             ui.label(mono(note,11.).color(FAINT)).on_hover_text("Navidrome reports a song after it has played about halfway, so a phone play counts as the whole song.");
             if ui.link(mono(action,11.).color(MUTED)).clicked() {
@@ -663,5 +763,40 @@ fn phone(ui: &mut Ui, v: &mut View<'_>, summary: &PhoneSummary) {
     if v.views.stats.reveal_phone {
         group.response.scroll_to_me(Some(egui::Align::Max));
         v.views.stats.reveal_phone = false;
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::*;
+    #[test]
+    fn week_uses_the_reference_territory_boundaries() {
+        let cases = [
+            ("is-IS", Weekday::Sun),
+            ("ar-AE", Weekday::Mon),
+            ("is", Weekday::Sun),
+            ("dv-MV", Weekday::Fri),
+            ("zh-Hant", Weekday::Sun),
+            ("quz", Weekday::Sun),
+            ("en-US-u-fw-mon", Weekday::Mon),
+            ("ar-AE-u-rg-uszzzz", Weekday::Sun),
+            ("ar-EG-u-ca-iso8601", Weekday::Mon),
+        ];
+        assert_eq!(
+            cases.map(|(tag, _)| week_start_for_language(tag)),
+            cases.map(|(_, day)| day)
+        );
+    }
+    #[test]
+    fn week_follows_the_display_language() {
+        assert_eq!(week_start_for_language("en-GB"), Weekday::Mon);
+        assert_eq!(week_start_for_language("en-US"), Weekday::Sun);
+        assert_eq!(week_start_for_language("ar-EG"), Weekday::Sat);
+    }
+
+    #[test]
+    fn phone_status_uses_middle_dots_before_the_check_error_and_link() {
+        let phone = serde_json::json!({"plays":1,"at":Local::now().timestamp_millis(),"error":"unavailable"});
+        assert!(phone_note(&phone).ends_with(" · checked just now · couldn't read it last time ·"));
     }
 }

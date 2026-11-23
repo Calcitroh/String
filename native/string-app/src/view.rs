@@ -24,6 +24,7 @@ pub struct Views {
     pub query: String,
     pub search_focus: bool,
     pub selection: Selection,
+    pub artist_popular_selection: Selection,
     pub toast: Toast,
     pub adding_playlist: bool,
     pub playlist_name: String,
@@ -41,6 +42,7 @@ pub struct ListCache {
     pub ids: Ids,
 }
 pub struct View<'a> {
+    pub(crate) adds: &'a crate::add_work::Input,
     pub platform: &'a mut crate::platform::Platform,
     pub s: &'a mut Session,
     pub player: &'a Player,
@@ -62,6 +64,7 @@ impl View<'_> {
         self.views.overlay = None;
         self.views.queue = false;
         self.views.selection = Default::default();
+        self.views.artist_popular_selection = Default::default();
         self.views.filter.clear();
         self.views.cache = None;
         self.s
@@ -135,9 +138,11 @@ impl View<'_> {
     pub fn volume(&mut self, n: f32) {
         let n = n.clamp(0., 1.);
         self.s.set_field("vol", n.into());
-        self.s.set_field("muted", false.into());
+        if n > 0. {
+            self.s.set_field("muted", false.into());
+        }
         self.player.set_volume(n);
-        self.player.set_muted(self.force_mute);
+        self.player.set_muted(self.force_mute || self.s.muted());
     }
     pub fn mute(&mut self) {
         let value = !self.s.muted();
@@ -154,23 +159,9 @@ impl View<'_> {
         self.s.queue_changed(self.player);
     }
     pub fn add_path(&mut self, path: std::path::PathBuf) {
-        let key = if path.is_dir() {
-            "roots"
-        } else if path.is_file() {
-            "files"
-        } else {
-            self.views.toast.set("This path does not exist.");
-            return;
-        };
-        let p = path.to_string_lossy().into_owned();
-        let mut values = self.s.field(key).as_array().cloned().unwrap_or_default();
-        if !values
-            .iter()
-            .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(&p)))
-        {
-            values.push(p.into());
-            self.s.set_field(key, values.into());
+        // Checked on the add worker, then added with the pickers' rules (add_work::Adds::poll).
+        if !self.adds.window_path(path) {
+            self.views.toast.set("String could not take more songs.");
         }
-        self.scan.requested = true;
     }
 }

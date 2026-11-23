@@ -9,9 +9,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::deck::{Feeder, UNKNOWN};
-use crate::mixer::{Cmd, Evt, FLAG_PLAYING, FLAG_SONG, Handover, Link, Position};
+use crate::mixer::{Cmd, Evt, FLAG_NO_OUTPUT, FLAG_PLAYING, FLAG_SONG, Handover, Link, Position};
 use crate::source::Source;
 use crate::types::{Command, Config, Event, Host, LoopRange, Status, Track};
+
+mod preload;
+use preload::Preload;
 
 /// Songs that fail in a row before the engine stops trying the next one.
 const MAX_FAILURES: u32 = 5;
@@ -25,6 +28,21 @@ struct Song {
     /// The source's sample rate and playable length in its frames.
     rate: u32,
     frames: Option<u64>,
+    /// The last explicit load or seek, in case the output is lost before it renders it.
+    request: Option<RequestedPosition>,
+}
+
+struct RequestedPosition {
+    deck: usize,
+    era: u32,
+    seconds: f64,
+}
+
+struct Selecting {
+    track: Track,
+    from: f64,
+    /// On natural advance the old song still owns the queue until its successor starts.
+    after_end: Option<i64>,
 }
 
 impl Song {
@@ -44,6 +62,9 @@ enum Next {
 }
 
 pub(crate) struct Engine {
+    preload: Preload,
+    /// Next was explicitly selected (or the old deck ended) before its open returned.
+    selecting: Option<Selecting>,
     host: Box<dyn Host>,
     config: Config,
     feeders: [Feeder; 2],
@@ -54,6 +75,8 @@ pub(crate) struct Engine {
     last_handle: u32,
     /// Decks the mixer has let go of (nothing plays or waits on them).
     free: [bool; 2],
+    /// Ignore callbacks from before a deck was reloaded or sought on the engine thread.
+    assignments: [u32; 2],
     /// The deck and song the engine takes as current.
     cur: Option<usize>,
     current: Option<u32>,
@@ -76,6 +99,8 @@ impl Engine {
     ) -> Engine {
         let rate = feeders[0].rate();
         let mut e = Engine {
+            preload: Preload::new(Source::open),
+            selecting: None,
             host,
             config,
             feeders,
@@ -85,6 +110,7 @@ impl Engine {
             songs: HashMap::new(),
             last_handle: 0,
             free: [true, true],
+            assignments: [0; 2],
             cur: None,
             current: None,
             playing: false,
@@ -104,8 +130,12 @@ impl Engine {
     }
 
     fn send(&mut self, cmd: Cmd) {
-        // the ring holds 256: the mixer takes them every few milliseconds
-        let _ = self.link.cmds.push(cmd);
+        // The mixer takes commands every device period, or on the engine thread while asleep.
+        if self.link.cmds.push(cmd).is_ok()
+            && let Some((deck, era)) = cmd.assignment()
+        {
+            self.assignments[deck] = era;
+        }
     }
 
     fn send_volume(&mut self) {
@@ -121,9 +151,21 @@ impl Engine {
         self.playing
     }
 
+    #[cfg(test)]
+    pub fn set_preload_opener(
+        &mut self,
+        open: impl Fn(&std::path::Path) -> Result<Source, crate::Error> + Send + Sync + 'static,
+    ) {
+        self.preload = Preload::new(open);
+    }
+
+    pub fn offline(&mut self) {
+        self.preload.wait = true;
+    }
+
     /// Frames wait for room in a ring (the mixer drops stale ones soon): pump again soon.
     pub fn busy(&self) -> bool {
-        self.busy
+        self.playing && self.busy
     }
 
     /// Tells the host something from outside the engine (the output changed).
@@ -136,14 +178,37 @@ impl Engine {
         match cmd {
             Command::Play { track, from, start } => {
                 self.failures = 0;
-                self.play(track, from, start);
+                if self.preload.is_for(&track.path)
+                    || self.next_track().is_some_and(|t| t.path == track.path)
+                {
+                    self.select_preload(track, from, start);
+                    return;
+                }
+                self.send(Cmd::Selecting);
+                let fade = if from > 0.0 { self.frames(f.play) } else { 0 };
+                self.play(track, from, start.then_some(fade), None);
             }
             Command::Resume => {
-                if self.current.is_some() && !self.playing {
+                if (self.current.is_some() || self.selecting.is_some()) && !self.playing {
                     let fade = self.frames(f.play);
                     self.send(Cmd::Transport { play: true, fade });
                     self.playing = true;
                 }
+            }
+            Command::Toggle => {
+                self.command(if self.playing {
+                    Command::Pause
+                } else {
+                    Command::Resume
+                });
+            }
+            Command::RewindPaused => {
+                self.playing = false;
+                self.send(Cmd::Transport {
+                    play: false,
+                    fade: 0,
+                });
+                self.seek(0.);
             }
             Command::Pause => {
                 if self.playing {
@@ -153,18 +218,18 @@ impl Engine {
                 }
             }
             Command::Stop => {
-                let out = self.frames(f.pause);
-                self.send(Cmd::Disarm);
-                for d in 0..2 {
-                    self.send(Cmd::Release { deck: d, out });
-                }
-                self.playing = false;
-                self.cur = None;
-                self.current = None;
-                self.next = None;
-                self.loop_deck = None;
+                self.preload.clear();
+                self.stop(self.frames(f.pause));
             }
             Command::Seek(secs) => self.seek(secs),
+            Command::SeekTrack { key, position } => {
+                // The engine and callback can observe a handover on different turns.
+                if self.song().is_some_and(|s| s.track.key == key)
+                    && status(&self.position, None).key == Some(key)
+                {
+                    self.seek(position);
+                }
+            }
             Command::Volume(v) => {
                 self.config.volume = v.clamp(0.0, 1.0);
                 if v > 0.0 {
@@ -195,36 +260,69 @@ impl Engine {
         }
     }
 
+    fn stop(&mut self, out: u32) {
+        for d in 0..2 {
+            self.send(Cmd::Release { deck: d, out });
+        }
+        if out == 0 {
+            self.send(Cmd::Transport {
+                play: false,
+                fade: 0,
+            });
+        }
+        self.playing = false;
+        self.cur = None;
+        self.current = None;
+        self.selecting = None;
+        self.next = None;
+        self.loop_deck = None;
+        self.songs.clear();
+    }
+
     fn new_handle(&mut self) -> u32 {
         self.last_handle = self.last_handle.wrapping_add(1).max(1);
         self.last_handle
     }
 
-    fn open(&mut self, track: &Track) -> Option<Source> {
-        match Source::open(&track.path) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                self.host.event(Event::Failed {
-                    track: track.clone(),
-                    error: e.to_string(),
-                });
-                None
+    /// Plays from the requested position with the given fade-in, or cues paused.
+    fn play(&mut self, track: Track, from: f64, fade_in: Option<u32>, loop_end: Option<i64>) {
+        self.preload.clear();
+        self.selecting = None;
+        let source = match Source::open(&track.path) {
+            Ok(source) => source,
+            Err(error) => {
+                self.failed_selection(&track, fade_in.is_some(), error);
+                return;
             }
-        }
+        };
+        self.load_source(source, track, from, fade_in, loop_end);
     }
 
-    /// Plays `track` from `from` seconds now (or makes it ready, paused).
-    fn play(&mut self, track: Track, from: f64, start: bool) {
-        let Some(source) = self.open(&track) else {
-            self.failures += 1;
-            if start
-                && self.failures < MAX_FAILURES
-                && let Some(next) = self.host.next_after(&track)
-            {
-                self.play(next, 0.0, true);
-            }
-            return;
-        };
+    fn select_preload(&mut self, track: Track, from: f64, start: bool) {
+        // A manual skip can refer to the open in flight, or a source already
+        // decoded into a deck. Its worker also owns the warm MP3 index.
+        self.stop(if self.playing {
+            self.frames(self.config.fades.seek_out)
+        } else {
+            0
+        });
+        self.preload.request(&track.path);
+        self.selecting = Some(Selecting {
+            track,
+            from,
+            after_end: None,
+        });
+        self.playing = start;
+    }
+
+    fn load_source(
+        &mut self,
+        source: Source,
+        track: Track,
+        from: f64,
+        fade_in: Option<u32>,
+        loop_end: Option<i64>,
+    ) {
         let info = source.info();
         let deck = self
             .cur
@@ -238,14 +336,12 @@ impl Engine {
         let era = match self.feeders[deck].load(source, handle, track.key, from_frame, false) {
             Ok(g) => g,
             Err(e) => {
-                self.host.event(Event::Failed {
-                    track,
-                    error: e.to_string(),
-                });
+                self.failed_selection(&track, fade_in.is_some(), e);
                 return;
             }
         };
         let keep = self.current;
+        self.failures = 0;
         self.songs.retain(|h, _| Some(*h) == keep);
         self.songs.insert(
             handle,
@@ -253,40 +349,70 @@ impl Engine {
                 track,
                 rate: info.rate,
                 frames: info.frames,
+                request: Some(RequestedPosition {
+                    deck,
+                    era,
+                    seconds: from_frame as f64 / info.rate as f64,
+                }),
             },
         );
         // whatever waited on the other deck belonged to the song before (the mixer lets it go)
         self.next = None;
         self.loop_deck = None;
         self.asked = false;
-        let f = self.config.fades;
-        let fade_in = if from_frame > 0 {
-            self.frames(f.play)
-        } else {
-            0
-        };
-        let out = self.frames(f.seek_out);
+        let out = self.frames(self.config.fades.seek_out);
         self.send(Cmd::Replace {
             deck,
             era,
             out,
-            in_: fade_in,
+            in_: fade_in.unwrap_or(0),
+            loop_rewind: loop_end.map_or(0., |end| {
+                (end - self.feeders[deck].out_pos(from_frame)) as f64 / self.rate as f64
+            }),
         });
         self.cur = Some(deck);
         self.current = Some(handle);
         self.free[deck] = false;
-        if start {
-            self.send(Cmd::Transport {
-                play: true,
-                fade: fade_in,
-            });
-            self.playing = true;
-        }
+        self.playing = fade_in.is_some();
+        self.send(Cmd::Transport {
+            play: self.playing,
+            fade: fade_in.unwrap_or(0),
+        });
         self.fill();
+    }
+
+    fn failed_selection(&mut self, track: &Track, start: bool, error: crate::Error) {
+        self.stop(0);
+        self.host.event(Event::Failed {
+            track: track.clone(),
+            error: error.to_string(),
+            selection: true,
+        });
+        // A failed paused cue never reached the end of the queue.
+        if !start {
+            return;
+        }
+        self.failures += 1;
+        if self.failures < MAX_FAILURES
+            && let Some(next) = self.host.next_after(track)
+        {
+            self.play(next, 0.0, Some(0), None);
+        } else {
+            self.host.event(Event::Stopped);
+        }
     }
 
     fn song(&self) -> Option<&Song> {
         self.songs.get(&self.current?)
+    }
+
+    fn next_track(&self) -> Option<&Track> {
+        match self.next.as_ref()? {
+            Next::Want(track) => Some(track),
+            Next::Chained { handle } | Next::Armed { handle } => {
+                self.songs.get(handle).map(|s| &s.track)
+            }
+        }
     }
 
     fn active_loop(&self) -> Option<(f64, f64)> {
@@ -300,10 +426,23 @@ impl Engine {
             (None, None) => return None,
         };
         let start = lp.start.max(0.0);
-        (end - start >= 0.5).then_some((start, end))
+        (end - start >= 1.).then_some((start, end))
     }
 
     fn seek(&mut self, secs: f64) {
+        if let Some(pending) = &mut self.selecting {
+            if pending.after_end.is_none() {
+                pending.from = secs;
+            } else if let Some(song) = self.song() {
+                self.play(
+                    song.track.clone(),
+                    secs,
+                    self.playing.then(|| self.frames(self.config.fades.seek_in)),
+                    None,
+                );
+            }
+            return;
+        }
         let (Some(deck), Some(h), Some(song)) = (self.cur, self.current, self.song()) else {
             return;
         };
@@ -333,6 +472,11 @@ impl Engine {
         };
         match era {
             Ok(era) => {
+                self.songs.get_mut(&h).unwrap().request = Some(RequestedPosition {
+                    deck,
+                    era,
+                    seconds: frame as f64 / rate as f64,
+                });
                 let f = self.config.fades;
                 let (out, in_) = (self.frames(f.seek_out), self.frames(f.seek_in));
                 self.send(Cmd::Seek {
@@ -346,14 +490,32 @@ impl Engine {
             Err(e) => self.host.event(Event::Failed {
                 track,
                 error: e.to_string(),
+                selection: false,
             }),
         }
     }
 
     fn set_loop(&mut self, range: Option<LoopRange>) {
+        if let Some(pending) = &mut self.selecting
+            && pending.after_end.is_none()
+        {
+            pending.track.loop_range = range;
+            return;
+        }
         let Some(h) = self.current else { return };
         if let Some(song) = self.songs.get_mut(&h) {
             song.track.loop_range = range;
+        }
+        if let Some(end) = self.selecting.as_ref().and_then(|p| p.after_end) {
+            if let Some((start, _)) = self.active_loop() {
+                self.play(
+                    self.songs[&h].track.clone(),
+                    start,
+                    self.playing.then(|| self.frames(self.config.fades.loop_in)),
+                    Some(end),
+                );
+            }
+            return;
         }
         // whatever waits (a next song, the old loop's start) is made ready again
         self.drop_next();
@@ -391,6 +553,7 @@ impl Engine {
             _ => {}
         }
         self.next = None;
+        self.preload.clear();
         true
     }
 
@@ -400,22 +563,33 @@ impl Engine {
         let Some(track) = self.song().map(|s| s.track.clone()) else {
             return;
         };
+        if let Some(pending) = &mut self.selecting {
+            // The mixer drained the old deck while the speculative open was blocked.
+            if let Some(next) = self.host.next_after(&track) {
+                self.preload.request(&next.path);
+                pending.track = next;
+            } else {
+                self.play(track, 0., None, None);
+                self.host.event(Event::Stopped);
+            }
+            return;
+        }
         if self.active_loop().is_some() {
             return;
         }
-        let made = match &self.next {
-            Some(Next::Armed { handle } | Next::Chained { handle }) => self
-                .songs
-                .get(handle)
-                .map(|s| (s.track.key, s.track.path.clone())),
-            Some(Next::Want(_)) | None => None,
-        };
         if !self.asked && self.next.is_none() {
             return;
         }
         let want = self.host.next_after(&track);
-        let same = made.is_some() && want.as_ref().map(|t| (t.key, t.path.clone())) == made;
+        let same = self
+            .next_track()
+            .zip(want.as_ref())
+            .is_some_and(|(a, b)| a.key == b.key && a.path == b.path);
         if same && !redo {
+            if matches!(self.next, Some(Next::Want(_))) {
+                // The same open still serves the queue, with its latest loop settings.
+                self.next = want.map(Next::Want);
+            }
             return;
         }
         if self.drop_next() {
@@ -425,8 +599,30 @@ impl Engine {
 
     /// One round of the engine's work: the mixer's news, decoding, what's due.
     pub fn pump(&mut self) {
-        while let Ok(e) = self.link.events.pop() {
-            self.on_mixer(e);
+        while let Ok((deck, assignment, e)) = self.link.events.pop() {
+            // A seek may supersede a release, but the same song really did start.
+            let heard_current =
+                matches!(e, Evt::Started { handle } if self.current == Some(handle));
+            if self.assignments[deck] == assignment || heard_current {
+                self.on_mixer(deck, e);
+            }
+        }
+        if self.selecting.is_some()
+            && let Some(result) = self.preload.poll()
+        {
+            let Selecting { track, from, .. } = self.selecting.take().unwrap();
+            self.preload.clear();
+            match result {
+                Ok(source) => {
+                    let fade = if from > 0. {
+                        self.frames(self.config.fades.play)
+                    } else {
+                        0
+                    };
+                    self.load_source(source, track, from, self.playing.then_some(fade), None);
+                }
+                Err(error) => self.failed_selection(&track, self.playing, error),
+            }
         }
         self.fill();
         self.plan();
@@ -450,14 +646,18 @@ impl Engine {
                 self.host.event(Event::Failed {
                     track,
                     error: err.to_string(),
+                    selection: false,
                 });
             }
         }
     }
 
-    fn on_mixer(&mut self, e: Evt) {
+    fn on_mixer(&mut self, deck: usize, e: Evt) {
         match e {
-            Evt::Current { deck } => {
+            Evt::Current => {
+                if self.current.is_none() {
+                    return;
+                }
                 self.cur = Some(deck);
                 self.free[deck] = false;
                 if self.loop_deck == Some(deck) {
@@ -495,7 +695,7 @@ impl Engine {
                     self.host.event(Event::Ended { track });
                 }
             }
-            Evt::Freed { deck } => {
+            Evt::Freed => {
                 self.free[deck] = true;
                 if self.loop_deck == Some(deck) {
                     self.loop_deck = None;
@@ -511,14 +711,42 @@ impl Engine {
                 }
                 self.feeders[deck].clear();
             }
-            Evt::Finished { handle } => {
-                self.playing = false;
-                self.next = None;
-                self.host.event(Event::Stopped);
-                // ready again at the start, paused (as the JS player's stop at the end)
-                if let Some(track) = self.songs.get(&handle).map(|s| s.track.clone()) {
-                    self.cur = None;
-                    self.play(track, 0.0, false);
+            Evt::Finished { handle, end } => {
+                if self.current != Some(handle) {
+                    return;
+                }
+                let Some(track) = self.song().map(|s| s.track.clone()) else {
+                    return;
+                };
+                if let Some((start, _)) = self.active_loop() {
+                    self.play(
+                        track,
+                        start,
+                        self.playing.then(|| self.frames(self.config.fades.loop_in)),
+                        Some(end),
+                    );
+                    return;
+                }
+                // The mixer exhausted its frames before a successor was ready. Honor the
+                // answer we already got (including skips past bad files and the failure cap).
+                let next = match self.next.take() {
+                    Some(Next::Want(t)) => Some(t),
+                    Some(Next::Chained { handle } | Next::Armed { handle }) => {
+                        self.songs.get(&handle).map(|s| s.track.clone())
+                    }
+                    None if !self.asked => self.host.next_after(&track),
+                    None => None,
+                };
+                if let Some(next) = next {
+                    self.preload.request(&next.path);
+                    self.selecting = Some(Selecting {
+                        track: next,
+                        from: 0.,
+                        after_end: Some(end),
+                    });
+                } else {
+                    self.play(track, 0.0, None, None);
+                    self.host.event(Event::Stopped);
                 }
             }
         }
@@ -570,7 +798,12 @@ impl Engine {
             self.make_ready(c, t);
         }
         if held {
-            if self.feeders[c].chained().is_none() {
+            // Keep the resampler open for an exact join while there is audio in reserve.
+            // If the next file is late, flush the current song's tail before the ring drains.
+            let waiting = matches!(self.next, Some(Next::Want(_)));
+            if self.feeders[c].chained().is_none()
+                && (!waiting || self.feeders[c].buffered_frames() <= self.rate as usize / 20)
+            {
                 self.feeders[c].finish();
             }
             self.fill();
@@ -586,17 +819,30 @@ impl Engine {
         // a crossfade needs the other deck free; a chain needs nothing
         let other = 1 - c;
         let wants_crossfade = x > 0.0 && track.key != cur_key && long(cur_len);
+        self.preload.request(&track.path);
         if wants_crossfade && !self.free[other] {
             return;
         }
-        let Some(source) = self.open(&track) else {
-            self.failures += 1;
-            self.next = if self.failures < MAX_FAILURES {
-                self.host.next_after(&track).map(Next::Want)
-            } else {
-                None
-            };
+        let Some(result) = self.preload.poll() else {
             return;
+        };
+        let source = match result {
+            Ok(source) => source,
+            Err(error) => {
+                self.preload.clear();
+                self.host.event(Event::Failed {
+                    track: track.clone(),
+                    error: error.to_string(),
+                    selection: false,
+                });
+                self.failures += 1;
+                self.next = if self.failures < MAX_FAILURES {
+                    self.host.next_after(&track).map(Next::Want)
+                } else {
+                    None
+                };
+                return;
+            }
         };
         let info = source.info();
         let next_len = info.frames.map(|f| f as f64 / info.rate as f64);
@@ -606,12 +852,14 @@ impl Engine {
             track: track.clone(),
             rate: info.rate,
             frames: info.frames,
+            request: None,
         };
         let source = if crossfade {
             source
         } else {
             match self.feeders[c].chain(source, handle, track.key) {
                 Ok(()) => {
+                    self.preload.clear();
                     self.songs.insert(handle, song);
                     self.next = Some(Next::Chained { handle });
                     return;
@@ -621,14 +869,17 @@ impl Engine {
         };
         // another rate, or a crossfade: the other deck
         if !self.free[other] {
+            self.preload.keep(source);
             return;
         }
+        self.preload.clear();
         let era = match self.feeders[other].load(source, handle, track.key, 0, !crossfade) {
             Ok(g) => g,
             Err(e) => {
                 self.host.event(Event::Failed {
                     track,
                     error: e.to_string(),
+                    selection: false,
                 });
                 self.next = None;
                 return;
@@ -689,7 +940,7 @@ impl Engine {
     }
 
     /// The output's rate changed (another device): what played starts again where it was.
-    pub fn resync(&mut self, rate: u32) {
+    pub fn resync(&mut self, rate: u32, rendered_eras: [u32; 2]) {
         let st = status(&self.position, None);
         self.rate = rate;
         for f in &mut self.feeders {
@@ -700,9 +951,20 @@ impl Engine {
         self.next = None;
         self.loop_deck = None;
         self.asked = false;
-        if let Some(track) = self.song().map(|s| s.track.clone()) {
-            let playing = self.playing;
-            self.play(track, st.position, playing);
+        if self.selecting.is_none()
+            && let Some(song) = self.song()
+        {
+            let position = song
+                .request
+                .as_ref()
+                .filter(|r| (r.era.wrapping_sub(rendered_eras[r.deck]) as i32) > 0)
+                .map_or(st.position, |r| r.seconds);
+            self.play(
+                song.track.clone(),
+                position,
+                self.playing.then(|| self.frames(self.config.fades.play)),
+                None,
+            );
         }
     }
 }
@@ -722,6 +984,7 @@ pub(crate) fn status(position: &Position, now_ns: Option<u64>) -> Status {
     let mut position = w[2] as f64 / rate;
     if let Some(now) = now_ns
         && playing
+        && w[1] & FLAG_NO_OUTPUT == 0
     {
         position += (now as f64 - w[5] as f64) / 1e9;
     }
@@ -731,6 +994,7 @@ pub(crate) fn status(position: &Position, now_ns: Option<u64>) -> Status {
     Status {
         key: Some(w[0]),
         position: position.max(0.0),
+        loop_offset: f64::from_bits(w[6]),
         duration,
         playing,
     }

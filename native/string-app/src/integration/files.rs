@@ -81,11 +81,20 @@ impl Files {
                 "The Recycle Bin is unavailable in smoke mode",
             ));
         }
-        if !path.is_absolute() || !song_path(path) {
+        if !path.is_absolute() || !recyclable_song(path) {
             return Err(io::Error::other("A full path to a song file is required"));
         }
         files::recycle(path)
     }
+}
+
+pub(crate) fn recyclable_song(path: &Path) -> bool {
+    // The library can play WebM video containers. Only audio types may go to the bin.
+    song_path(path)
+        && !path
+            .extension()
+            .unwrap_or_default()
+            .eq_ignore_ascii_case("webm")
 }
 
 fn song_path(path: &Path) -> bool {
@@ -104,11 +113,6 @@ impl View<'_> {
     }
     pub fn pick_songs(&mut self) {
         self.platform.picker = Some(LibraryPicker::Songs);
-    }
-    pub fn reveal(&mut self, path: &Path) {
-        if let Err(e) = self.platform.files().reveal(path) {
-            self.views.toast.set(e.to_string());
-        }
     }
     pub fn open_web_link(&mut self, url: &str) {
         if let Err(e) = self.platform.files().open_web_link(url) {

@@ -5,6 +5,7 @@ mod snapshot;
 use crate::{Fields, queue::Queue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(from = "SavedState")]
@@ -24,20 +25,77 @@ struct SavedState {
     fields: Fields,
 }
 impl From<SavedState> for State {
-    fn from(mut saved: SavedState) -> Self {
+    fn from(saved: SavedState) -> Self {
         let mut fields = Self::default().fields;
-        for key in ["set", "sort"] {
-            if let Some(Value::Object(base)) = fields.get_mut(key)
-                && let Some(Value::Object(values)) = saved.fields.remove(key)
-            {
-                base.extend(values);
+        merge_fields(&mut fields, saved.fields);
+        for key in ["roots", "files"] {
+            if let Some(paths) = fields[key].as_array_mut() {
+                paths.retain(Value::is_string);
             }
         }
-        fields.extend(saved.fields);
+        if let Some(playlists) = fields["playlists"].as_array_mut() {
+            playlists.retain(Value::is_object);
+            // Reserve even later IDs before assigning replacements. Keep the first owner of a
+            // duplicate ID, so existing references still address the same playlist.
+            let mut reserved: HashSet<String> = playlists
+                .iter()
+                .filter_map(|p| p["id"].as_str().map(str::to_owned))
+                .collect();
+            let mut seen = HashSet::new();
+            let mut serial = 0;
+            for playlist in playlists {
+                // A legacy row with neither field is preserved but never offered for ID-based actions.
+                if (playlist.get("id").is_some() || playlist.get("name").is_some())
+                    && !playlist["id"]
+                        .as_str()
+                        .is_some_and(|id| !id.is_empty() && seen.insert(id.to_owned()))
+                {
+                    loop {
+                        serial += 1;
+                        let id = format!("recovered-{serial}");
+                        if reserved.insert(id.clone()) {
+                            playlist["id"] = id.into();
+                            break;
+                        }
+                    }
+                }
+                if !playlist["items"].is_array() {
+                    playlist["items"] = json!([]);
+                }
+                if playlist.get("name").is_some_and(|v| !v.is_string()) {
+                    playlist["name"] = "".into();
+                }
+            }
+        }
+        // These optional settings use the absence of a saved value for their individual defaults.
+        if let Some(settings) = fields["set"].as_object_mut() {
+            settings.retain(|key, value| match key.as_str() {
+                "lyricsOnline" | "phoneStats" | "look" | "translate" | "updates"
+                | "iconCreditSeen" => value.is_boolean(),
+                "phoneUser" | "tint" | "trLang" | "trModel" => value.is_string(),
+                _ => true,
+            });
+        }
         Self {
             v: saved.v,
             queue: saved.queue,
             fields,
+        }
+    }
+}
+// The known defaults describe the expected kinds. Preserve extension keys at every level.
+fn merge_fields(base: &mut Fields, saved: Fields) {
+    for (key, value) in saved {
+        match base.get_mut(&key) {
+            Some(Value::Object(fields)) => {
+                if let Value::Object(values) = value {
+                    merge_fields(fields, values);
+                }
+            }
+            Some(default) if std::mem::discriminant(default) != std::mem::discriminant(&value) => {}
+            _ => {
+                base.insert(key, value);
+            }
         }
     }
 }

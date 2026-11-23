@@ -1,8 +1,11 @@
 //! The Duplicates page: songs the library has more than once. For each, play the copies, pick the one to keep and
 //! tick the ones to drop, then hide those in String or move them to the Recycle Bin. Either way the kept copy takes
 //! over their likes, plays, loops, listening time and playlist places.
+mod bin;
+mod files;
 use super::settings::plural;
 use crate::{
+    playback::Session,
     services::{self, Event, Task},
     theme::*,
     ui::{
@@ -15,16 +18,20 @@ use chrono::Local;
 use egui::{
     Align, Context, Layout, Rect, Sense, Stroke, StrokeKind, Ui, pos2, text::LayoutJob, vec2,
 };
+use files::{Checked, Pair, Stamp};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
     sync::{LazyLock, Mutex, MutexGuard},
+};
+use string_core::{
+    library::{Library, Track, native_path},
+    state::State as Saved,
 };
 use string_extras::{
     duplicates::{
         CopyToMerge, Disposition, DuplicateGroup, duplicates, forget_not_same, mark_not_same,
-        merge_copy, unhide_all,
+        merge_copy, still_copies, unhide_all,
     },
     edit::display_names,
 };
@@ -38,7 +45,19 @@ struct Copy {
     sound: String,
     title: String,
     artist: String,
+    duration: f64,
     size: u64,
+    stamp: Option<Stamp>,
+}
+impl Copy {
+    fn unchanged(&self, old: &Self) -> bool {
+        self.stamp.is_some()
+            && self.stamp == old.stamp
+            && self.path == old.path
+            && self.title == old.title
+            && self.artist == old.artist
+            && self.duration == old.duration
+    }
 }
 struct Group {
     found: DuplicateGroup,
@@ -46,18 +65,51 @@ struct Group {
     artists: String,
 }
 /// What the list was made from: a change to any of it means looking again.
-type Basis = (usize, Option<i64>, usize, usize);
-/// How each file of a plan fared on its way to the Recycle Bin.
-type Moved = Vec<Result<(), String>>;
+type Basis = (u64, u64);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Intent {
+    Hide,
+    Ask,
+    Recycle,
+}
+
+type FileCheck = Result<Checked, (Problem, HashSet<String>)>;
+
+struct Problem {
+    ids: Vec<String>,
+    reason: String,
+}
+#[derive(Default)]
+struct Progress {
+    next: usize,
+    moved: usize,
+    merged_ids: HashSet<String>,
+    failed: Vec<String>,
+}
+struct Recycling {
+    active: CopyToMerge,
+    original_drop: Track,
+    progress: Progress,
+    task: Task<(Checked, Result<(), String>)>,
+}
 #[derive(Default)]
 pub struct State {
     groups: Vec<Group>,
+    locations: [Value; 2],
     basis: Option<Basis>,
-    looking: Option<(Basis, Task<Vec<DuplicateGroup>>)>,
+    look_number: u64,
+    looking: Option<(Basis, Task<Vec<Group>>)>,
     keep: Vec<String>,
     drop: HashSet<String>,
     pub ask: bool,
-    recycling: Option<(Vec<CopyToMerge>, Task<Moved>)>,
+    ctx: Option<Context>,
+    checking: Option<(Intent, Basis, Task<FileCheck>)>,
+    unticked: HashSet<String>,
+    reread: HashSet<String>,
+    awaiting_scan: bool,
+    recycling: Option<Recycling>,
+    skipped: Vec<String>,
 }
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
 pub fn state() -> MutexGuard<'static, State> {
@@ -76,13 +128,8 @@ fn megabytes(bytes: u64) -> String {
 fn count(v: &View<'_>, field: &str) -> usize {
     v.s.field(field).as_object().map_or(0, |m| m.len())
 }
-fn basis(v: &View<'_>) -> Basis {
-    (
-        v.s.library.tracks.len(),
-        v.s.library.saved,
-        count(v, "hidden"),
-        count(v, "notDupes"),
-    )
+fn basis(s: &Session) -> Basis {
+    (s.generation, s.plays_revision)
 }
 /// "N songs hidden from String · show them again", for this page and the Library page.
 pub fn hidden_note(ui: &mut Ui, v: &mut View<'_>) {
@@ -119,13 +166,42 @@ fn apart_note(ui: &mut Ui, v: &mut View<'_>) {
         "list them again",
     ) {
         forget_not_same(&mut v.s.state);
+        v.s.generation += 1;
         v.s.state_dirty = true;
     }
 }
 impl State {
-    fn look(&mut self, ctx: &Context, v: &View<'_>) {
-        let (lib, state) = (v.s.library.clone(), v.s.state.clone());
-        self.looking = Some((basis(v), Task::run(ctx, move |_| duplicates(&lib, &state))));
+    fn refresh(&mut self, ctx: &Context, s: &Session) {
+        let current = basis(s);
+        if self.awaiting_scan || self.checking.is_some() || self.recycling.is_some() {
+            return;
+        }
+        if self.ask && self.basis != Some(current) {
+            self.refuse(self.changed());
+        }
+        if let Some((_, task)) = &self.looking
+            && let Some(groups) = task.poll()
+        {
+            let (revision, _) = self.looking.take().unwrap();
+            if revision == current {
+                self.basis = Some(revision);
+                self.take(groups);
+            }
+        }
+        if self.looking.is_none() && self.basis != Some(current) {
+            self.look(ctx, s);
+        }
+    }
+    fn look(&mut self, ctx: &Context, s: &Session) {
+        self.locations = ["roots", "files"].map(|key| s.field(key).clone());
+        self.ctx = Some(ctx.clone());
+        self.look_number += 1;
+        self.basis = None;
+        let (lib, state) = (s.library.clone(), s.state.clone());
+        self.looking = Some((
+            basis(s),
+            Task::run(ctx, move |_| Self::groups(&lib, &state)),
+        ));
     }
     /// The copies surely the same as the kept one are ticked; "maybe" ones wait for the person.
     fn tick(&mut self, gi: usize) {
@@ -138,12 +214,31 @@ impl State {
         for c in &g.copies {
             self.drop.remove(&c.id);
         }
-        self.drop
-            .extend(g.found.suggested_drops(keep).map(str::to_owned));
+        self.drop.extend(
+            g.found
+                .suggested_drops(keep)
+                .filter(|id| !self.unticked.contains(*id))
+                .map(str::to_owned),
+        );
     }
-    fn take(&mut self, found: Vec<DuplicateGroup>, v: &View<'_>) {
-        let tracks: HashMap<_, _> = v.s.library.tracks.iter().map(|t| (t.id(), t)).collect();
-        self.groups = found
+    fn choose_keep(&mut self, group: usize, id: String) {
+        // Even if the group disappears and later returns, this file was explicitly kept.
+        self.unticked.insert(id.clone());
+        self.keep[group] = id;
+        self.tick(group);
+    }
+    fn choose_drop(&mut self, id: String, selected: bool) {
+        if selected {
+            self.unticked.remove(&id);
+            self.drop.insert(id);
+        } else {
+            self.drop.remove(&id);
+            self.unticked.insert(id);
+        }
+    }
+    fn groups(lib: &Library, state: &Saved) -> Vec<Group> {
+        let tracks: HashMap<_, _> = lib.tracks.iter().map(|t| (t.id(), t)).collect();
+        duplicates(lib, state)
             .into_iter()
             .filter_map(|found| {
                 let copies = found
@@ -151,8 +246,8 @@ impl State {
                     .iter()
                     .map(|id| {
                         let t = tracks.get(id)?;
-                        let path = std::path::Path::new(&t.path);
-                        let names = display_names(&v.s.state, t);
+                        let path = native_path(&t.path);
+                        let names = display_names(state, t);
                         let kbps = if t.tags.duration > 0. && t.size > 0 {
                             (t.size as f64 * 8. / t.tags.duration / 1000.).round() as u64
                         } else {
@@ -180,7 +275,9 @@ impl State {
                             ),
                             title: names.title,
                             artist: names.artist,
+                            duration: t.tags.duration,
                             size: t.size,
+                            stamp: Stamp::seen(t),
                         })
                     })
                     .collect::<Option<Vec<_>>>()?;
@@ -196,29 +293,167 @@ impl State {
                     copies,
                 })
             })
-            .collect();
-        self.keep = self.groups.iter().map(|g| g.copies[0].id.clone()).collect();
-        self.drop.clear();
-        for gi in 0..self.groups.len() {
-            self.tick(gi);
-        }
+            .collect()
     }
-    fn plan(&self, v: &View<'_>) -> Vec<CopyToMerge> {
-        let tracks: HashMap<_, _> = v.s.library.tracks.iter().map(|t| (t.id(), t)).collect();
-        let mut plan = vec![];
-        for (g, keep) in self.groups.iter().zip(&self.keep) {
-            let Some(k) = tracks.get(keep) else { continue };
-            for c in &g.copies {
-                if c.id != *keep
-                    && self.drop.contains(&c.id)
-                    && let Some(d) = tracks.get(&c.id)
-                    && let Some(copy) = CopyToMerge::new(k, d)
-                {
-                    plan.push(copy);
+    fn take(&mut self, groups: Vec<Group>) {
+        let previous = std::mem::replace(&mut self.groups, groups);
+        let keepers = std::mem::take(&mut self.keep);
+        let drops = std::mem::take(&mut self.drop);
+        let mut invalidated = false;
+        let mut old = HashMap::new();
+        for (group, keep) in previous.iter().zip(&keepers) {
+            for c in &group.copies {
+                old.insert(&c.id, (c, keep));
+            }
+        }
+        for gi in 0..self.groups.len() {
+            let group = &self.groups[gi];
+            let old_keepers: HashSet<_> = group
+                .copies
+                .iter()
+                .filter_map(|c| old.get(&c.id).map(|(_, k)| *k))
+                .collect();
+            let keeper = group.copies.iter().find(|c| {
+                old_keepers.contains(&c.id)
+                    && old
+                        .get(&c.id)
+                        .is_some_and(|(before, _)| c.unchanged(before))
+            });
+            let reviewed = old_keepers.len() == 1 && keeper.is_some();
+            let keep = &keeper.unwrap_or(&group.copies[0]).id;
+            self.keep.push(keep.clone());
+            self.tick(gi);
+            for c in &self.groups[gi].copies {
+                if let Some((before, was_keep)) = old.get(&c.id) {
+                    self.drop.remove(&c.id);
+                    if reviewed
+                        && **was_keep == self.keep[gi]
+                        && c.unchanged(before)
+                        && drops.contains(&c.id)
+                    {
+                        self.drop.insert(c.id.clone());
+                    } else if drops.contains(&c.id) {
+                        invalidated = true;
+                    }
+                } else if !old_keepers.is_empty() && !reviewed {
+                    self.drop.remove(&c.id);
                 }
             }
         }
-        plan
+        self.drop.retain(|id| !self.unticked.contains(id));
+        if invalidated {
+            services::notice("A reviewed pair changed. Its removal was unticked.");
+        }
+    }
+    fn changed(&self) -> Problem {
+        Problem {
+            ids: self.drop.iter().cloned().collect(),
+            reason: "The song list changed. Review the copies and tick them again.".into(),
+        }
+    }
+    fn refuse(&mut self, problem: Problem) {
+        for id in problem.ids {
+            self.drop.remove(&id);
+            self.unticked.insert(id);
+        }
+        self.ask = false;
+        self.basis = None;
+        services::notice(problem.reason);
+        if let Some(ctx) = &self.ctx {
+            ctx.request_repaint();
+        }
+    }
+    fn plan(&self, s: &Session, intent: Intent) -> Result<Vec<Pair>, Problem> {
+        if self.basis != Some(basis(s)) || self.locations_removed(s, None) {
+            return Err(self.changed());
+        }
+        let tracks: HashMap<_, _> = s.library.tracks.iter().map(|t| (t.id(), t)).collect();
+        let mut plan = vec![];
+        let mut refused = vec![];
+        let mut reason = None;
+        for (g, keep) in self.groups.iter().zip(&self.keep) {
+            let Some(k) = g.copies.iter().find(|c| &c.id == keep) else {
+                return Err(self.changed());
+            };
+            for d in g.copies.iter().filter(|c| self.drop.contains(&c.id)) {
+                let pair = tracks
+                    .get(keep)
+                    .zip(tracks.get(&d.id))
+                    .filter(|(k, d)| still_copies(&s.state, k, d))
+                    .and_then(|(k, d)| CopyToMerge::new(k, d));
+                let Some(copy) = pair else {
+                    refused.push(d.id.clone());
+                    reason.get_or_insert_with(|| {
+                        format!(
+                            "{} no longer matches the copy to keep. Nothing was merged.",
+                            d.name
+                        )
+                    });
+                    continue;
+                };
+                if intent != Intent::Hide
+                    && !crate::integration::files::recyclable_song(&native_path(&copy.path))
+                {
+                    refused.push(d.id.clone());
+                    reason.get_or_insert_with(|| {
+                        format!(
+                            "Only audio files can go to the Recycle Bin. {} was left in place.",
+                            d.name
+                        )
+                    });
+                    continue;
+                }
+                plan.push(Pair {
+                    copy,
+                    keep_path: k.path.clone(),
+                    keep: k.stamp,
+                    drop: d.stamp,
+                });
+            }
+        }
+        if let Some(reason) = reason {
+            return Err(Problem {
+                ids: refused,
+                reason,
+            });
+        }
+        if plan.len() != self.drop.len() {
+            return Err(self.changed());
+        }
+        Ok(plan)
+    }
+    fn request(&mut self, s: &Session, intent: Intent) {
+        if self.checking.is_some() || self.recycling.is_some() {
+            return;
+        }
+        match self.plan(s, intent) {
+            Ok(plan) if !plan.is_empty() => {
+                let ctx = self.ctx.as_ref().expect("a displayed list has a context");
+                self.checking = Some((
+                    intent,
+                    basis(s),
+                    Task::run(ctx, move |_| files::check(plan)),
+                ));
+            }
+            Ok(_) => {}
+            Err(problem) => self.refuse(problem),
+        }
+    }
+    fn checked(&mut self, s: &Session) -> Option<(Intent, Checked)> {
+        let result = self.checking.as_ref()?.2.poll()?;
+        let (intent, revision, _) = self.checking.take()?;
+        match result {
+            Ok(_) if revision != basis(s) || self.locations_removed(s, None) => {
+                self.refuse(self.changed());
+                None
+            }
+            Ok(checked) => Some((intent, checked)),
+            Err((problem, paths)) => {
+                self.reread.extend(paths);
+                self.refuse(problem);
+                None
+            }
+        }
     }
     fn ticked(&self) -> (usize, u64) {
         let mut total = (0, 0);
@@ -231,101 +466,214 @@ impl State {
     }
     /// The list matches the library and nothing is under way.
     pub fn settled(&self, v: &View<'_>) -> bool {
-        self.looking.is_none() && self.recycling.is_none() && self.basis == Some(basis(v))
+        self.looking.is_none()
+            && self.checking.is_none()
+            && self.recycling.is_none()
+            && self.basis == Some(basis(v.s))
     }
-    pub fn hide(&mut self, v: &mut View<'_>) {
-        let plan = self.plan(v);
-        if plan.is_empty() {
-            return;
-        }
+    fn merge_hidden(s: &mut Session, plan: &[CopyToMerge]) {
         let now = Local::now().timestamp_millis();
         let svc = services::get();
-        for copy in &plan {
-            merge_copy(
-                &mut v.s.state,
-                &mut v.s.listening,
-                copy,
-                Disposition::Hide,
-                now,
-            );
+        for copy in plan {
+            merge_copy(&mut s.state, &mut s.listening, copy, Disposition::Hide, now);
             svc.event(Event::Merged {
                 from: &copy.drop_id,
                 to: &copy.keep_id,
             });
         }
-        v.s.listening_dirty = true;
-        v.s.rebuild();
-        v.s.queue_changed(v.player);
-        v.views.toast.set(format!(
-            "{} hidden from String: the files are still there",
-            copies(plan.len())
-        ));
+        s.listening_dirty = true;
+        s.rebuild();
     }
-    fn recycle(&mut self, ctx: &Context, v: &View<'_>) {
-        let plan = self.plan(v);
-        let paths: Vec<PathBuf> = plan.iter().map(|c| PathBuf::from(&c.path)).collect();
-        self.recycling = Some((
-            plan,
-            Task::run(ctx, move |s| {
-                paths
-                    .iter()
-                    .map(|p| s.recycle(p).map_err(|e| e.to_string()))
-                    .collect()
-            }),
-        ));
+    /// Resolve one pair immediately before handing its path to the shell worker.
+    fn matching_drop<'s>(
+        &self,
+        s: &'s Session,
+        copy: &CopyToMerge,
+        removed: Option<&'s Track>,
+    ) -> Option<&'s Track> {
+        let track = |id: &str| {
+            let row = self
+                .groups
+                .iter()
+                .flat_map(|g| &g.copies)
+                .find(|c| c.id == id)?;
+            let t = s
+                .library
+                .tracks
+                .iter()
+                .find(|t| t.path == row.path)
+                .or_else(|| removed.filter(|t| t.path == row.path))?;
+            let names = display_names(&s.state, t);
+            (t.size == row.size
+                && t.tags.duration == row.duration
+                && names.title == row.title
+                && names.artist == row.artist)
+                .then_some(t)
+        };
+        let (k, d) = (track(&copy.keep_id)?, track(&copy.drop_id)?);
+        still_copies(&s.state, k, d).then_some(d)
     }
-    /// The files that really moved are merged into the copies kept. A copy that was playing hands over to the
-    /// kept one at the same moment of the song.
-    fn recycled(
+    fn next_pair(
         &mut self,
-        plan: Vec<CopyToMerge>,
-        done: Vec<Result<(), String>>,
-        v: &mut View<'_>,
-    ) {
-        let now = Local::now().timestamp_millis();
-        let svc = services::get();
-        let (mut moved, mut swap, mut failed) = (vec![], false, vec![]);
-        for (copy, result) in plan.iter().zip(done) {
-            match result {
-                Ok(()) => {
-                    swap |= merge_copy(
-                        &mut v.s.state,
-                        &mut v.s.listening,
-                        copy,
-                        Disposition::Recycled,
-                        now,
-                    )
-                    .is_some();
-                    svc.event(Event::Merged {
-                        from: &copy.drop_id,
-                        to: &copy.keep_id,
-                    });
-                    moved.push(copy.drop_id.clone());
-                }
-                Err(e) => failed.push(e),
+        checked: &Checked,
+        progress: &mut Progress,
+        s: &Session,
+    ) -> Option<(usize, Track)> {
+        let removed = self.locations_removed(s, None);
+        while let Some(copy) = checked.plan.get(progress.next) {
+            let at = progress.next;
+            progress.next += 1;
+            if !removed && let Some(drop) = self.matching_drop(s, copy, None) {
+                return Some((at, drop.clone()));
             }
+            self.choose_drop(copy.drop_id.clone(), false);
+            let path = native_path(&copy.path);
+            progress.failed.push(if removed {
+                format!(
+                    "{} was left in place because a library location was removed.",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "{} no longer matches the reviewed pair and was left in place",
+                    path.display()
+                )
+            });
         }
-        if !moved.is_empty() {
-            svc.event(Event::Removed(&moved));
-            v.s.removals += 1;
-            v.s.library.tracks.retain(|t| !moved.contains(&t.id()));
-            v.s.library_dirty = true;
-            v.s.listening_dirty = true;
+        None
+    }
+    // Stop unstarted moves on removal. For a move already confirmed by Windows,
+    // only a removed location that could contain its keeper affects the transfer.
+    fn locations_removed(&self, s: &Session, keeper_id: Option<&str>) -> bool {
+        self.locations
+            .iter()
+            .zip(["roots", "files"])
+            .any(|(before, key)| {
+                let after = s.field(key);
+                if before == after {
+                    return false;
+                }
+                let current: HashSet<_> = after
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                before
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .any(|p| {
+                        !current.contains(p)
+                            && keeper_id.is_none_or(|id| {
+                                let location = files::dos_path(&native_path(&p.to_lowercase()));
+                                let keeper = files::dos_path(&native_path(id));
+                                if !location.is_absolute()
+                                    || location
+                                        .components()
+                                        .any(|c| c == std::path::Component::ParentDir)
+                                {
+                                    return true;
+                                }
+                                if key == "roots" {
+                                    keeper.starts_with(location)
+                                } else {
+                                    keeper == location
+                                }
+                            })
+                    })
+            })
+    }
+    fn dispatch(&mut self, mut checked: Checked, mut progress: Progress, v: &mut View<'_>) {
+        if let Some((at, original_drop)) = self.next_pair(&checked, &mut progress, v.s) {
+            v.scan.recycling = true;
+            self.recycling = Some(Recycling {
+                active: checked.plan[at].clone(),
+                original_drop,
+                progress,
+                task: Task::run(self.ctx.as_ref().unwrap(), move |s| {
+                    let result = checked.recycle(at, |p| s.recycle(p));
+                    (checked, result.map_err(|e| e.to_string()))
+                }),
+            });
+            return;
+        }
+        v.scan.recycling = false;
+        // The cache and queue were updated with each move. Build the display lists once.
+        if !progress.merged_ids.is_empty() {
             v.s.rebuild();
             v.s.queue_changed(v.player);
-            if swap {
-                v.s.load_current(v.player, v.st.playing, v.st.position);
-            }
-            v.scan.requested = true;
         }
-        v.views.toast.set(match failed.first() {
-            Some(e) => format!(
-                "{} moved to the Recycle Bin; {} couldn't be: {e}",
-                copies(moved.len()),
-                failed.len()
+        v.scan.requested |= progress.moved > 0 || !progress.failed.is_empty();
+        let moved = copies(progress.moved);
+        let message = match progress.failed.first() {
+            Some(first) => format!(
+                "{moved} confirmed in the Recycle Bin. {} to review. {first}",
+                copies(progress.failed.len())
             ),
-            None => format!("{} moved to the Recycle Bin", copies(moved.len())),
+            None => format!("{moved} moved to the Recycle Bin"),
+        };
+        self.skipped = progress.failed;
+        v.views.toast.set(message);
+    }
+    fn finish_move(
+        &mut self,
+        copy: &CopyToMerge,
+        original_drop: &Track,
+        result: Result<(), String>,
+        progress: &mut Progress,
+        v: &mut View<'_>,
+    ) {
+        if let Err(error) = result {
+            self.choose_drop(copy.drop_id.clone(), false);
+            v.scan.reread_files(HashSet::from([copy.path.clone()]));
+            progress
+                .failed
+                .push(format!("{}: {error}", native_path(&copy.path).display()));
+            return;
+        }
+        // The keeper is still guarded and pair edits and scan application are serialized with
+        // this one move. History belongs to the checked IDs even if a scan saw the removal.
+        progress.moved += 1;
+        v.s.removals += 1;
+        if self.matching_drop(v.s, copy, Some(original_drop)).is_none()
+            || self.locations_removed(v.s, Some(&copy.keep_id))
+        {
+            self.choose_drop(copy.drop_id.clone(), false);
+            progress.failed.push(format!(
+                "{} moved, but the pair changed. Its history was left in place.",
+                native_path(&copy.path).display()
+            ));
+            v.scan.reread_files(HashSet::from([copy.path.clone()]));
+            return;
+        }
+        let swap = merge_copy(
+            &mut v.s.state,
+            &mut v.s.listening,
+            copy,
+            Disposition::Recycled,
+            Local::now().timestamp_millis(),
+        )
+        .is_some();
+        let service = services::get();
+        service.event(Event::Merged {
+            from: &copy.drop_id,
+            to: &copy.keep_id,
         });
+        service.event(Event::Removed(std::slice::from_ref(&copy.drop_id)));
+        progress.merged_ids.insert(copy.drop_id.clone());
+        // The merge changed playlists: open lists rebuild their rows now, so a row's place never points at another
+        // song (the full catalog rebuild still waits for the batch).
+        v.s.generation += 1;
+        v.s.models.catalog.tracks.remove(&copy.drop_id);
+        v.s.library.tracks.retain(|t| t.path != copy.path);
+        v.s.library_dirty = true;
+        v.s.listening_dirty = true;
+        v.s.queue_changed(v.player);
+        if swap {
+            v.s.load_current(v.player, v.st.playing, v.st.position);
+        }
     }
 }
 /// Once the files are in the Recycle Bin, the copies kept take over their likes, plays and playlist places, whichever
@@ -333,30 +681,64 @@ impl State {
 /// gone. Closing String waits while `recycling()`.
 pub fn settle(v: &mut View<'_>) {
     let mut st = state();
-    if let Some((_, task)) = &st.recycling
-        && let Some(done) = task.poll()
+    if let Some((intent, checked)) = st.checked(v.s) {
+        match intent {
+            Intent::Ask => st.ask = true,
+            Intent::Recycle => st.dispatch(checked, Progress::default(), v),
+            Intent::Hide => {
+                State::merge_hidden(v.s, &checked.plan);
+                v.s.queue_changed(v.player);
+                v.views.toast.set(format!(
+                    "{} hidden from String: the files are still there",
+                    copies(checked.plan.len())
+                ));
+            }
+        }
+    }
+    if !st.reread.is_empty() {
+        v.scan.reread_files(std::mem::take(&mut st.reread));
+        st.awaiting_scan = true;
+    } else if st.awaiting_scan && !v.scan.requested && !v.scan.running() {
+        st.awaiting_scan = false;
+    }
+    if let Some(job) = &st.recycling
+        && let Some((checked, result)) = job.task.poll()
     {
-        let (plan, _) = st.recycling.take().unwrap();
-        st.recycled(plan, done, v);
+        let mut job = st.recycling.take().unwrap();
+        st.finish_move(
+            &job.active,
+            &job.original_drop,
+            result,
+            &mut job.progress,
+            v,
+        );
+        st.dispatch(checked, job.progress, v);
     }
 }
+/// Edit info and Swap names can still change other songs, including pending pairs.
+pub(crate) fn can_edit(id: &str) -> bool {
+    let st = state();
+    let busy = st.recycling.as_ref().is_some_and(|j| {
+        j.active.keep_id == id || j.active.drop_id == id || j.progress.merged_ids.contains(id)
+    });
+    if busy {
+        services::notice("This copy is being moved. Try the edit again when the move finishes.");
+    }
+    !busy
+}
 pub fn recycling() -> bool {
-    state().recycling.is_some()
+    let st = state();
+    st.recycling.is_some() || st.checking.is_some()
 }
 pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     settle(v);
     let mut st = state();
     let st = &mut *st;
     let tint = v.tint;
-    if let Some((_, task)) = &st.looking
-        && let Some(found) = task.poll()
-    {
-        let (made_from, _) = st.looking.take().unwrap();
-        st.basis = Some(made_from);
-        st.take(found, v);
-    }
-    if st.looking.is_none() && st.recycling.is_none() && st.basis != Some(basis(v)) {
-        st.look(ui.ctx(), v);
+    // A newly opened page must not adopt cached rows from a folder being removed.
+    let scan_pending = v.scan.requested || v.scan.running();
+    if !scan_pending {
+        st.refresh(ui.ctx(), v.s);
     }
     let mut again = false;
     panel::page_title(ui, "Duplicates", "Songs you have more than once", |ui| {
@@ -364,12 +746,26 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         again = Btn::new("Look again", tint)
             .icon("reload")
             .sm()
-            .enabled(st.looking.is_none())
+            .enabled(!scan_pending && st.settled(v) && !st.ask)
             .show(ui)
             .clicked();
     });
     if again {
-        st.look(ui.ctx(), v);
+        st.look(ui.ctx(), v.s);
+    }
+    if !st.skipped.is_empty() {
+        ui.collapsing(
+            format!("{} to review from the last move", copies(st.skipped.len())),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(140.)
+                    .show(ui, |ui| {
+                        for reason in &st.skipped {
+                            ui.label(reason);
+                        }
+                    });
+            },
+        );
     }
     if st.ask {
         let (n, bytes) = st.ticked();
@@ -386,7 +782,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         ) {
             st.ask = false;
             if yes {
-                st.recycle(ui.ctx(), v);
+                st.request(v.s, Intent::Recycle);
             }
         }
     }
@@ -401,11 +797,17 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             if st.groups.is_empty() {
                 panel::empty_note(ui, "No duplicates: every song is here once");
             } else {
-                summary(ui, v, st);
+                // A release from a mouse press on the previous list cannot activate this one.
+                ui.push_id(("duplicate actions", st.look_number), |ui| {
+                    summary(ui, v, st)
+                });
                 ui.add_space(20.);
                 let mut apart = None;
                 for gi in 0..st.groups.len() {
-                    if group(ui, v, st, gi) {
+                    if ui
+                        .add_enabled_ui(st.settled(v) && !st.ask, |ui| group(ui, v, st, gi))
+                        .inner
+                    {
                         apart = Some(gi);
                     }
                     ui.add_space(16.);
@@ -416,6 +818,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                         &st.groups[gi].found,
                         Local::now().timestamp_millis(),
                     );
+                    v.s.generation += 1;
                     v.s.state_dirty = true;
                 }
             }
@@ -429,7 +832,7 @@ fn summary(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     let extra: usize = st.groups.iter().map(|g| g.copies.len() - 1).sum();
     let maybes = st.groups.iter().filter(|g| !g.found.sure).count();
     let (ticked, bytes) = st.ticked();
-    let busy = st.recycling.is_some();
+    let busy = !st.settled(v) || st.ask;
     panel::panel(ui, 0., |ui| {
         let big = panel::line(ui, &super::settings::num(groups as u64), "HUD", 34., 0.02);
         let words = panel::line(
@@ -517,7 +920,7 @@ fn summary(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                     .show(ui)
                     .clicked()
                 {
-                    st.ask = true;
+                    st.request(v.s, Intent::Ask);
                 }
                 if Btn::new("Hide in String", tint)
                     .sm()
@@ -526,7 +929,7 @@ fn summary(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                     .show(ui)
                     .clicked()
                 {
-                    st.hide(v);
+                    st.request(v.s, Intent::Hide);
                 }
             });
         });
@@ -572,7 +975,7 @@ fn group(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize) -> bool {
     let tint = v.tint;
     let mut apart = false;
     let sure = st.groups[gi].found.sure;
-    ui.push_id(("group", gi), |ui| {
+    ui.push_id(("group", st.look_number, gi), |ui| {
         ui.spacing_mut().item_spacing.y = 0.;
         let g = &st.groups[gi];
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
@@ -720,7 +1123,7 @@ fn row(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize, ci: usize) {
             FAINT.gamma_multiply(fade),
         );
         ui.interact(names, ui.scope_id().with("path"), Sense::hover())
-            .on_hover_text(&c.path);
+            .on_hover_text(native_path(&c.path).display().to_string());
         if wide {
             let meta = ui::area(names.right() + 12., r.top(), flex - names_w, r.height());
             ui::label(
@@ -815,18 +1218,10 @@ fn row(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize, ci: usize) {
     match action {
         Some(0) if current => v.s.toggle(v.player),
         Some(0) => v.s.play_ids(v.player, &[id], 0, Value::Null),
-        Some(1) => {
-            st.keep[gi] = id;
-            st.tick(gi);
-        }
-        Some(2) if drop => {
-            st.drop.remove(&id);
-        }
-        Some(2) => {
-            st.drop.insert(id);
-        }
+        Some(1) => st.choose_keep(gi, id),
+        Some(2) => st.choose_drop(id, !drop),
         Some(3) => {
-            let path = PathBuf::from(&c.path);
+            let path = native_path(&c.path);
             services::fire(ui.ctx(), move |s| s.reveal(&path));
         }
         _ => {}
@@ -853,7 +1248,7 @@ pub mod smoke {
     pub fn hide(v: &mut View<'_>) {
         let mut st = state();
         st.ask = false;
-        st.hide(v);
+        st.request(v.s, Intent::Hide);
     }
     /// Put the hidden songs back, the way the link does.
     pub fn back(v: &mut View<'_>) {
@@ -863,3 +1258,6 @@ pub mod smoke {
         v.views.toast.set("Hidden songs are back");
     }
 }
+
+#[cfg(test)]
+mod tests;

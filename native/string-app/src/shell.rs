@@ -2,7 +2,7 @@ use crate::{
     player_bar,
     route::Route,
     screens,
-    theme::*,
+    theme::{look, *},
     ui::{self, area, child},
     view::{Overlay, View},
 };
@@ -14,17 +14,32 @@ pub fn shortcuts(ui: &Ui, v: &mut View<'_>) {
     if ui::menus::takes_keys(ctx) {
         return;
     }
-    if key(Modifiers::ALT, Key::ArrowLeft) {
-        v.views.history.back();
-        v.route_changed();
-        return;
-    }
-    if key(Modifiers::ALT, Key::ArrowRight) {
-        v.views.history.forward();
-        v.route_changed();
+    let typing = ctx.text_edit_focused();
+    let back = ctx.input(|i| i.pointer.button_released(egui::PointerButton::Extra1))
+        || (!typing && key(Modifiers::ALT, Key::ArrowLeft));
+    let forward = ctx.input(|i| i.pointer.button_released(egui::PointerButton::Extra2))
+        || (!typing && key(Modifiers::ALT, Key::ArrowRight));
+    if back || forward {
+        if back && v.views.history.has_back() {
+            v.views.history.back();
+            v.route_changed();
+        } else if forward && v.views.history.has_forward() {
+            v.views.history.forward();
+            v.route_changed();
+        }
         return;
     }
     if key(no, Key::Escape) {
+        let search = egui::Id::unique("global search");
+        if ctx.memory(|m| m.has_focus(search) || m.had_focus_last_frame(search)) {
+            v.views.query.clear();
+            ctx.memory_mut(|m| m.surrender_focus(search));
+            if v.views.history.current == Route::Search && v.views.history.has_back() {
+                v.views.history.back();
+                v.route_changed();
+            }
+            return;
+        }
         let filter = match v.views.history.current {
             Route::Songs => Some("Filter songs"),
             Route::Liked => Some("Filter liked songs"),
@@ -36,7 +51,6 @@ pub fn shortcuts(ui: &Ui, v: &mut View<'_>) {
             })
         {
             v.views.filter.clear();
-            v.views.selection = Default::default();
         }
         if v.views.adding_playlist {
             v.views.adding_playlist = false;
@@ -50,12 +64,11 @@ pub fn shortcuts(ui: &Ui, v: &mut View<'_>) {
     if v.views.adding_playlist || v.views.close_failed {
         return;
     }
-    if key(Modifiers::CTRL, Key::F) || (!ctx.text_edit_focused() && key(no, Key::Slash)) {
-        v.go(Route::Search);
-        v.views.search_focus = true;
+    if typing {
         return;
     }
-    if ctx.text_edit_focused() {
+    if key(Modifiers::CTRL, Key::F) || key(no, Key::Slash) {
+        v.views.search_focus = v.views.overlay.is_none();
         return;
     }
     if key(no, Key::Space) {
@@ -69,9 +82,9 @@ pub fn shortcuts(ui: &Ui, v: &mut View<'_>) {
     } else if key(no, Key::ArrowRight) {
         v.s.seek(v.player, v.st.position + 5.);
     } else if key(Modifiers::CTRL, Key::ArrowUp) {
-        v.volume(v.s.volume() + 0.05);
+        v.volume(v.s.audible_volume() + 0.05);
     } else if key(Modifiers::CTRL, Key::ArrowDown) {
-        v.volume(v.s.volume() - 0.05);
+        v.volume(v.s.audible_volume() - 0.05);
     } else if key(no, Key::M) {
         v.mute();
     } else if key(no, Key::S) {
@@ -86,15 +99,17 @@ pub fn shortcuts(ui: &Ui, v: &mut View<'_>) {
         v.record(Overlay::Record);
     } else if key(no, Key::Y) {
         v.record(Overlay::Lyrics);
-    } else if key(no, Key::OpenBracket) {
+    } else if key(no, Key::OpenBracket) && v.s.bar_song(v.st).is_some() {
         v.s.set_loop(v.player, Some((true, v.st.position)));
-    } else if key(no, Key::CloseBracket) {
+    } else if key(no, Key::CloseBracket) && v.s.bar_song(v.st).is_some() {
         v.s.set_loop(v.player, Some((false, v.st.position)));
     } else if key(no, Key::Backslash) {
         v.s.set_loop(v.player, None);
     }
 }
 pub fn show(ui: &mut Ui, v: &mut View<'_>) {
+    // the person's own look.css: "Use my look.css" is on unless turned off, as in 1.x
+    look::frame(ui.ctx(), v.s.setting("look").as_bool().unwrap_or(true));
     ui::set_tint(ui.ctx(), v.tint);
     screens::dupes::settle(v);
     let r = ui.max_rect();
@@ -111,6 +126,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             main.width() - side,
             main.height(),
         );
+        // the look's picture behind the pages (1.x's #main)
+        look::paint_main(ui.painter(), body);
         screens::detail::backdrop(ui, v, body);
         topbar(
             &mut child(
@@ -157,45 +174,46 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
         false,
     );
     p.vline(r.right() - 1., r.y_range(), (1., HAIR));
-    // the logo: a glowing wire between two ringed pegs, then S T R I N G with a soft halo
-    let x = r.left() + 20.;
-    let y = r.top() + 32.;
-    let (a, b) = (pos2(x + 4., y), pos2(x + 30., y));
-    ui::glow(
+    // the logo box (1.x's .brand): the person's own picture from their look, if any, then String's logo unless the
+    // look hides it: the logo as a small record that turns while music plays, then S T R I N G with a soft halo
+    let brand = look::brand();
+    look::paint_brand(
         &p,
-        Rect::from_min_max(a, b).expand2(vec2(0., 1.)),
-        1.,
-        6.,
-        t.ink(0.25),
+        area(r.left(), r.top(), r.width(), brand.height),
+        brand.pad,
     );
-    if v.st.playing {
-        // The string plucks while music plays, as in the web version (±5.5 px, 0.11 s each way).
-        let time = ui.input(|i| i.time);
-        let bend = -5.5 * (std::f64::consts::PI * time / 0.11).cos() as f32;
-        p.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
-            [a, pos2(x + 17., y + bend), b],
-            false,
-            egui::Color32::TRANSPARENT,
-            egui::Stroke::new(1.6, t.ink(1.)),
-        ));
-        ui.ctx().request_repaint();
-    } else {
-        p.line_segment([a, b], (1.6, t.ink(1.)));
+    let x = r.left() + brand.pad[3];
+    let y = r.top() + brand.pad[0] + (brand.height - brand.pad[0] - brand.pad[2]) / 2.;
+    if brand.wire {
+        // It turns with the Now Playing record and coasts to a stop on pause; the app redraws while the record turns.
+        let (c, radius) = (pos2(x + 16., y), 14.);
+        ui::glow(
+            &p,
+            Rect::from_center_size(c, vec2(2. * radius, 2. * radius)),
+            radius,
+            10.,
+            t.ink(0.16),
+        );
+        ui::logo_disc::paint(ui.ctx(), &p, c, radius, v.viz.spin(), t.ink(0.35));
+        if v.viz.turning() {
+            ui.ctx().request_repaint();
+        }
     }
-    for peg in [a, b] {
-        p.circle(peg, 2.4, BG, (1.4, t.ink(0.8)));
+    if brand.name {
+        ui::glowing(
+            &p,
+            area(x + 46., y - 10., 150., 20.),
+            "STRING",
+            "HUD",
+            15.,
+            5.7,
+            TEXT,
+            egui::Align2::LEFT_CENTER,
+            (20., 0.4, t),
+        );
     }
-    ui::glowing(
-        &p,
-        area(x + 46., y - 10., 150., 20.),
-        "STRING",
-        "HUD",
-        15.,
-        5.7,
-        TEXT,
-        egui::Align2::LEFT_CENTER,
-        (20., 0.4, t),
-    );
+    // the page list starts below the logo box: 62 px in String's own look
+    let top = r.top() + brand.height;
     let today =
         v.s.listening
             .days()
@@ -222,7 +240,7 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
     for (idx, (route, icon, count)) in nav.into_iter().enumerate() {
         let row = area(
             r.left() + 10.,
-            r.top() + 62. + idx as f32 * 39.,
+            top + idx as f32 * 39.,
             r.width() - 21.,
             38.,
         );
@@ -280,7 +298,7 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
         ui,
         v,
         Rect::from_min_max(
-            pos2(r.left(), r.top() + 316.),
+            pos2(r.left(), (top + 254.).min(r.bottom() - 40.)),
             pos2(r.right(), r.bottom() - 40.),
         ),
     );
@@ -364,13 +382,20 @@ fn topbar(ui: &mut Ui, v: &mut View<'_>) {
         egui::TextEdit::singleline(&mut v.views.query)
             .id(egui::Id::unique("global search"))
             .hint_text("Search songs, albums, artists")
+            // centred on the magnifier: a text field otherwise sits at the top of its 30 px box
+            .align(egui::Align2::LEFT_CENTER)
             .frame(egui::Frame::NONE),
     );
     if std::mem::take(&mut v.views.search_focus) {
         edit.request_focus();
-    }
-    if edit.changed() {
-        v.views.selection = Default::default();
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit.id) {
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::select_all_str(
+                    &v.views.query,
+                )));
+            egui::TextEdit::store_state(ui.ctx(), edit.id, state);
+        }
     }
     if edit.changed() && v.views.history.current != Route::Search {
         v.go(Route::Search);

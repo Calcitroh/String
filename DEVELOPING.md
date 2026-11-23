@@ -217,6 +217,12 @@ String.cmd` → `app\setup\install.ps1`, and the notes `Read me first.txt` and `
 With the release key at `%USERPROFILE%\.string-release\release-key.pem` (its public half must be `UpdateKey`), it
 signs the zip (`release\String.zip.sig`); `-Publish` puts both on GitHub with the GitHub CLI.
 
+For 2.0, run `pwsh -File tools\release-native.ps1 -Full -Version 2.0.0`. It checks the version against
+`string-app` and the finished executable. It writes the same `release\String.zip` and detached signature used by
+installed 1.x and 2.x copies. The zip contains `Install String.cmd`, `Read me first.txt`, `app\String.exe`, the
+native licences and the same `app\setup` scripts and manifest. Both updaters must recognize the signing key.
+Without a key, the builder produces an unsigned zip for manual testing. Full native publishing is disabled.
+
 The installer (per user, no admin): `%LOCALAPPDATA%\Programs\String`, Start menu and desktop shortcuts, an HKCU Apps
 entry that runs `setup\uninstall.ps1`; the installed copy loses Windows' downloaded-file mark. It checks the unzipped
 copy against `files.txt` (hashes through .NET: Get-FileHash vanishes when Windows PowerShell 5.1 inherits pwsh's
@@ -230,12 +236,22 @@ String's unchanged or identical to its saved copy. The uninstaller copies every 
 anything, and deletes data only after a typed `yes`. Those files stay plain ASCII and Windows PowerShell 5.1
 compatible.
 
+On the move from 1.x to 2.0, the installer retires the bundled .NET runtime, WebView2 files, web pages and
+presence helper. Edits to retired files and additions inside the old web, runtime or helper folders are saved in the dated
+edits folder. Other personal files carry forward. Only 1.x checks for the WebView2 runtime.
+
 Testing the installer: never run it (or the uninstaller) with default parameters on a PC whose String you use (they
 would take over its Start menu entry and its data), and never start an installed test copy without `--smoke-test`:
-`--quit` and the single-instance signals are shared with a running String. Use `-To -Menu -Desktop -AppsKey -Data`
-and `-NoStart`, and `tests\run-selftest.ps1 -Exe <installed copy>`.
+`--quit` and the single-instance signals are shared with a running String. Set `-To -Menu -Desktop -AppsKey`,
+use `-NoStart` for installation and `-Data -DataChoice keep` for removal.
 
-## String 2.0 (native, preview)
+`pwsh -File tests\test-update-20.ps1` builds 1.3.1, saves its zip, then builds 2.0.0. To replay archives,
+pass `-LegacyZip <1.3.1 zip> -NativeZip <2.0.0 zip>` with their adjacent `.sig` files. The test checks any
+supplied signatures, performs a clean install and a migration with Windows PowerShell 5.1, compares the profile
+and program files, checks the shortcuts and exercises uninstall. It runs the upgraded player's muted, off-screen
+self-test with generated songs. Each run prints its folder under `test-runs\`, including `smoke\results.json`.
+
+## String 2.0 (native)
 
 `native\` is String rebuilt as a native program in Rust: a Cargo workspace on the MSVC toolchain
 (`native\rust-toolchain.toml`; it needs Visual Studio Build Tools' C++ tools). It reads and writes the same data
@@ -245,16 +261,28 @@ at a time.
 - `string-core`: the library scan and tag reading (lofty), the saved documents (state.json, listening.json,
   library.json: guarded reads, atomic writes, the daily backup and, the first time a profile opens each day, a copy as
   it was found in `<backup>\opened\<date>\`), the queue and the listening model. `stringctl` inspects, round-trips or
-  scans a data folder.
+  scans a data folder. Unlike 1.x, Next pressed on a list's last song goes on to the next list even with Repeat One or
+  a seek-bar loop on (those repeat a song that ends by itself); only Repeat All wraps, and with "keep playing" off it
+  stops at 0:00.
 - `string-audio`: decoding (Symphonia), the two decks, gapless and crossfade, loops, the output device.
 - `string-lyrics`: lyrics (.lrc, the song's own, LRCLIB) and translation through Ollama.
 - `string-extras`: duplicates, Edit info (writing tags), phone listening from Navidrome, and updates (the same feed and
   key as the web version).
+- Installed copies check for a release one minute after startup and every six hours thereafter when the daily switch
+  is on and the last successful check was at least 24 hours ago. Manual and automatic checks share the worker.
+  Both save `update.at` in epoch milliseconds. A quiet check announces each new version once using `update.told`.
+  Smoke runs skip automatic checks.
+- Updates, LRCLIB and Discord cover lookups share one HTTP client. It verifies TLS with Windows and reads the
+  user's manual Internet Settings proxy on first use, including protocol-specific proxies, wildcards and `<local>`.
+  With the manual proxy off, it retains environment proxy support. Loopback stays direct. The 1.x Windows HTTP
+  client also supports automatic proxy discovery and configuration scripts (WPAD/PAC). On a PAC-only network,
+  the native client connects directly unless an environment proxy is configured.
 - `string-platform`: Windows: one instance, media keys and taskbar buttons, Discord, files and the Recycle Bin,
   backups, the error log.
 - `string-app`: the window and every screen (egui and wgpu), and `String.exe`. `native\string-app\SCREENS.md` says how
   the screens are put together. Its icon: `assets\String.ico` (and `.png` for the window and the icon's credit card,
-  `ui\credit.rs`), made by `native\icon\logo-to-icon.py` and built into the exe by `build.rs`.
+  `ui\credit.rs`), made by `native\icon\logo-to-icon.py`. `build.rs` embeds the icon and the crate's Windows file and
+  product versions. Settings > Apps reads the product version.
 
 ```
 cd native
@@ -273,7 +301,17 @@ folder (its backups stay inside it), and it shares the single-instance names, so
 `release\native-build` with the source paths renamed (the libraries' to `/cargo`, String's to `/string`), runs the same
 privacy check as `tools\release.ps1`, and `-Publish` makes a GitHub pre-release on the pushed commit it was built from.
 Installed copies never update to a pre-release; the script checks that the newest full release is still the same
-afterwards. Not in the preview yet: add-ons, your own look, installing and updating from 1.x.
+afterwards. For an installable build, use `-Full` as described in Releases. Both formats link the Visual C++ runtime
+statically and check the executable's PE imports before packaging.
+
+Your own look in 2.0 (`string-app\src\theme\look.rs`) uses the same `<data>\look\look.css`, Open folder and
+`set.look` as 1.x. egui can't run CSS, so it reads what it can draw, with 1.x's meaning: `--hi` (a custom `Tint`;
+without `!important` it wins over Mono only, as Arc and Ember's own rules are more specific), `.brand`'s picture,
+height and padding and its hidden parts (`.brand > *`, `svg`, `b`), and `#main`'s picture (size, position, repeat,
+`content-box`). The surfaces, text colours and fonts are left out: the colours are constants every screen draws
+with, and egui panics on a font it can't parse. Files are read whole, only inside the folder and never through a
+link. A worker looks at the files the look uses (four times a second, once a second without a look.css) and reads
+them again once a change has held still for one look, so nothing is held open.
 
 ## Things learned the hard way
 

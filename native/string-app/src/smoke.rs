@@ -79,6 +79,8 @@ pub const CASES: &[Case] = &[
         ready: library_ready,
     },
     crate::integration::smoke::HOST,
+    crate::platform::live_checks::TRANSPORT,
+    crate::integration::helpers::smoke::SIDEBAR,
     lib::HOME,
     lib::ALBUMS,
     lib::ARTISTS,
@@ -124,6 +126,11 @@ pub const CASES: &[Case] = &[
         name: "46-duplicates-back",
         prepare: crate::screens::dupes::smoke::back,
         ready: crate::screens::dupes::smoke::settled,
+    },
+    Case {
+        name: "47-look",
+        prepare: crate::screens::settings::smoke::look,
+        ready: crate::screens::settings::smoke::look_ready,
     },
     Case {
         name: "queue-drawer",

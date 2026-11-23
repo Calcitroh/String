@@ -14,11 +14,12 @@ use crossbeam_channel::{Receiver, unbounded};
 use egui::{Align, Context, Frame, Label, Layout, Margin, RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
-    path::PathBuf,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     sync::{LazyLock, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
+use string_core::library::Library;
 
 const SONGS: &str =
     "Songs|*.mp3;*.flac;*.m4a;*.m4b;*.aac;*.ogg;*.oga;*.opus;*.wav;*.weba;*.webm|All files|*.*";
@@ -31,7 +32,8 @@ pub struct Updates {
     pub info: Option<UpdateInfo>,
     pub msg: String,
     pub busy: bool,
-    checking: Option<Answer<UpdateInfo>>,
+    pub(crate) checking: Option<Answer<UpdateInfo>>,
+    pub(crate) daily: crate::integration::update_check::Daily,
     install: Option<(Answer<bool>, Receiver<UpdateProgress>)>,
     started: Option<Instant>,
     ask: bool,
@@ -45,8 +47,12 @@ pub struct State {
     discord_id: Option<String>,
     id_due: Option<Instant>,
     pub how_open: Option<bool>,
-    /// Scroll this row of panels into view once.
-    pub reveal_row: Option<usize>,
+    /// Reveal this panel in whichever row the current window width gives it.
+    reveal_panel: Option<usize>,
+    smoke_language_menu: Option<bool>,
+    smoke_menu_opened: Option<Instant>,
+    /// Scroll the Look part of Playback to the top for this many frames (the rows settle their heights meanwhile).
+    pub reveal_look: u8,
     numbers: Option<(u64, Numbers)>,
 }
 #[derive(Default)]
@@ -102,67 +108,107 @@ fn set(v: &mut View<'_>, key: &str, value: Value) {
 }
 /// New music folders: a parent replaces its subfolders, and a folder already covered is skipped.
 pub fn add_roots(v: &mut View<'_>, list: &[PathBuf]) {
-    let mut roots = strings(v.s.field("roots"));
-    let mut added = 0;
-    for p in list {
-        let p = p.to_string_lossy().into_owned();
-        let key = p.to_lowercase();
-        if roots
-            .iter()
-            .any(|r| r.to_lowercase() == key || key.starts_with(&folder_prefix(r)))
-        {
-            continue;
-        }
-        let inside = folder_prefix(&p);
-        roots.retain(|r| !r.to_lowercase().starts_with(&inside));
-        roots.push(p);
-        added += 1;
+    if let Some(message) = add_roots_to(v.s, v.scan, list) {
+        v.views.toast.set(message);
     }
-    if added == 0 {
-        if !list.is_empty() {
-            v.views.toast.set("Already in your library");
-        }
-        return;
-    }
-    v.s.set_field("roots", roots.into());
-    v.views.toast.set(if added == 1 {
-        "Folder added: reading its songs".to_owned()
-    } else {
-        format!("{added} folders added: reading their songs")
-    });
-    v.scan.requested = true;
 }
 /// Songs added one by one.
 pub fn add_songs(v: &mut View<'_>, list: &[PathBuf]) {
-    let mut files = strings(v.s.field("files"));
+    if let Some(message) = add_songs_to(v.s, v.scan, list) {
+        v.views.toast.set(message);
+    }
+}
+/// The pickers' folder rules, for the pickers and for drops (applied after the add worker checked the paths):
+/// returns what to tell the person.
+pub(crate) fn add_roots_to(
+    s: &mut crate::playback::Session,
+    scan: &mut crate::scan::Scanner,
+    list: &[PathBuf],
+) -> Option<String> {
+    if list.is_empty() {
+        return None;
+    }
+    let mut roots = strings(s.field("roots"));
+    let existing = roots.len();
+    roots.extend(list.iter().map(|p| p.to_string_lossy().into_owned()));
+    // Consider parents first. A parent that is itself covered cannot cover a deeper
+    // request beyond the scanner's depth limit. Keep the original order in the profile.
+    let mut by_path: Vec<_> = roots
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.trim_end_matches(['\\', '/']).to_lowercase(), i))
+        .collect();
+    by_path.sort_unstable();
+    let mut selected = HashMap::new();
+    let mut keep = vec![false; roots.len()];
+    let mut added = 0;
+    for (key, i) in &by_path {
+        let new = *i >= existing;
+        // Only a newly selected parent replaces an existing selection.
+        if !Library::scan_ancestors(key)
+            .any(|p| selected.get(p).is_some_and(|&parent_new| new || parent_new))
+        {
+            selected.insert(key.as_str(), new);
+            keep[*i] = true;
+            added += usize::from(new);
+        }
+    }
+    if added == 0 {
+        return Some("Already in your library".to_owned());
+    }
+    let retained: Vec<_> = roots
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(root, keep)| keep.then_some(root))
+        .collect();
+    s.set_field("roots", retained.into());
+    scan.requested = true;
+    Some(if added == 1 {
+        "Folder added: reading its songs".to_owned()
+    } else {
+        format!("{added} folders added: reading their songs")
+    })
+}
+/// The pickers' song rules (songs only, each once, none already in the library): returns what to tell the person.
+pub(crate) fn add_songs_to(
+    s: &mut crate::playback::Session,
+    scan: &mut crate::scan::Scanner,
+    list: &[PathBuf],
+) -> Option<String> {
+    if list.is_empty() {
+        return None;
+    }
+    let mut files = strings(s.field("files"));
     let before = files.len();
-    for p in list {
-        let ext = p
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_lowercase();
+    let mut seen: HashSet<_> = files.iter().map(|f| f.to_lowercase()).collect();
+    let roots: HashSet<_> = strings(s.field("roots"))
+        .iter()
+        .map(|p| p.trim_end_matches(['\\', '/']).to_lowercase())
+        .collect();
+    for p in list.iter().filter(|p| is_song_path(p)) {
         let p = p.to_string_lossy().into_owned();
         let id = p.to_lowercase();
-        if AUDIO.contains(&ext.as_str())
-            && !files.iter().any(|f| f.to_lowercase() == id)
-            && !v.s.models.by_id.contains_key(&id)
-        {
+        let indexed_under_root = s.models.by_id.contains_key(&id)
+            && id.rsplit_once('\\').is_some_and(|(folder, name)| {
+                !name.contains('/') && Library::scan_ancestors(folder).any(|p| roots.contains(p))
+            });
+        if !indexed_under_root && seen.insert(id) {
             files.push(p);
         }
     }
     let fresh = files.len() - before;
     if fresh == 0 {
-        if !list.is_empty() {
-            v.views.toast.set("Those are already in your library");
-        }
-        return;
+        return Some("Those are already in your library".to_owned());
     }
-    v.s.set_field("files", files.into());
-    v.views
-        .toast
-        .set(format!("{} added", plural(fresh, "song")));
-    v.scan.requested = true;
+    s.set_field("files", files.into());
+    scan.requested = true;
+    Some(format!("{} added", plural(fresh, "song")))
+}
+
+pub(crate) fn is_song_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| AUDIO.iter().any(|e| ext.eq_ignore_ascii_case(e)))
 }
 impl State {
     fn numbers(&mut self, v: &View<'_>) -> &Numbers {
@@ -244,27 +290,6 @@ impl State {
         if u.checking.is_none() && !u.busy && u.info.as_ref().is_none_or(|i| i.latest.is_empty()) {
             u.info = Some(services::get().update_info());
         }
-        if let Some(answer) = u.checking.as_ref().and_then(Task::poll) {
-            u.checking = None;
-            match answer {
-                Ok(info) => {
-                    let mut seen = v.s.field("update").clone();
-                    if !seen.is_object() {
-                        seen = json!({});
-                    }
-                    seen["at"] = chrono::Local::now().timestamp_millis().into();
-                    v.s.set_field("update", seen);
-                    if info.installed && info.published && !info.newer {
-                        v.views.toast.set("String is up to date");
-                    }
-                    u.info = Some(info);
-                }
-                Err(e) => {
-                    u.msg = format!("Couldn’t check: {e}");
-                    v.views.toast.set(u.msg.clone());
-                }
-            }
-        }
         if let Some((task, progress)) = &u.install {
             for step in progress.try_iter() {
                 u.msg = match step {
@@ -338,7 +363,6 @@ impl Updates {
     }
 }
 pub fn show(ui: &mut Ui, v: &mut View<'_>) {
-    panel::page_title(ui, "Library", "Folders, playback and look", |_| {});
     let mut st = state();
     let st = &mut *st;
     st.poll(ui.ctx(), v);
@@ -367,11 +391,14 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
-            let w = ui.available_width() - 12.;
+            ui.spacing_mut().item_spacing.y = 0.;
+            super::library::heading(ui, "Library", "Folders, playback and look");
+            ui.add_space(18.);
+            let w = ui.available_width() - 9.;
             let cols = (((w + 18.) / 338.) as usize).clamp(1, panels.len());
             let cw = ((w - 18. * (cols - 1) as f32) / cols as f32).floor();
             for (i, row) in panels.chunks(cols).enumerate() {
-                let id = ui.scope_id().with(("row height", i));
+                let id = ui.scope_id().with(("row height", cols, i));
                 let even: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.);
                 let mut tallest = 0.0_f32;
                 let whole = ui.horizontal_top(|ui| {
@@ -388,16 +415,21 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                         );
                     }
                 });
-                if st.reveal_row == Some(i) && even > 0. {
-                    st.reveal_row = None;
-                    ui.scroll_to_rect(whole.response.rect, Some(Align::Min));
+                if st.reveal_panel.is_some_and(|n| n / cols == i) && even > 0. {
+                    st.reveal_panel = None;
+                    ui.scroll_to_rect_animation(
+                        whole.response.rect,
+                        Some(Align::Min),
+                        egui::style::ScrollAnimation::none(),
+                    );
                 }
                 if tallest != even {
                     ui.data_mut(|d| d.insert_temp(id, tallest));
                     ui.ctx().request_repaint();
                 }
-                ui.add_space(12.);
+                ui.add_space(18.);
             }
+            ui.add_space(12.);
         });
 }
 fn small_icon(ui: &mut Ui, v: &View<'_>, name: &str, title: &str) -> bool {
@@ -415,11 +447,14 @@ fn folders(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
         panel::empty_note(ui, "No folders yet");
     }
     for (i, root) in roots.iter().enumerate() {
+        if i > 0 {
+            ui.add_space(6.);
+        }
         ui.push_id(i, |ui| {
             Frame::new()
                 .fill(panel::black(0.3))
                 .stroke((1., HAIR))
-                .inner_margin(Margin::symmetric(10, 6))
+                .inner_margin(Margin::symmetric(10, 9))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.set_width(ui.available_width());
@@ -453,7 +488,7 @@ fn folders(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                 });
         });
     }
-    ui.add_space(8.);
+    ui.add_space(14.);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 10.;
         if svc.pickers() {
@@ -527,7 +562,7 @@ fn folders(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
         v.s.set_field("roots", left.into());
         v.scan.requested = true;
     }
-    ui.add_space(16.);
+    ui.add_space(22.);
     let files = v.s.field("files").as_array().map_or(0, Vec::len);
     panel::panel_h(
         ui,
@@ -567,7 +602,36 @@ fn folders(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     if !svc.pickers() && files == 0 {
         ui.label(mono("A song's path goes in the box above too.", 10.5).color(FAINT));
     }
-    ui.add_space(16.);
+    // Native helpers occupy the library extension slot between Single songs and Duplicates.
+    let mut launch = None;
+    for helper in v.platform.helpers.list() {
+        ui.add_space(22.);
+        panel::panel_h(ui, &helper.name, "", tint);
+        if Btn::new(&helper.title, tint)
+            .icon(&helper.glyph)
+            .sm()
+            .show(ui)
+            .clicked()
+        {
+            launch = Some((helper.id.clone(), helper.name.clone()));
+        }
+    }
+    if let Some((id, name)) = launch {
+        use crate::integration::helpers::Started;
+        match v.platform.helpers.start(&id) {
+            Ok(Started::Started) => v.views.toast.set(format!("Starting {name}…")),
+            Ok(Started::AlreadyOpen(true)) => {}
+            Ok(Started::AlreadyOpen(false)) => {
+                v.views.toast.set(format!("{name} is already open."))
+            }
+            Ok(Started::SelfTest) => v.views.toast.set("Helpers don’t start in a self-test."),
+            Err(e) => {
+                v.platform.log.write("add-ons", format!("{id}: {e}"));
+                v.views.toast.set(format!("{name} couldn’t start: {e}"));
+            }
+        }
+    }
+    ui.add_space(22.);
     panel::panel_h(ui, "Duplicates", "the same song twice", tint);
     if Btn::new("Find duplicates", tint)
         .icon("search")
@@ -582,25 +646,59 @@ fn folders(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
 fn playback(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     let tint = v.tint;
     panel::panel_h(ui, "Playback", "", tint);
-    let fade = v.s.setting("fade").as_f64().unwrap_or(0.).clamp(0., 12.);
-    let picked = panel::row(ui, "Crossfade between songs", |ui| {
-        let text = if fade > 0. {
-            format!("{fade:.0} s")
-        } else {
+    let mut fade =
+        v.s.setting("fade")
+            .as_f64()
+            .unwrap_or(0.)
+            .clamp(0., 12.)
+            .round() as u32;
+    let changed = panel::row(ui, "Crossfade between songs", |ui| {
+        let text = if fade == 0 {
             "Off".into()
+        } else {
+            format!("{fade} s")
         };
-        ui.allocate_ui_with_layout(vec2(30., 18.), Layout::left_to_right(Align::Center), |ui| {
-            ui.label(mono(&text, 12.).color(MUTED));
-        });
-        let (r, _) = ui.allocate_exact_size(vec2(120., 18.), Sense::hover());
-        ui::rail(ui, r, "Crossfade", fade as f32 / 12., tint).1
+        ui.label(mono(&text, 12.).color(MUTED));
+        let width = (ui.available_width() - 110.).clamp(60., 160.);
+        let slider = ui
+            .scope(|ui| {
+                ui.spacing_mut().slider_width = width;
+                ui.spacing_mut().interact_size.y = 19.;
+                ui.set_opacity(0.);
+                ui.add(
+                    egui::Slider::new(&mut fade, 0..=12)
+                        .step_by(1.)
+                        .show_value(false),
+                )
+            })
+            .inner;
+        let rect = slider.rect;
+        let rail = egui::Rect::from_center_size(rect.center(), vec2(rect.width(), 8.));
+        let p = ui.painter();
+        p.rect(
+            rail,
+            4,
+            egui::Color32::from_gray(61),
+            (1., MUTED),
+            egui::StrokeKind::Inside,
+        );
+        let range = rect.x_range().shrink(rect.height() / 2.5);
+        let x = egui::lerp(range, fade as f32 / 12.);
+        p.rect_filled(rail.with_max_x(x), 4, tint.ink(1.));
+        p.circle_filled(
+            egui::pos2(x, rail.center().y),
+            7.5,
+            if slider.hovered() || slider.has_focus() {
+                egui::Color32::WHITE
+            } else {
+                tint.ink(1.)
+            },
+        );
+        slider.changed()
     });
-    if let Some(f) = picked {
-        let secs = (f * 12.).round() as f64;
-        if secs != fade {
-            v.player.set_crossfade(secs);
-            v.s.set_setting("fade", json!(secs as u32));
-        }
+    if changed {
+        v.player.set_crossfade(fade as f64);
+        v.s.set_setting("fade", json!(fade));
     }
     panel::note(ui, "Off plays songs back to back with no gap.");
     let mut autoplay = v.s.setting("autoplay").as_bool().unwrap_or(true);
@@ -622,62 +720,57 @@ fn playback(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
             .filter(|s| !s.is_empty())
             .unwrap_or("English")
             .to_owned();
-    let mut pick = None;
-    panel::row(ui, "Translate lyrics into", |ui| {
-        egui::ComboBox::from_id_salt("translate into")
-            .width(150.)
-            .wrap_mode(egui::TextWrapMode::Truncate)
-            .selected_text(&lang)
-            .show_ui(ui, |ui| {
-                for l in string_lyrics::LANGUAGES {
-                    if ui.selectable_label(*l == lang, *l).clicked() {
-                        pick = Some(*l);
-                    }
-                }
-            });
+    let langs: Vec<_> = string_lyrics::LANGUAGES
+        .iter()
+        .map(|&lang| (lang, lang))
+        .collect();
+    let (language_field, pick) = panel::row(ui, "Translate lyrics into", |ui| {
+        panel::select::show(ui, "Translate lyrics into", &lang, &langs, tint)
     });
-    if let Some(l) = pick {
-        set(v, "trLang", l.into());
+    if let Some(open) = st.smoke_language_menu.take() {
+        let popup = egui::Popup::default_response_id(&language_field);
+        if open {
+            if !ui.clip_rect().contains_rect(language_field.rect) {
+                language_field.scroll_to_me(Some(Align::Center));
+            }
+            egui::Popup::open_id(ui.ctx(), popup);
+            st.smoke_menu_opened = Some(Instant::now());
+        } else {
+            egui::Popup::close_id(ui.ctx(), popup);
+            st.smoke_menu_opened = None;
+        }
     }
-    let model = v.s.setting("trModel").as_str().unwrap_or("").to_owned();
-    let mut pick = None;
-    panel::row(ui, "Translation model", |ui| {
-        let best = match &st.models {
-            Some(Ok(list)) => format!(
-                "Best downloaded ({})",
-                string_lyrics::pick_model(list).unwrap_or("none yet")
-            ),
-            Some(Err(e)) => format!("Ollama: {e}"),
-            None if model.is_empty() => "Best downloaded (automatic)".into(),
-            None => "Best downloaded".into(),
-        };
-        egui::ComboBox::from_id_salt("translation model")
-            .width(150.)
-            .wrap_mode(egui::TextWrapMode::Truncate)
-            .selected_text(if model.is_empty() { &best } else { &model })
-            .show_ui(ui, |ui| {
-                // The list is asked for when it opens, so a visit to this page never starts Ollama.
-                if st.models.is_none() && st.models_task.is_none() {
-                    st.models_task = Some(Task::run(ui.ctx(), |s| {
-                        s.translation_models().map_err(|e| e.to_string())
-                    }));
-                }
-                if ui.selectable_label(model.is_empty(), &best).clicked() {
-                    pick = Some(String::new());
-                }
-                let listed = st.models.as_ref().and_then(|m| m.as_ref().ok());
-                for m in listed.into_iter().flatten() {
-                    if ui.selectable_label(*m == model, m).clicked() {
-                        pick = Some(m.clone());
-                    }
-                }
-                if !model.is_empty() && listed.is_none_or(|l| !l.contains(&model)) {
-                    let _ = ui.selectable_label(true, &model);
-                }
-            });
+    if let Some(lang) = pick {
+        set(v, "trLang", lang.into());
+    }
+    let model = v.s.setting("trModel").as_str().unwrap_or("");
+    let best = match &st.models {
+        Some(Ok(list)) => format!(
+            "Best downloaded ({})",
+            string_lyrics::pick_model(list).unwrap_or("none yet")
+        ),
+        Some(Err(e)) => format!("Ollama: {e}"),
+        None if model.is_empty() => "Best downloaded (automatic)".into(),
+        None => "Best downloaded".into(),
+    };
+    let mut models = vec![("", best.as_str())];
+    if let Some(Ok(list)) = &st.models {
+        models.extend(list.iter().map(|m| (m.as_str(), m.as_str())));
+    }
+    if !model.is_empty() && !models.iter().any(|(m, _)| *m == model) {
+        models.push((model, model));
+    }
+    let (field, pick) = panel::row(ui, "Translation model", |ui| {
+        panel::select::show(ui, "Translation model", model, &models, tint)
     });
-    if let Some(m) = pick {
-        set(v, "trModel", m.into());
+    // Ask only on interaction. Reopening can discover newly downloaded models or retry a failed read.
+    if (field.gained_focus() || field.clicked()) && st.models_task.is_none() {
+        st.models_task = Some(Task::run(ui.ctx(), |s| {
+            s.translation_models().map_err(|e| e.to_string())
+        }));
+    }
+    if let Some(model) = pick.map(str::to_owned) {
+        set(v, "trModel", model.into());
     }
     panel::note(
         ui,
@@ -687,40 +780,56 @@ fn playback(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
         ui,
         "For songs without lyrics of their own: sends the title, artist, album and length to lrclib.net, a free open lyrics library.",
     );
-    let mut phone = v.s.setting("phoneStats").as_bool().unwrap_or(true);
-    if panel::switch(ui, "Count phone listening", &mut phone, tint) {
-        set(v, "phoneStats", phone.into());
+    ui.add_space(6.); // The preceding paragraph already supplies 12 of the heading's 18 points.
+    if st.reveal_look > 0 {
+        st.reveal_look -= 1;
+        ui.scroll_to_cursor(Some(Align::Min));
     }
-    panel::note(
-        ui,
-        "Songs played on your phone through Navidrome on this PC count in Stats, as whole songs.",
-    );
-    ui.add_space(10.);
     panel::panel_h(ui, "Look", "", tint);
     let now = v.s.setting("tint").as_str().unwrap_or("mono").to_owned();
-    let picked = panel::row(ui, "Tint", |ui| {
-        panel::seg(
-            ui,
-            &[("mono", "Mono"), ("arc", "Arc"), ("ember", "Ember")],
-            if matches!(now.as_str(), "arc" | "ember") {
-                &now
-            } else {
-                "mono"
-            },
-            tint,
-        )
-    });
-    if let Some(k) = picked {
+    // the person's look.css can set its own tint: shown beside String's three while it's the one drawn
+    let custom = matches!(tint, Tint::Custom(_));
+    let tints: &[(&str, &str)] = if custom {
+        &[
+            ("mono", "Mono"),
+            ("arc", "Arc"),
+            ("ember", "Ember"),
+            ("look", "Look"),
+        ]
+    } else {
+        &[("mono", "Mono"), ("arc", "Arc"), ("ember", "Ember")]
+    };
+    let picked = panel::segment_row(
+        ui,
+        "Tint",
+        tints,
+        if custom {
+            "look"
+        } else if matches!(now.as_str(), "arc" | "ember") {
+            &now
+        } else {
+            "mono"
+        },
+        tint,
+    );
+    if let Some(k) = picked
+        && k != "look"
+    {
         v.s.set_setting("tint", k.into());
     }
-    let picked = panel::row(ui, "Cover art", |ui| {
-        panel::seg(
+    if custom {
+        panel::note(
             ui,
-            &[("mono", "Tinted"), ("colour", "Colour")],
-            if v.mono { "mono" } else { "colour" },
-            tint,
-        )
-    });
+            "Your look.css sets the tint while “Use my look.css” is on.",
+        );
+    }
+    let picked = panel::segment_row(
+        ui,
+        "Cover art",
+        &[("mono", "Tinted"), ("colour", "Colour")],
+        if v.mono { "mono" } else { "colour" },
+        tint,
+    );
     if let Some(k) = picked {
         v.s.set_setting("artMono", (k == "mono").into());
     }
@@ -728,6 +837,31 @@ fn playback(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     if panel::switch(ui, "Spectrum in the player bar", &mut viz, tint) {
         v.s.set_setting("viz", viz.into());
     }
+    // your own look: <data>\look\look.css, the same file and setting as 1.x (see theme::look)
+    let open = panel::row(ui, "Your own look", |ui| {
+        Btn::new("Open folder", tint).icon("folder").sm().show(ui)
+    });
+    if open.clicked() {
+        match crate::theme::look::open_folder() {
+            Ok((css, made)) => {
+                if made {
+                    v.views
+                        .toast
+                        .set("Your look folder is ready: look.css has examples to start from");
+                }
+                services::fire(ui.ctx(), move |s| s.reveal(&css));
+            }
+            Err(e) => v.views.toast.set(e.to_string()),
+        }
+    }
+    let mut look = v.s.setting("look").as_bool().unwrap_or(true);
+    if panel::switch(ui, "Use my look.css", &mut look, tint) {
+        v.s.set_setting("look", look.into());
+    }
+    panel::note(
+        ui,
+        "A look.css in your look folder, with pictures beside it, can change the tint, the logo and the picture behind the pages. Updates never touch it, and String shows each saved change straight away. The first time, the folder gets a look.css full of examples. Its colours and fonts work in String 1.x only, for now.",
+    );
 }
 fn valid_id(id: &str) -> bool {
     (15..=22).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
@@ -744,7 +878,7 @@ fn discord(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             panel::lbl(ui, "Application ID");
-            ui.add_space(1.);
+            ui.add_space(7.);
             let w = ui.available_width();
             let text = st.discord_id.get_or_insert_with(|| saved.clone());
             if panel::field(
@@ -769,18 +903,17 @@ fn discord(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
             }
         });
     let shows = v.s.setting("dcShow").as_str().unwrap_or("song").to_owned();
-    let picked = panel::row_below(ui, "Your status line shows", |ui| {
-        panel::seg(
-            ui,
-            &[("song", "Song"), ("artist", "Artist"), ("app", "App name")],
-            if matches!(shows.as_str(), "artist" | "app") {
-                &shows
-            } else {
-                "song"
-            },
-            tint,
-        )
-    });
+    let picked = panel::segment_row(
+        ui,
+        "Your status line shows",
+        &[("song", "Song"), ("artist", "Artist"), ("app", "App name")],
+        if matches!(shows.as_str(), "artist" | "app") {
+            &shows
+        } else {
+            "song"
+        },
+        tint,
+    );
     if let Some(k) = picked {
         set(v, "dcShow", k.into());
     }
@@ -794,10 +927,10 @@ fn discord(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                 left: 10,
                 right: 10,
                 top: 2,
-                bottom: 8,
+                bottom: 12,
             })
             .show(ui, |ui| {
-                ui.add(Label::new(mono(text, 11.).color(FAINT)).wrap());
+                ui.add(Label::new(mono(text, 11.).line_height(Some(17.)).color(FAINT)).wrap());
             });
     };
     fine(
@@ -886,8 +1019,18 @@ fn discord(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     if !*open {
         return;
     }
-    let plain = |s: &str| RichText::new(s).font(font("UI", 12.5)).color(SECONDARY);
-    let bold = |s: &str| RichText::new(s).font(font("Strong", 12.5)).color(TEXT);
+    let plain = |s: &str| {
+        RichText::new(s)
+            .font(font("UI", 12.5))
+            .line_height(Some(20.))
+            .color(SECONDARY)
+    };
+    let bold = |s: &str| {
+        RichText::new(s)
+            .font(font("Strong", 12.5))
+            .line_height(Some(20.))
+            .color(TEXT)
+    };
     let step = |ui: &mut Ui, n: usize, parts: &mut dyn FnMut(&mut Ui)| {
         ui.horizontal_top(|ui| {
             ui.add_space(12.);
@@ -897,6 +1040,7 @@ fn discord(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                 parts(ui);
             });
         });
+        ui.add_space(6.);
     };
     step(ui, 1, &mut |ui| {
         ui.label(plain("Open "));
@@ -1084,23 +1228,25 @@ fn numbers(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     let w = ui.available_width();
     let cols = (((w + 10.) / 130.) as usize).clamp(1, 4);
     let cw = ((w - 10. * (cols - 1) as f32) / cols as f32).floor();
-    for row in cells.chunks(cols) {
+    for (i, row) in cells.chunks(cols).enumerate() {
+        if i > 0 {
+            ui.add_space(10.);
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.;
             for (label, value, sub, size) in row {
                 panel::kpi(ui, cw, label, value, sub, *size);
             }
         });
-        ui.add_space(4.);
     }
-    ui.add_space(8.);
+    ui.add_space(16.);
     ui.add(
         Label::new(
             mono(
                 "Keys: Space play/pause · Ctrl+←/→ previous/next · ←/→ seek · Ctrl+↑/↓ volume · M mute · S shuffle · R repeat · L like · Q queue · F now playing · Y lyrics · [ ] loop start/end · \\ stop the loop · / search",
                 10.5,
             )
-            .color(FAINT),
+            .line_height(Some(16.8)).color(FAINT),
         )
         .wrap(),
     );
@@ -1139,9 +1285,13 @@ pub mod smoke {
     pub fn open(v: &mut View<'_>) {
         crate::ui::edit_info::close();
         v.go(Route::Settings);
+        state().smoke_language_menu = Some(true);
     }
     pub fn ready(v: &mut View<'_>) -> bool {
         v.views.history.current == Route::Settings
+            && state()
+                .smoke_menu_opened
+                .is_some_and(|t| t.elapsed() >= Duration::from_millis(450))
     }
     /// The Updates panel offering a release, and Numbers beside it.
     pub fn updates(v: &mut View<'_>) {
@@ -1156,14 +1306,35 @@ pub mod smoke {
             newer: true,
         });
         st.how_open = Some(false);
-        st.reveal_row = Some(1);
+        st.smoke_language_menu = Some(false);
+        st.reveal_panel = Some(3);
     }
     pub fn updates_ready(_: &mut View<'_>) -> bool {
-        state().reveal_row.is_none()
+        state().reveal_panel.is_none()
     }
     pub fn tidy() {
         let mut st = state();
         st.updates = Default::default();
         st.how_open = None;
+    }
+    static LOOK_AT: Mutex<Option<Instant>> = Mutex::new(None);
+    /// Settings → Look, with whatever look the test profile has (a planted `look\look.css` shows its tint, logo and
+    /// background here and on every page before).
+    pub fn look(v: &mut View<'_>) {
+        tidy();
+        v.go(Route::Settings);
+        state().reveal_look = 6;
+        *LOOK_AT.lock().unwrap() = Some(Instant::now());
+    }
+    /// Once the look matches the switch, its pictures are on screen and the scroll has come to rest.
+    pub fn look_ready(v: &mut View<'_>) -> bool {
+        let on = v.s.setting("look").as_bool().unwrap_or(true);
+        v.views.history.current == Route::Settings
+            && state().reveal_look == 0
+            && LOOK_AT
+                .lock()
+                .unwrap()
+                .is_some_and(|t| t.elapsed() > Duration::from_millis(700))
+            && crate::theme::look::settled(on)
     }
 }

@@ -1,10 +1,13 @@
 //! Discover music and folder art, then refresh changed rows in parallel.
 
+#[cfg(windows)]
+use super::native_path;
 use super::{Issue, Library, ScanReport, Track, track_id};
 use crate::tags;
 use rayon::prelude::*;
 use serde_json::json;
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
@@ -58,16 +61,38 @@ fn millis(t: SystemTime) -> i64 {
         |d| d.as_millis() as i64,
     )
 }
-fn path_string(p: &Path) -> io::Result<String> {
-    p.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "path is not Unicode"))
+fn path_string(path: &Path) -> io::Result<Cow<'_, str>> {
+    if let Some(s) = path.to_str() {
+        return Ok(Cow::Borrowed(s));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let units: Vec<_> = path.as_os_str().encode_wide().collect();
+        Ok(Cow::Owned(crate::data::text::from_units(&units)))
+    }
+    #[cfg(not(windows))]
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "path is not Unicode",
+    ))
+}
+fn key_text(path: &Path) -> Cow<'_, str> {
+    path_string(path).unwrap_or_else(|_| path.to_string_lossy())
+}
+// Folder and loose-file selections can come from either the profile or the OS.
+fn scan_input(path: &Path) -> Cow<'_, Path> {
+    #[cfg(windows)]
+    if let Some(saved) = path.to_str().filter(|s| s.contains('\0')) {
+        return Cow::Owned(native_path(saved));
+    }
+    Cow::Borrowed(path)
 }
 #[cfg(windows)]
 fn child(path: &Path, name: &str) -> PathBuf {
-    PathBuf::from(format!(
+    native_path(&format!(
         "{}\\{}",
-        path.to_string_lossy().trim_end_matches(['\\', '/']),
+        key_text(path).trim_end_matches(['\\', '/']),
         name
     ))
 }
@@ -81,6 +106,16 @@ fn dir(s: &str) -> &str {
 fn below(id: &str, root: &str) -> bool {
     id.strip_prefix(root.trim_end_matches(['\\', '/']))
         .is_some_and(|s| s.starts_with(['\\', '/']))
+}
+
+const MAX_DEPTH: u8 = 14;
+
+fn traversable(name: &str) -> bool {
+    !name.starts_with(['.', '$'])
+        && !matches!(
+            name,
+            "node_modules" | "system volume information" | "__macosx"
+        )
 }
 
 struct Found {
@@ -100,66 +135,105 @@ impl Listing {
     fn file(&mut self, path: &Path, m: &fs::Metadata) -> io::Result<()> {
         if m.is_file() && m.len() > 0 {
             self.files.push(Found {
-                path: path_string(path)?,
+                path: path_string(path)?.into_owned(),
                 size: m.len(),
                 mtime: millis(m.modified()?),
             });
         }
         Ok(())
     }
+    fn entry(&mut self, entry: fs::DirEntry, path: &Path, name: &str, depth: u8) -> io::Result<()> {
+        let kind = entry.file_type()?;
+        let visit = depth < MAX_DEPTH && traversable(name);
+        let m = if kind.is_symlink() {
+            match fs::metadata(path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    // A missing directory target leaves this part of the scan unfinished.
+                    #[cfg(windows)]
+                    let could_be_dir = std::os::windows::fs::FileTypeExt::is_symlink_dir(&kind);
+                    #[cfg(not(windows))]
+                    let could_be_dir = true; // The link itself does not record its target's type.
+                    if could_be_dir && visit {
+                        self.inaccessible(path, error);
+                    }
+                    return Ok(());
+                }
+                result => result?,
+            }
+        } else {
+            entry.metadata()?
+        };
+        if m.is_dir() {
+            if visit {
+                self.dirs.push(path.to_owned());
+            }
+        } else if cover(name) {
+            if self.cover.is_empty()
+                || ["cover.", "folder.", "front."]
+                    .iter()
+                    .any(|s| name.starts_with(s))
+            {
+                self.cover = path_string(path)?.into_owned();
+            }
+        } else if audio(name) {
+            self.file(path, &m)?;
+        }
+        Ok(())
+    }
+    fn inaccessible(&mut self, path: &Path, error: io::Error) {
+        self.unread.push(track_id(&key_text(path)));
+        self.issues.push(Issue {
+            path: path.into(),
+            error,
+        });
+    }
 }
 fn list(root: &Path, depth: u8) -> Listing {
     let mut out = Listing::default();
-    let result = (|| -> io::Result<()> {
-        for entry in fs::read_dir(root)? {
-            let e = entry?;
-            let name = e
-                .file_name()
-                .into_string()
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid filename"))?;
-            let lower = name.to_lowercase();
-            let path = child(root, &name);
-            // A missed entry might be a directory. Keep cached descendants on a partial listing.
-            let m = if e.file_type()?.is_symlink() {
-                fs::metadata(&path)?
-            } else {
-                e.metadata()?
-            };
-            if m.is_dir() {
-                if depth < 14
-                    && !lower.starts_with(['.', '$'])
-                    && !matches!(
-                        lower.as_str(),
-                        "node_modules" | "system volume information" | "__macosx"
-                    )
-                {
-                    out.dirs.push(path);
-                }
-            } else if cover(&lower) {
-                if out.cover.is_empty()
-                    || ["cover.", "folder.", "front."]
-                        .iter()
-                        .any(|s| lower.starts_with(s))
-                {
-                    out.cover = path_string(&path)?;
-                }
-            } else if audio(&lower) {
-                out.file(&path, &m)?;
-            }
+    let root = scan_input(root);
+    let root = root.as_ref();
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) => {
+            out.inaccessible(root, error);
+            return out;
         }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        out.unread.push(track_id(&root.to_string_lossy()));
-        out.issues.push(Issue {
-            path: root.into(),
-            error,
-        });
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(error) => {
+                // The missed name is unknown, so keep cached descendants of this folder.
+                out.inaccessible(root, error);
+                continue;
+            }
+        };
+        let name = entry.file_name();
+        let Ok(name) = path_string(Path::new(&name)) else {
+            continue;
+        };
+        let path = child(root, &name);
+        if let Err(error) = out.entry(entry, &path, &name.to_lowercase(), depth)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            out.inaccessible(&path, error);
+        }
     }
     out
 }
 
 impl Library {
+    /// This folded folder ID and the parent root IDs from which a scan can enumerate it.
+    /// Keep the spelling used by the scanner when it constructs a child's song ID.
+    pub fn scan_ancestors(folder: &str) -> impl Iterator<Item = &str> {
+        std::iter::successors(Some(folder.trim_end_matches(['\\', '/'])), |&p| {
+            let (parent, name) = p.rsplit_once(std::path::MAIN_SEPARATOR)?;
+            (!name.is_empty() && !(cfg!(windows) && name.contains('/')) && traversable(name))
+                .then_some(parent)
+        })
+        .take(usize::from(MAX_DEPTH) + 1)
+    }
+
     pub fn scan(&mut self, roots: &[PathBuf], loose: &[PathBuf]) -> ScanReport {
         let mut report = ScanReport::default();
         let mut found = HashMap::new();
@@ -168,8 +242,8 @@ impl Library {
         let mut keep = HashSet::new();
         let mut seen = HashSet::new();
         let mut dirs = roots.to_vec();
-        for depth in 0..=14 {
-            dirs.retain(|p| seen.insert(track_id(&p.to_string_lossy())));
+        for depth in 0..=MAX_DEPTH {
+            dirs.retain(|p| seen.insert(track_id(&key_text(p))));
             if dirs.is_empty() {
                 break;
             }
@@ -177,7 +251,7 @@ impl Library {
             let mut next = vec![];
             for (root, l) in dirs.iter().zip(batch) {
                 covers.insert(
-                    track_id(root.to_string_lossy().trim_end_matches(['\\', '/'])),
+                    track_id(key_text(root).trim_end_matches(['\\', '/'])),
                     l.cover,
                 );
                 next.extend(l.dirs);
@@ -190,6 +264,8 @@ impl Library {
             dirs = next;
         }
         for path in loose {
+            let path = scan_input(path);
+            let path = path.as_ref();
             let mut l = Listing::default();
             match fs::metadata(path).and_then(|m| l.file(path, &m)) {
                 Ok(()) => {
@@ -199,9 +275,9 @@ impl Library {
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => {
-                    keep.insert(track_id(&path.to_string_lossy()));
+                    keep.insert(track_id(&key_text(path)));
                     report.issues.push(Issue {
-                        path: path.clone(),
+                        path: path.to_owned(),
                         error,
                     });
                 }
@@ -225,7 +301,10 @@ impl Library {
                 } else {
                     todo.push((f, cover, t.added, Some(retained.len())));
                 }
-            } else if !keep.contains(&id) && !unread.iter().any(|r| id == *r || below(&id, r)) {
+            } else if !keep.contains(&id)
+                && !unread.iter().any(|r| id == *r || below(&id, r))
+                && !t.selected_wide_path_exists(roots, loose)
+            {
                 report.removed += 1;
                 continue;
             }
@@ -254,7 +333,8 @@ impl Library {
                     ..Default::default()
                 };
                 let mut issue = None;
-                match tags::read(Path::new(&t.path)) {
+                let path = scan_input(Path::new(&t.path));
+                match tags::read(&path) {
                     Ok(meta) => {
                         t.tags = meta.tags;
                         if meta.cover_mime.is_some() {
@@ -264,7 +344,7 @@ impl Library {
                     Err(error) => {
                         t.read_error = 1;
                         issue = Some(Issue {
-                            path: PathBuf::from(&t.path),
+                            path: path.into_owned(),
                             error,
                         });
                     }
@@ -272,8 +352,9 @@ impl Library {
                 (slot, t, issue)
             })
             .collect();
-        for (slot, t, issue) in rows {
+        for (slot, mut t, issue) in rows {
             if let Some(i) = slot {
+                t.extra = std::mem::take(&mut retained[i].extra);
                 retained[i] = t;
             } else {
                 retained.push(t);
@@ -281,9 +362,57 @@ impl Library {
             report.issues.extend(issue);
         }
         self.tracks = retained;
+        report.complete_folders = covers.into_keys().collect();
+        for path in &unread {
+            for parent in Path::new(path).ancestors() {
+                report
+                    .complete_folders
+                    .remove(parent.to_string_lossy().trim_end_matches(['\\', '/']));
+            }
+        }
         if report.changed() {
             self.saved = Some(now);
         }
         report
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn distinct_wide_folders_keep_their_tracks_and_covers() {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let wide = root.join(OsString::from_wide(&[0xd800]));
+    let replacement = root.join("\u{fffd}");
+    for folder in [&wide, &replacement] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("song.webm"), [0x1a, 0x45, 0xdf, 0xa3]).unwrap();
+        fs::write(folder.join("cover.png"), []).unwrap();
+    }
+    let mut library = Library::default();
+    let cold = library.scan(std::slice::from_ref(&root), &[]);
+    assert_eq!(cold.read, 2);
+    assert!(cold.issues.is_empty());
+    for track in &library.tracks {
+        let song = native_path(&track.path);
+        assert_eq!(native_path(&track.cover), song.with_file_name("cover.png"));
+    }
+    let saved_wide = root.join("\0\u{e000}");
+    let warm = library.scan(std::slice::from_ref(&saved_wide), &[]);
+    assert!(warm.issues.is_empty());
+    assert_eq!((warm.read, warm.reused, warm.removed), (0, 1, 1));
+    let id = library.tracks[0].id();
+    let song = wide.join("song.webm");
+    assert_eq!(native_path(&library.tracks[0].path), song);
+    fs::write(
+        song,
+        include_bytes!("../../tests/fixtures/tag-scan/tone.flac"),
+    )
+    .unwrap();
+    let changed = library.scan(&[], &[saved_wide.join("song.webm")]);
+    assert_eq!(changed.read, 1);
+    assert!(changed.issues.is_empty());
+    assert_eq!(library.tracks[0].id(), id);
+    assert_eq!(library.tracks[0].tags.year, 2009);
 }

@@ -11,6 +11,52 @@ use std::{
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
+pub(crate) mod text;
+use serde_json::{Value, json};
+
+#[cfg(test)]
+mod profile_tests;
+
+#[cfg(test)]
+#[test]
+fn final_inherited_daily_matching_live_must_survive_the_next_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let backup = temp.path().join("backup");
+    let folder = DataFolder::new(temp.path(), &backup);
+    let live = folder.path::<State>();
+    let date = Local::now().date_naive();
+    let daily = backup.join(format!("state-{date}.json"));
+    fs::write(&live, br#"{"route":"morning"}"#).unwrap();
+    folder.keep_opening_copy_for(date).unwrap();
+    let inherited = br#"{ "route": "afternoon" }"#;
+    fs::write(&live, inherited).unwrap();
+    fs::write(&daily, inherited).unwrap();
+    let mut state = folder.read::<State>().unwrap();
+    state.value.fields.insert("route".into(), "evening".into());
+    assert!(state.save().unwrap().backup_error.is_none());
+    assert_eq!(fs::read(&live).unwrap(), fs::read(&daily).unwrap());
+    let kept = fs::read_dir(backup.join("opened").join(date.to_string())).unwrap();
+    assert!(
+        kept.into_iter()
+            .any(|e| fs::read(e.unwrap().path()).unwrap() == inherited)
+    );
+}
+
+pub(crate) fn object(value: Value) -> crate::Fields {
+    match value {
+        Value::Object(fields) => fields,
+        _ => Default::default(),
+    }
+}
+pub(crate) fn array(value: Value) -> Vec<Value> {
+    match value {
+        Value::Array(rows) => rows,
+        _ => Vec::new(),
+    }
+}
+pub(crate) fn take(fields: &mut crate::Fields, key: &str) -> Value {
+    fields.remove(key).unwrap_or(Value::Null)
+}
 
 pub fn default_data_dir() -> Option<PathBuf> {
     env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("String"))
@@ -21,6 +67,7 @@ mod sealed {
 }
 pub trait Model: sealed::Sealed + Serialize + DeserializeOwned + Default {
     const NAME: &'static str;
+    const CACHE: bool = false;
     fn valid(&self) -> bool;
 }
 impl sealed::Sealed for State {}
@@ -40,6 +87,7 @@ impl Model for Listening {
 impl sealed::Sealed for Library {}
 impl Model for Library {
     const NAME: &'static str = "library";
+    const CACHE: bool = true;
     fn valid(&self) -> bool {
         self.v == 1
     }
@@ -53,6 +101,7 @@ pub struct DataFolder {
 pub struct Document<T> {
     folder: DataFolder,
     previous: Option<[u8; 32]>,
+    daily_written: Option<NaiveDate>,
     pub value: T,
 }
 #[derive(Debug)]
@@ -79,9 +128,36 @@ fn hash(bytes: &[u8]) -> [u8; 32] {
 fn invalid(message: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
-fn decode<T: Model>(bytes: &[u8]) -> io::Result<T> {
-    let value: T = serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes))
-        .map_err(invalid)?;
+fn decode<T: Model>(
+    bytes: &[u8],
+    check: impl FnOnce(&crate::Fields) -> io::Result<()>,
+) -> io::Result<T> {
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    let json = text::read_json(bytes);
+    let parsed = match serde_json::from_slice::<Value>(&json) {
+        Ok(value) => value,
+        // A syntactically broken cache can be rebuilt. A well-formed document in another
+        // format must never become a writable empty cache.
+        Err(_)
+            if T::CACHE
+                && serde_json::from_slice::<&serde_json::value::RawValue>(&json).is_err() =>
+        {
+            return Ok(T::default());
+        }
+        Err(e) => return Err(invalid(e)),
+    };
+    let Value::Object(mut fields) = parsed else {
+        return Err(invalid("expected a document object"));
+    };
+    if fields
+        .get("v")
+        .is_some_and(|v| v.as_f64() != Some(1.) && v.as_str() != Some("1"))
+    {
+        return Err(invalid("unsupported document version"));
+    }
+    check(&fields)?;
+    fields.insert("v".into(), json!(1));
+    let value: T = serde_json::from_value(Value::Object(fields)).map_err(invalid)?;
     if !value.valid() {
         return Err(invalid("unsupported document version"));
     }
@@ -109,18 +185,25 @@ impl DataFolder {
     fn path<T: Model>(&self) -> PathBuf {
         self.root.join(format!("{}.json", T::NAME))
     }
-    /// Only absence creates a new model. A locked, malformed or unsupported file is an error.
+    /// An I/O failure blocks every model. Only the rebuildable song cache may have broken JSON.
     pub fn read<T: Model>(&self) -> io::Result<Document<T>> {
+        self.read_checked(|_| Ok(()))
+    }
+    fn read_checked<T: Model>(
+        &self,
+        check: impl FnOnce(&crate::Fields) -> io::Result<()>,
+    ) -> io::Result<Document<T>> {
         let path = self.path::<T>();
         let result = (|| {
             let bytes = read_existing(&path)?;
             let value = match bytes.as_deref() {
-                Some(b) => decode(b)?,
+                Some(b) => decode(b, check)?,
                 None => T::default(),
             };
             Ok(Document {
                 folder: self.clone(),
                 previous: bytes.as_deref().map(hash),
+                daily_written: None,
                 value,
             })
         })();
@@ -131,7 +214,9 @@ impl DataFolder {
     /// day, so a profile another version of String saved earlier the same day would otherwise have no copy from before
     /// this version's first save (and with a file missing, today's backup of it may be the only copy left).
     pub fn keep_opening_copy(&self) -> io::Result<()> {
-        let date = Local::now().date_naive();
+        self.keep_opening_copy_for(Local::now().date_naive())
+    }
+    fn keep_opening_copy_for(&self, date: NaiveDate) -> io::Result<()> {
         let days = self.backup.join("opened");
         let today = days.join(date.to_string());
         if today.is_dir() {
@@ -143,29 +228,33 @@ impl DataFolder {
                 format!("{} is in the way", today.display()),
             ));
         }
-        let staging = days.join(".copying");
-        if staging.exists() {
-            fs::remove_dir_all(&staging)?;
-        }
-        fs::create_dir_all(&staging)?;
+        fs::create_dir_all(&days)?;
+        let staging = tempfile::Builder::new()
+            .prefix(".copying-")
+            .tempdir_in(&days)?;
+        let dir = staging.path();
         for name in [State::NAME, Listening::NAME, Library::NAME] {
             if let Some(bytes) = read_existing(&self.root.join(format!("{name}.json")))? {
-                replace(&staging, &staging.join(format!("{name}.json")), &bytes)?;
+                replace(dir, &dir.join(format!("{name}.json")), &bytes)?;
             }
             let daily = format!("{name}-{date}.json");
             if let Some(bytes) = read_existing(&self.backup.join(&daily))? {
-                replace(&staging, &staging.join(daily), &bytes)?;
+                replace(dir, &dir.join(daily), &bytes)?;
             }
         }
-        fs::rename(&staging, &today)?;
+        if let Err(e) = fs::rename(dir, &today) {
+            if today.is_dir() {
+                return Ok(());
+            }
+            return Err(e);
+        }
         let mut kept = vec![];
         for entry in fs::read_dir(&days)? {
             let entry = entry?;
             if entry.file_type()?.is_dir()
-                && entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|s| s.len() == 10 && NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok())
+                && entry.file_name().to_str().is_some_and(|s| {
+                    s.len() == 10 && NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
+                })
             {
                 kept.push(entry.path());
             }
@@ -178,29 +267,87 @@ impl DataFolder {
     }
     /// Load the whole profile before enabling saves in the application.
     pub fn open(&self) -> io::Result<Profile> {
+        self.load_profile(self.read()?, self.read()?)
+    }
+    /// A desktop scan uses the saved selections to prune cached rows. Inspect the original
+    /// fields before State substitutes defaults or drops damaged list entries.
+    pub fn open_for_scan(&self) -> io::Result<Profile> {
+        let library = self.read::<Library>()?;
+        let state = if library.value.tracks.is_empty() {
+            self.read()?
+        } else {
+            let state = self.read_checked(validate_locations)?;
+            if !state.exists() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "state.json is missing. Restore it from backup before opening this saved library.",
+                ));
+            }
+            state
+        };
+        self.load_profile(state, library)
+    }
+    fn load_profile(
+        &self,
+        state: Document<State>,
+        library: Document<Library>,
+    ) -> io::Result<Profile> {
+        let mut listening = self.read::<Listening>()?;
+        if let Some(status) = state.value.fields.get("phone") {
+            listening.value.recover_legacy_cursor(status);
+        }
         Ok(Profile {
-            state: self.read()?,
-            listening: self.read()?,
-            library: self.read()?,
+            state,
+            listening,
+            library,
         })
     }
 }
 
-fn replace(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+fn validate_locations(fields: &crate::Fields) -> io::Result<()> {
+    let has = |key: &str| fields.contains_key(key);
+    if !has("roots") && !has("files") {
+        return Err(invalid(
+            "The library locations are missing. Restore state.json from backup before scanning.",
+        ));
+    }
+    // One list lost and the other empty would prune every cached song; neither version writes that next to a cache
+    // that still holds songs (this check runs only then), so it's damage, not a library the person emptied.
+    let empty = |key: &str| fields.get(key).and_then(Value::as_array).is_some_and(|a| a.is_empty());
+    if (!has("roots") && empty("files")) || (!has("files") && empty("roots")) {
+        return Err(invalid(
+            "A library location list is missing. Restore state.json from backup before scanning.",
+        ));
+    }
+    let valid_path = |v: &Value| v.as_str().is_some_and(|p| !p.is_empty());
+    for key in ["roots", "files"] {
+        if let Some(list) = fields.get(key)
+            && !list
+                .as_array()
+                .is_some_and(|paths| paths.iter().all(valid_path))
+        {
+            return Err(invalid(format!(
+                "The '{key}' list is damaged. Restore state.json from backup before scanning."
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn stage(dir: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
     let mut temp = NamedTempFile::new_in(dir)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
-    temp.persist(target).map_err(|e| e.error)?;
+    Ok(temp)
+}
+fn replace(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+    stage(dir, bytes)?.persist(target).map_err(|e| e.error)?;
     Ok(())
 }
-fn backup(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+fn backup(dir: &Path, name: &str, date: NaiveDate, bytes: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let prefix = format!("{name}-");
-    replace(
-        dir,
-        &dir.join(format!("{prefix}{}.json", Local::now().date_naive())),
-        bytes,
-    )?;
+    replace(dir, &dir.join(format!("{prefix}{date}.json")), bytes)?;
     let mut dates = vec![];
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -223,6 +370,35 @@ fn backup(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 impl<T: Model> Document<T> {
+    fn protect_inherited_daily(&self, date: NaiveDate) -> io::Result<()> {
+        if self.daily_written == Some(date) {
+            return Ok(());
+        }
+        let name = format!("{}-{date}.json", T::NAME);
+        let Some(bytes) = read_existing(&self.folder.backup.join(&name))? else {
+            return Ok(());
+        };
+        self.folder.keep_opening_copy_for(date)?;
+        let opened = self.folder.backup.join("opened").join(date.to_string());
+        if read_existing(&opened.join(name))?.as_deref() == Some(&bytes)
+            || read_existing(&opened.join(format!("{}.json", T::NAME)))?.as_deref() == Some(&bytes)
+        {
+            return Ok(());
+        }
+        // Another writer may have made a different daily backup since the morning's
+        // snapshot. Both the live file and today's backup are about to be replaced.
+        let hex: String = hash(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let kept = opened.join(format!("{}-daily-{hex}.json", T::NAME));
+        match stage(&opened, &bytes)?.persist_noclobber(&kept) {
+            Ok(_) => Ok(()),
+            Err(e)
+                if e.error.kind() == io::ErrorKind::AlreadyExists && fs::read(kept)? == bytes =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(e.error),
+        }
+    }
     pub fn exists(&self) -> bool {
         self.previous.is_some()
     }
@@ -236,7 +412,7 @@ impl<T: Model> Document<T> {
                 &mut bytes, Compact,
             ))
             .map_err(invalid)?;
-        Ok(bytes)
+        Ok(text::write_json(bytes))
     }
     pub fn save(&mut self) -> io::Result<SaveResult> {
         let bytes = self.json()?;
@@ -259,9 +435,18 @@ impl<T: Model> Document<T> {
         }
         let digest = hash(&bytes);
         let bytes_changed = self.previous != Some(digest);
+        let date = Local::now().date_naive();
+        // Before this writer first replaces today's backup, secure the copy it inherited.
+        // Retry even after a live save succeeded: the daily file may still be the only good copy.
+        let protect_daily = self.protect_inherited_daily(date);
         replace(dir, &path, &bytes)?;
         self.previous = Some(digest);
-        let backup_error = backup(&self.folder.backup, T::NAME, &bytes).err();
+        let backup_error = protect_daily
+            .and_then(|()| backup(&self.folder.backup, T::NAME, date, &bytes))
+            .err();
+        if backup_error.is_none() {
+            self.daily_written = Some(date);
+        }
         Ok(SaveResult {
             bytes_changed,
             backup_error,

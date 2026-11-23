@@ -14,7 +14,8 @@
 #   "<install folder> edits\<date time>\", then carried into the new copy. Where the update changed the same file:
 #   the look (CSS, pictures, fonts) stays theirs, with the update's version saved in "<date time> (the update's
 #   versions)\"; anything else (code) takes the update's version, since an old one could break String. The old copy
-#   is then removed file by file, only what is String's unchanged or identical to its saved copy.
+#   is then removed file by file, only what is String's unchanged or identical to its saved copy. On moving to
+#   the native player, edits to retired program files and web assets stay in the edits folder.
 # Keep this file plain ASCII and Windows PowerShell 5.1 compatible: that is the PowerShell every Windows PC has.
 param(
     [string]$To = (Join-Path $env:LOCALAPPDATA 'Programs\String'),
@@ -33,7 +34,7 @@ $old = "$To.old-$tag"
 $unzipAgain = 'String.zip did not unzip completely. Unzip it again (right-click it, Extract All) and run "Install String" from the new folder.'
 
 function Say([string]$text) { Write-Host "  $text" }
-function Fail([string]$text) { Write-Host ''; Write-Host "  $text" -ForegroundColor Yellow; Write-Host ''; exit 1 }
+function Fail([string]$text) { if ($backupDirs) { Close-Backups }; Write-Host ''; Write-Host "  $text" -ForegroundColor Yellow; Write-Host ''; exit 1 }
 function Has([string]$path) { Test-Path -LiteralPath $path }
 function Under([string]$path, [string]$dir) { $path -and $path.StartsWith($dir + '\', [StringComparison]::OrdinalIgnoreCase) }
 function IsLink([string]$path) { (Has $path) -and ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0 }
@@ -48,6 +49,16 @@ function NoLinks([string]$root, [string]$path) {
     if (IsLink $root) { return $false }
     for ($d = Split-Path $path -Parent; Under $d $root; $d = Split-Path $d -Parent) { if (IsLink $d) { return $false } }
     return $true
+}
+# A backup may be the last copy of an edited file. Check even the ancestors
+# outside the install folder, including a reparse point with a missing target.
+function Check-BackupPath([string]$path) {
+    while ($path) {
+        try {
+            if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw "$path is a folder link." }
+        } catch [IO.FileNotFoundException] { } catch [IO.DirectoryNotFoundException] { }
+        $path = [IO.Path]::GetDirectoryName($path)
+    }
 }
 # The entries of a folder's setup\files.txt: hash, size, relative path (cleaned up), full path; only paths inside the
 # folder. With -Strict (the unzipped copy), any odd line, an entry outside the folder, or a missing or wrong "#end"
@@ -100,6 +111,19 @@ function Sha256([string]$path) {
     $s = [IO.File]::OpenRead($path)
     try { [BitConverter]::ToString($sha.ComputeHash($s)) -replace '-', '' } finally { $s.Dispose() }
 }
+# Parse only the bytes that match the helper's manifest row. Keep them for the
+# installed uninstaller too, since the extracted ZIP may change during setup.
+function Read-BackupHelper($f) {
+    $bytes = [IO.File]::ReadAllBytes($f.Full)
+    if ($bytes.Length -ne $f.Size -or [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') -ne $f.Hash) {
+        throw 'The backup helper does not match the file list.'
+    }
+    $script = [scriptblock]::Create([Text.UTF8Encoding]::new($false, $true).GetString($bytes))
+    if ($script.Ast.ParamBlock.Parameters.Name.VariablePath.UserPath -notcontains 'BackupFunctionsOnly') {
+        throw 'The backup helper is incomplete.'
+    }
+    [PSCustomObject]@{ Script = $script; Bytes = $bytes }
+}
 # String copies running from the install folder or from the unzipped folder (another copy elsewhere is left alone)
 function Running { @(Get-Process -Name String -ErrorAction SilentlyContinue | Where-Object { (Under $_.Path $To) -or (Under $_.Path $from) }) }
 function WebView2Version {
@@ -111,9 +135,40 @@ function WebView2Version {
     return $null
 }
 
+function CheckNativeImports([string]$list) {
+    if (-not ('StringSetup.Loader' -as [type])) {
+        Add-Type -Namespace StringSetup -Name Loader -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+public static extern IntPtr LoadLibraryExW(string name, IntPtr file, uint flags);
+[DllImport("kernel32.dll", CharSet=CharSet.Ansi, ExactSpelling=true)]
+public static extern IntPtr GetProcAddress(IntPtr module, string name);
+[DllImport("kernel32.dll", EntryPoint="GetProcAddress", ExactSpelling=true)]
+public static extern IntPtr GetOrdinal(IntPtr module, IntPtr ordinal);
+[DllImport("kernel32.dll")] public static extern bool FreeLibrary(IntPtr module);
+'@
+    }
+    $rows = [IO.File]::ReadAllLines($list)
+    if (-not $rows.Count) { throw 'Missing list of Windows components.' }
+    foreach ($row in $rows) {
+        $parts = $row.Split(' ')
+        $dll = $parts[0]
+        if ($parts.Count -lt 2 -or $dll -notmatch '^[a-z0-9_-][a-z0-9_.-]*\.dll$') { throw 'Invalid list of Windows components.' }
+        # LOAD_LIBRARY_SEARCH_SYSTEM32 also resolves Windows API-set names.
+        $module = [StringSetup.Loader]::LoadLibraryExW($dll, [IntPtr]::Zero, 0x800)
+        if ($module -eq [IntPtr]::Zero) { throw "Windows could not load $dll." }
+        try {
+            foreach ($name in $parts[1..($parts.Count - 1)]) {
+                $proc = if ($name -match '^#([0-9]+)$') {
+                    [StringSetup.Loader]::GetOrdinal($module, [IntPtr][int]$Matches[1])
+                } else { [StringSetup.Loader]::GetProcAddress($module, $name) }
+                if ($proc -eq [IntPtr]::Zero) { throw "$dll is missing $name." }
+            }
+        } finally { [void][StringSetup.Loader]::FreeLibrary($module) }
+    }
+}
+
 Write-Host ''
 Say 'Installing String...'
-foreach ($f in 'String.exe', 'wwwroot', 'setup\uninstall.ps1', 'setup\files.txt') { if (-not (Has (Join-Path $from $f))) { Fail $unzipAgain } }
 # The build is for x64 PCs. Windows 11 on ARM runs x64 programs; Windows 10 on ARM doesn't.
 $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 $build = [Environment]::OSVersion.Version.Build
@@ -121,16 +176,48 @@ if ($arch -ne 'AMD64' -and -not ($arch -eq 'ARM64' -and $build -ge 22000)) { Fai
 if ($from -ieq $To -or (Under $from $To) -or (Under $To $from)) { Fail "Run the installer from the unzipped folder, not from $To." }
 if ((Has $To) -and -not (Has (Join-Path $To 'setup\files.txt')) -and [IO.Directory]::GetFileSystemEntries($To).Count) { Fail "$To already holds something that isn't String, so nothing was changed." }
 if (IsLink $To) { Fail "$To is a folder link, so nothing was changed." }
+try { Check-BackupPath "$To edits" } catch { Fail "$($_.Exception.Message) Nothing was changed." }
 
 Say 'Checking the unzipped files...'
 try {
     $files = @(Listed $from -Strict)
-    if ($files.Count -lt 10 -or -not ($files | Where-Object { $_.Rel -eq 'String.exe' })) { Fail $unzipAgain }
+    foreach ($required in 'String.exe', 'setup\install.ps1', 'setup\uninstall.ps1', 'setup\version.txt') {
+        if ($files.Rel -notcontains $required) { Fail $unzipAgain }
+    }
+    $helper = $null
     foreach ($f in $files) {
+        if ($f.Rel -ieq 'setup\uninstall.ps1') {
+            if ($helper) { Fail $unzipAgain }
+            $helper = Read-BackupHelper $f
+            continue
+        }
         if (-not [IO.File]::Exists($f.Full) -or (New-Object IO.FileInfo $f.Full).Length -ne $f.Size -or (Sha256 $f.Full) -ne $f.Hash) { Fail $unzipAgain }
     }
+    $version = [version]([IO.File]::ReadAllText((Join-Path $from 'setup\version.txt')).Trim())
+    $needsWebView = $version.Major -lt 2
+    if ($needsWebView -and -not ($files.Rel -like 'wwwroot\*')) { Fail $unzipAgain }
 }
 catch { Fail "$unzipAgain ($($_.Exception.Message))" }
+
+# Load the backup functions from the incoming, manifest-checked setup scripts.
+# Reject an incomplete or mixed package before closing the old player.
+$verifiedHelper = $helper.Script
+. $verifiedHelper -BackupFunctionsOnly -To $To -Menu $Menu -Desktop $Desktop -AppsKey $AppsKey -Data $env:LOCALAPPDATA -DataChoice keep
+Initialize-Backup
+
+if (-not $needsWebView) {
+    if ($files.Rel -notcontains 'setup\imports.txt') { Fail $unzipAgain }
+    if (-not [Environment]::Is64BitProcess) {
+        # A 32-bit shell would check the 32-bit Windows DLLs.
+        $ps64 = Join-Path ([Environment]::GetFolderPath('Windows')) 'Sysnative\WindowsPowerShell\v1.0\powershell.exe'
+        $options = @('-To', $To, '-Menu', $Menu, '-Desktop', $Desktop, '-AppsKey', $AppsKey)
+        if ($NoStart) { $options += '-NoStart' }
+        & $ps64 -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @options
+        exit $LASTEXITCODE
+    }
+    try { CheckNativeImports (Join-Path $from 'setup\imports.txt') }
+    catch { Fail "This Windows installation cannot load String $version. $($_.Exception.Message) Update Windows and try again. Your existing player has not been changed." }
+}
 
 # An open String saves and closes when asked (String.exe --quit); started directly, so Windows asks nothing.
 $running = Running
@@ -148,7 +235,8 @@ try {
     foreach ($f in $files) {
         $dst = Join-Path $new $f.Rel
         [void][IO.Directory]::CreateDirectory((Split-Path $dst -Parent))
-        [IO.File]::Copy($f.Full, $dst, $true)
+        if ($f.Rel -ieq 'setup\uninstall.ps1') { [IO.File]::WriteAllBytes($dst, $helper.Bytes) }
+        else { [IO.File]::Copy($f.Full, $dst, $true) }
         if ((New-Object IO.FileInfo $dst).Length -ne $f.Size) { throw "incomplete: $($f.Rel)" }
     }
     [IO.File]::Copy((Join-Path $from 'setup\files.txt'), (Join-Path $new 'setup\files.txt'), $true)
@@ -168,6 +256,8 @@ foreach ($f in Get-ChildItem -LiteralPath $new -Recurse -File -Force) {
 }
 if ($stillMarked) { Say "Note: the downloaded-file mark stayed on $stillMarked file(s), so Windows may ask before String starts. That's harmless." }
 
+$savedHashes = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+
 # The person's own changes to the installed copy: every file that isn't String's, unchanged, is theirs. All of them
 # are copied out first; any failure stops here, with nothing changed.
 $keptMine = @(); $tookNew = @(); $edits = $null; $theirs = $null; $cur = @{}
@@ -176,13 +266,14 @@ if ((Has $To) -and (Has (Join-Path $To 'setup\files.txt'))) {
     $mine = @()
     try {
         foreach ($f in @(Listed $To)) { $cur[$f.Rel.ToLower()] = $f }
+        $fromWebPlayer = -not $needsWebView -and ($cur.Keys -like 'wwwroot\*')
         $next = @{}; foreach ($f in $files) { $next[$f.Rel.ToLower()] = $f }
         foreach ($rel in @(Walk $To $To)) {
             $k = $rel.ToLower()
             if ($k -eq 'setup\files.txt' -or $k -eq 'setup\installed.txt' -or (Split-Path $k -Leaf) -in 'desktop.ini', 'thumbs.db') { continue }
             $was = $cur[$k]
             $path = Join-Path $To $rel
-            if ($was -and (New-Object IO.FileInfo $path).Length -eq $was.Size -and (Sha256 $path) -eq $was.Hash) { continue }   # String's own, unchanged
+            if ($was -and (New-Object IO.FileInfo $path).Length -eq $was.Size -and (Sha256 $path) -eq $was.Hash -and -not @(Named-Streams $path).Count) { continue }   # String's own, unchanged
             $mine += $rel
         }
     }
@@ -197,18 +288,18 @@ if ((Has $To) -and (Has (Join-Path $To 'setup\files.txt'))) {
         try {
             foreach ($rel in $mine) {
                 $dst = Join-Path $edits $rel
-                [void][IO.Directory]::CreateDirectory((Split-Path $dst -Parent))
-                [IO.File]::Copy((Join-Path $To $rel), $dst, $false)   # never over an earlier copy (another run at the same second stops here instead)
+                $savedHashes.Add($rel, (Save-Backup (Join-Path $To $rel) $dst))
             }
             foreach ($rel in $mine) {
                 $k = $rel.ToLower(); $was = $cur[$k]; $now = $next[$k]
+                # The old runtime and web pages are no longer loaded. Their edits are safe in $edits.
+                if ($fromWebPlayer -and -not $now -and ($was -or $k -match '^(wwwroot|runtimes|presence)\\')) { continue }
                 $dst = Join-Path $new $rel
                 $updated = $now -and (-not $was -or $now.Hash -ne $was.Hash)   # the update brings its own, different file here
                 if ($updated -and -not ($was -and $lookTypes -contains [IO.Path]::GetExtension($rel).ToLower())) { $tookNew += $rel; continue }
                 if ($updated) {
                     $cmp = Join-Path $theirs $rel
-                    [void][IO.Directory]::CreateDirectory((Split-Path $cmp -Parent))
-                    [IO.File]::Copy($dst, $cmp, $false)
+                    [void](Save-Backup $dst $cmp)
                 }
                 [void][IO.Directory]::CreateDirectory((Split-Path $dst -Parent))
                 [IO.File]::Copy((Join-Path $To $rel), $dst, $true)
@@ -221,12 +312,12 @@ if ((Has $To) -and (Has (Join-Path $To 'setup\files.txt'))) {
 
 # swap the new copy in; the old one comes back if that fails
 if (Has $To) {
-    try { [IO.Directory]::Move($To, $old) }
+    try { [StringSetup.Backup]::RenameSibling($To, $old) }
     catch { try { Remove-Tree $new } catch { }; Fail 'Windows is still using String''s files (a String window, or one of its folders open somewhere). Close it and run "Install String" again. Nothing was changed.' }
 }
-try { [IO.Directory]::Move($new, $To) }
+try { [StringSetup.Backup]::RenameSibling($new, $To) }
 catch {
-    if (Has $old) { [IO.Directory]::Move($old, $To) }
+    if (Has $old) { [StringSetup.Backup]::RenameSibling($old, $To) }
     try { Remove-Tree $new } catch { }
     Fail 'Installing String failed, so the copy you had stays as it was. Try again in a moment.'
 }
@@ -236,21 +327,17 @@ if (Has $old) {
     foreach ($rel in @(Walk $old $old)) {
         $p = Join-Path $old $rel; $k = $rel.ToLower()
         try {
-            $len = (New-Object IO.FileInfo $p).Length
+            if ((IsLink $p) -or -not (NoLinks $old $p)) { continue }
             $was = $cur[$k]
-            $go = $k -eq 'setup\files.txt' -or $k -eq 'setup\installed.txt' -or (Split-Path $k -Leaf) -in 'desktop.ini', 'thumbs.db'
-            if (-not $go -and $was -and $len -eq $was.Size) { $go = (Sha256 $p) -eq $was.Hash }
-            if (-not $go -and $edits) {
-                $b = Join-Path $edits $rel
-                $go = [IO.File]::Exists($b) -and (New-Object IO.FileInfo $b).Length -eq $len -and (Sha256 $b) -eq (Sha256 $p)
-            }
-            if ($go) { [IO.File]::SetAttributes($p, [IO.FileAttributes]::Normal); [IO.File]::Delete($p) }
+            $metadata = $k -eq 'setup\files.txt' -or $k -eq 'setup\installed.txt' -or (Split-Path $k -Leaf) -in 'desktop.ini', 'thumbs.db'
+            [void](Remove-VerifiedFile $p $savedHashes[$rel] -OriginalHash $was.Hash -SetupMetadata:$metadata)
         }
         catch { }
     }
     Remove-Empty $old
-    if (Has $old) { Say "Some files of the copy you had weren't String's or in the saved copy, so they were left here: $old" }
+    if (Has $old) { Say "Some files of the previous copy could not be safely removed. They were left here: $old" }
 }
+Close-Backups
 if ($edits) {
     if ($keptMine.Count) { Say "Kept your own changes: $(Short $keptMine)" }
     if ($tookNew.Count) { Say "This update also changed $(Short $tookNew), so String uses its new version there. Yours is in the copy below." }
@@ -284,7 +371,8 @@ try {
 catch { }
 try {
     $refresh = Join-Path ([Environment]::GetFolderPath('System')) 'ie4uinit.exe'
-    if (Has $refresh) { [void](Start-Process $refresh -ArgumentList '-show' -WindowStyle Hidden -PassThru) }
+    # A helper that outlives setup must not hold the updater's extracted directory open.
+    if (Has $refresh) { [void](Start-Process $refresh -ArgumentList '-show' -WorkingDirectory ([IO.Path]::GetTempPath()) -WindowStyle Hidden -PassThru) }
 }
 catch { }
 
@@ -311,7 +399,7 @@ else {
 
 Write-Host ''
 Say 'Done. String is in your Start menu and on your desktop.'
-if (-not (WebView2Version)) {
+if ($needsWebView -and -not (WebView2Version)) {
     Write-Host ''
     Write-Host '  One more thing: String also needs Microsoft Edge WebView2 Runtime, which this PC' -ForegroundColor Yellow
     Write-Host '  does not seem to have. Your browser now downloads it from Microsoft: run that file,' -ForegroundColor Yellow

@@ -2,23 +2,63 @@ use super::*;
 use std::{
     fs::File,
     net::{TcpListener, TcpStream},
-    process::{Child, Stdio},
+    os::windows::io::{AsRawHandle, OwnedHandle, RawHandle},
+    process::{Child, Command, Stdio},
     thread,
 };
 use tempfile::tempdir;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
-fn archive(file: File, version: &str, symlink: bool) -> File {
+// The fixture's entry point directs the real release installer to test-only shell locations.
+const FIXTURE_SETUP: &str = r#"param([Parameter(Mandatory)][string]$To)
+if ($To -cne $env:STRING_TEST_TARGET) { throw 'Unexpected install target' }
+& (Join-Path $PSScriptRoot 'isolated.ps1') -To $To -Menu "$To menu" -Desktop "$To desktop" -AppsKey 'HKCU:\Software\StringUpdateFixture' -NoStart
+exit $LASTEXITCODE
+"#;
+
+fn manifest_row(name: &str, contents: &str) -> String {
+    let hash: String = Sha256::digest(contents.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect();
+    format!(
+        "{hash}\t{}\t{}\r\n",
+        contents.len(),
+        name.replace('/', "\\")
+    )
+}
+
+fn archive(file: File, version: &str, setup: &str, symlink: bool) -> File {
     let mut z = ZipWriter::new(file);
     let opts = SimpleFileOptions::default();
-    for (name, bytes) in [
-        ("app/setup/version.txt", version),
-        ("app/String.exe", "fixture"),
-        ("app/setup/install.ps1", "fixture"),
-    ] {
-        z.start_file(name, opts).unwrap();
+    let script_name = if setup.starts_with("# Mixed-case entry") {
+        "setup/Install.PS1"
+    } else {
+        "setup/install.ps1"
+    };
+    let files = [
+        ("setup/version.txt", version),
+        ("setup/imports.txt", "kernel32.dll GetLastError"),
+        ("String.exe", "fixture"),
+        (script_name, setup),
+        (
+            "setup/isolated.ps1",
+            include_str!("../../../../tools/share/install.ps1"),
+        ),
+        (
+            "setup/uninstall.ps1",
+            include_str!("../../../../tools/share/uninstall.ps1"),
+        ),
+    ];
+    let mut manifest = String::new();
+    for (name, bytes) in files {
+        z.start_file(format!("app/{name}"), opts).unwrap();
         z.write_all(bytes.as_bytes()).unwrap();
+        manifest.push_str(&manifest_row(name, bytes));
     }
+    manifest.push_str(&format!("#end\t{}\r\n", files.len()));
+    z.start_file("app/setup/files.txt", opts).unwrap();
+    z.write_all(manifest.as_bytes()).unwrap();
     if symlink {
         z.add_symlink("app/alias", "elsewhere", opts).unwrap();
     }
@@ -34,14 +74,239 @@ impl Drop for Server {
     }
 }
 fn config(install: &Path, origin: &str, repo: &str, key: &str) -> Updater {
-    Updater::for_test_feed(install, "1.1.0", &format!("{origin}/repos/{repo}"), key).unwrap()
+    Updater::for_test_feed(install, "2.0.0", &format!("{origin}/repos/{repo}"), key).unwrap()
+}
+/// The final review's case: an install on a SUBST or network letter could be redirected mid-update, so such a copy
+/// doesn't update itself. A letter on a local volume (this PC's temporary folder's drive) still does.
+#[test]
+fn automatic_updates_refuse_a_drive_letter_that_can_be_pointed_elsewhere() {
+    assert!(remappable(r"\??\C:\Users\someone\String"));
+    assert!(remappable(r"\Device\LanmanRedirector\;Z:000000000001a2b3\server\share"));
+    assert!(remappable(r"\Device\Mup\;WebDavRedirector\;W:0000\host\dav"));
+    assert!(!remappable(r"\Device\HarddiskVolume3"));
+    assert!(fixed_drive(&std::env::temp_dir()).is_ok());
+    assert!(fixed_drive(Path::new(r"\\server\share\String")).is_err());
+}
+#[test]
+fn windows_installer_marker_matches_the_verbatim_exe_directory() {
+    let tmp = tempdir().unwrap();
+    let install = tmp.path().join("Player");
+    fs::create_dir_all(install.join("setup")).unwrap();
+    // install.ps1 writes an absolute Win32 path in UTF-8 without a BOM.
+    fs::write(
+        install.join("setup/installed.txt"),
+        install.to_str().unwrap(),
+    )
+    .unwrap();
+    let exe_dir = fs::canonicalize(&install).unwrap();
+    let updater = Updater::new(&exe_dir, "2.0.0").unwrap();
+    assert_eq!(
+        updater.installed_at().map(|(path, ..)| path).as_deref(),
+        Some(install.as_path())
+    );
+    fs::write(
+        install.join("setup/installed.txt"),
+        tmp.path().to_str().unwrap(),
+    )
+    .unwrap();
+    assert!(!updater.installed());
+}
+#[test]
+fn marker_spelling_does_not_select_the_installer_destination() {
+    let tmp = tempdir().unwrap();
+    let install = tmp.path().join("Player");
+    fs::create_dir_all(install.join("setup")).unwrap();
+    let marker = install.join("setup/installed.txt");
+    // Exercise the volume/file ID query even when the host folds case.
+    assert!(
+        file_id(&unpack::open_dir(&install).unwrap()).unwrap()
+            != file_id(&unpack::open_dir(tmp.path()).unwrap()).unwrap()
+    );
+    let other_spelling = tmp.path().join("player");
+    fs::write(&marker, other_spelling.to_str().unwrap()).unwrap();
+    let updater = Updater::new(&fs::canonicalize(&install).unwrap(), "2.0").unwrap();
+    // On a case-sensitive volume the alternate spelling is a different directory.
+    if !other_spelling.exists() {
+        fs::create_dir(&other_spelling).unwrap();
+        assert!(!updater.installed());
+    } else {
+        assert_eq!(
+            updater.installed_at().map(|(path, ..)| path).as_deref(),
+            Some(install.as_path())
+        );
+    }
 }
 #[test]
 fn signed_release_feed_end_to_end() {
+    with_prepared_release(FIXTURE_SETUP, |plan, root, install, origin, key| {
+        let child = plan
+            .spawn_command(
+                &[("STRING_TEST_TARGET", install), ("LOCALAPPDATA", root)],
+                0x08000000,
+            )
+            .unwrap();
+        drop(plan);
+        wait_for_setup(&child);
+        let version = fs::read_to_string(install.join("setup/version.txt")).unwrap();
+        assert_eq!(version, "9.9.9");
+        assert_eq!(fs::read(install.join("String.exe")).unwrap(), b"fixture");
+        let updated =
+            Updater::for_test_feed(install, &version, &format!("{origin}/repos/good"), key)
+                .unwrap();
+        assert!(!updated.check().unwrap().newer);
+    });
+}
+
+#[test]
+fn launch_uses_the_signed_entry_spelling() {
+    with_prepared_release("# Mixed-case entry\nparam($To)", |plan, _, _, _, _| {
+        let script = &plan.release.script;
+        assert_eq!(script.file_name().unwrap().to_str(), Some("Install.PS1"));
+        assert!(
+            script.to_string_lossy().starts_with(r"\\?\Volume{"),
+            "PowerShell still locates the signed script by a drive letter"
+        );
+    });
+}
+
+fn wait_for_setup(child: &OwnedHandle) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn WaitForSingleObject(handle: RawHandle, milliseconds: u32) -> u32;
+        fn GetExitCodeProcess(handle: RawHandle, code: *mut u32) -> i32;
+    }
+    let mut code = 0;
+    assert_eq!(
+        unsafe { WaitForSingleObject(child.as_raw_handle(), 90000) },
+        0
+    );
+    assert_ne!(
+        unsafe { GetExitCodeProcess(child.as_raw_handle(), &mut code) },
+        0
+    );
+    assert_eq!(code, 0);
+}
+
+fn delete_handle(dir: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .access_mode(0x0001_0000) // DELETE
+        .share_mode(7)
+        .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+        .open(dir)
+}
+
+fn assert_delete_denied(dir: &Path) {
+    let error = delete_handle(dir).expect_err("guarded folder allowed a delete handle");
+    assert_eq!(error.raw_os_error(), Some(32), "{}", dir.display());
+}
+
+#[test]
+fn prepared_release_holds_checked_folders_until_launch() {
+    // This signed fixture entry point only checks its working directory and the target marker.
+    let probe = r#"param([string]$To)
+$release = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($PSScriptRoot))
+if ($PWD.ProviderPath -eq $release -and [Environment]::CurrentDirectory -eq $release -and
+    (Test-Path -LiteralPath (Join-Path $To 'setup/installed.txt'))) {
+    [IO.File]::WriteAllText($env:STRING_TEST_RESULT, 'prepared')
+}
+"#;
+    with_prepared_release(probe, |plan, root, install, _, _| {
+        let dirs = [
+            install.to_owned(),
+            plan.release.path.clone(),
+            plan.release.path.join("app"),
+            plan.release.path.join("app/setup"),
+        ];
+        for dir in &dirs {
+            assert_delete_denied(dir);
+        }
+        let result = root.join("result");
+        let child = plan
+            .spawn_command(&[("STRING_TEST_RESULT", &result)], 0x08000000)
+            .unwrap();
+        drop(plan);
+        wait_for_setup(&child);
+        assert_eq!(fs::read(result).unwrap(), b"prepared");
+        for dir in &dirs {
+            delete_handle(dir).unwrap();
+        }
+    });
+}
+
+#[test]
+fn prepared_payload_is_read_only_through_the_child_lifetime() {
+    with_prepared_release(
+        "param($To)\nwhile (!(Test-Path -LiteralPath $env:STRING_TEST_WAIT)) { Start-Sleep -Milliseconds 20 }",
+        |plan, root, _, _, _| {
+            let script = plan.release.path.join("app/setup/install.ps1");
+            let exe = plan.release.path.join("app/String.exe");
+            let write_error = |p: &Path| {
+                File::options()
+                    .write(true)
+                    .open(p)
+                    .err()
+                    .and_then(|e| e.raw_os_error())
+            };
+            let before = [&script, &exe].map(|p| write_error(p));
+            let done = root.join("continue");
+            let child = plan
+                .spawn_command(&[("STRING_TEST_WAIT", &done)], 0x08000000)
+                .unwrap();
+            drop(plan);
+            // Opening for write is enough to check sharing. Leave the files untouched.
+            let after = [&script, &exe].map(|p| write_error(p));
+            let parent = delete_handle(root).err().and_then(|e| e.raw_os_error());
+            fs::write(done, "").unwrap();
+            wait_for_setup(&child);
+            assert_eq!(
+                (before, after, parent),
+                ([Some(32); 2], [Some(32); 2], Some(32))
+            );
+        },
+    );
+}
+
+#[test]
+fn preparation_pins_profile_and_install_ancestors() {
+    let t = tempdir().unwrap();
+    let profile = t.path().join("profile");
+    let folder = unpack::UpdateFolder::open(&profile).unwrap();
+    let profile_parent = delete_handle(t.path()).err().and_then(|e| e.raw_os_error());
+    drop(folder);
+    let install = t.path().join("Player");
+    fs::create_dir_all(install.join("setup")).unwrap();
+    fs::write(
+        install.join("setup/installed.txt"),
+        install.to_str().unwrap(),
+    )
+    .unwrap();
+    let updater = Updater::new(&install, "2.0").unwrap();
+    let _installed = updater.installed_at().unwrap();
+    let install_parent = delete_handle(t.path()).err().and_then(|e| e.raw_os_error());
+    assert_eq!((profile_parent, install_parent), (Some(32), Some(32)));
+}
+
+#[test]
+fn update_folder_guard_denies_delete_access() {
     let tmp = tempdir().unwrap();
+    let dir = tmp.path().join("updates");
+    let folder = unpack::UpdateFolder::open(tmp.path()).unwrap();
+    assert_delete_denied(&dir);
+    drop(folder);
+    delete_handle(&dir).unwrap();
+}
+
+fn with_prepared_release(
+    setup: &str,
+    check_plan: impl FnOnce(InstallPlan, &Path, &Path, &str, &str),
+) {
+    let runs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-runs");
+    fs::create_dir_all(&runs).unwrap();
+    let tmp = tempfile::tempdir_in(std::path::absolute(runs).unwrap()).unwrap();
     let root = tmp.path();
     for (name, ver) in [("good.zip", "9.9.9"), ("liar.zip", "9.9.8")] {
-        archive(File::create(root.join(name)).unwrap(), ver, false);
+        archive(File::create(root.join(name)).unwrap(), ver, setup, false);
     }
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
@@ -76,6 +341,12 @@ fn signed_release_feed_end_to_end() {
         .flat_map(u16::to_le_bytes)
         .collect::<Vec<_>>();
     fs::write(install.join("setup/installed.txt"), marker).unwrap();
+    fs::write(install.join("setup/version.txt"), "2.0.0").unwrap();
+    fs::write(
+        install.join("setup/files.txt"),
+        manifest_row("setup/version.txt", "2.0.0") + "#end\t1\r\n",
+    )
+    .unwrap();
     let check = good.check().unwrap();
     assert!(check.installed && check.newer);
     let latest = check.latest.unwrap();
@@ -86,19 +357,33 @@ fn signed_release_feed_end_to_end() {
     );
     assert!(good.prepare(&data, "9.9.8", |_| {}).is_err());
     let mut events = vec![];
-    let plan = good.prepare(&data, "9.9.9", |p| events.push(p)).unwrap();
+    let plan = good
+        .prepare(&data, "9.9.9", |p| {
+            assert_delete_denied(&install);
+            events.push(p);
+        })
+        .unwrap();
     assert!(
         matches!(events.first(),Some(Progress::Receiving{got,total}) if got> &0 && *total==latest.size)
     );
     assert!(matches!(events.last(), Some(Progress::Verifying)));
-    assert_eq!(plan.ready, data.join(r"updates\String-9.9.9"));
-    assert_eq!(fs::read_to_string(&plan.script).unwrap(), "fixture");
-    assert_eq!(plan.to, install);
+    let expected = unpack::open_dir(&data.join(r"updates\String-9.9.9")).unwrap();
     assert!(
-        plan.command()
-            .get_args()
-            .all(|s| !s.to_string_lossy().contains(install.to_str().unwrap()))
+        file_id(&unpack::open_dir(&plan.release.path).unwrap()).unwrap()
+            == file_id(&expected).unwrap()
     );
+    drop(expected);
+    let prepared_script = plan.release.script.clone();
+    assert_eq!(fs::read_to_string(&prepared_script).unwrap(), setup);
+    assert_eq!(plan.to, install);
+    // Another preparation must wait while the pending plan owns its release.
+    assert_eq!(
+        unpack::UpdateFolder::open(&data)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(32)
+    );
+    check_plan(plan, root, &install, &origin, &key);
     for (repo, message) in [
         ("tampered", "signature"),
         ("liar", "version inside"),
@@ -111,12 +396,15 @@ fn signed_release_feed_end_to_end() {
         assert_eq!(check.latest.is_none(), repo == "none");
         let error = u.prepare(&data, "", |_| {}).unwrap_err().to_string();
         assert!(error.contains(message), "{repo}: {error}");
-        assert!(plan.script.exists());
+        assert!(prepared_script.exists());
     }
     // Preparing the same good release twice also cleans up an older preparation.
     let old = data.join("updates/previous");
     fs::create_dir(&old).unwrap();
-    good.prepare(&data, "", |_| {}).unwrap();
+    let retry = good.prepare(&data, "", |_| {}).unwrap();
+    assert_delete_denied(&retry.release.path);
+    assert_eq!(fs::read_to_string(&retry.release.script).unwrap(), setup);
+    assert!(!prepared_script.exists());
     assert!(!old.exists());
 }
 #[test]
@@ -138,7 +426,7 @@ fn archive_paths_and_links_are_refused() {
     assert!(unpack::entry_path("app/setup/install.ps1").is_ok());
     let tmp = tempdir().unwrap();
     let folder = unpack::UpdateFolder::open(tmp.path()).unwrap();
-    let f = archive(tempfile::tempfile().unwrap(), "9.9.9", true);
+    let f = archive(tempfile::tempfile().unwrap(), "9.9.9", FIXTURE_SETUP, true);
     assert!(
         folder
             .unpack(f, "9.9.9".parse().unwrap())
@@ -249,7 +537,7 @@ fn body_deadlines_cover_a_silent_server_and_one_that_never_finishes() {
         });
         let mut u = config(t.path(), &origin, "recent", KEY);
         let (silence, overall) = if trickle { (1000, 180) } else { (150, 1500) };
-        u.agent = agent(false, Duration::from_millis(silence));
+        u.silence = Duration::from_millis(silence);
         let res = u
             .get(&format!("{origin}/asset"), Duration::from_millis(overall))
             .unwrap();
