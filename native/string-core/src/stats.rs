@@ -450,12 +450,22 @@ impl Listening {
             });
             self.doc.tracks.len() - 1
         });
-        let row = &mut self.doc.tracks[ti].names;
+        let saved = &mut self.doc.tracks[ti];
+        let row = &mut saved.names;
         if !t.1.is_empty() && t.1 != row.1 {
             row.1.clone_from(&t.1);
         }
         if !t.2.is_empty() && t.2 != row.2 {
             row.2.clone_from(&t.2);
+        }
+        // An imported play's album is the newest, like its names (imports go in the order songs were played), so a
+        // renamed song never pairs its new title with the album it was first heard on. A play with no album keeps
+        // the one already known, and other saved cells stay.
+        if let Some(album) = album.filter(|a| !a.trim().is_empty()) {
+            match saved.extra.first_mut() {
+                Some(first) => *first = Value::from(album),
+                None => saved.extra.push(Value::from(album)),
+            }
         }
         let ai = *self.artists.entry(t.2.clone()).or_insert_with(|| {
             self.doc.artists.push(t.2.clone());

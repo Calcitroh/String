@@ -133,6 +133,35 @@ pub const SPOTIFY: Case = Case {
     },
     ready: spotify_ready,
 };
+/// Both expanded lists must paint a rank past ten in the same frame.
+pub const EXPANDED: Case = Case {
+    name: "stats-top-expanded",
+    prepare: |v| {
+        let at = chrono::NaiveDate::from_ymd_opt(2024, 1, 1)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        for n in 1..=12 {
+            let track = Track(
+                format!("smoke-rank-{n}"),
+                format!("Fixture track {n:02}"),
+                format!("Fixture artist {n:02}"),
+            );
+            v.s.listening.add(&track, f64::from(n), at);
+        }
+        v.s.listening_dirty = true;
+        v.views.stats.snapshot = None;
+        select(v, "all", false);
+        v.s.set_field(more_field(true), true.into());
+        v.s.set_field(more_field(false), true.into());
+        v.views.stats.reveal_top = true;
+    },
+    ready: |v| {
+        v.s.field(more_field(true)) == true
+            && v.s.field(more_field(false)) == true
+            && v.views.stats.expanded_row_painted == [true; 2]
+    },
+};
 enum Run {
     Start,
     Sent(Instant, Expect),

@@ -296,14 +296,37 @@ per step; `--data` takes a copy of a real profile too. Without `--smoke-test`, `
 folder (its backups stay inside it), and it shares the single-instance names, so close any other String first.
 Its `stats-spotify` step imports the export `STRING_SMOKE_SPOTIFY_EXPORT` names (else a small made-up one, unless the
 profile already has a Spotify history) the way a drop on Stats does, and writes its numbers to `stats-spotify.json`;
-an import that fails, or a made-up history that doesn't come in whole, fails the self-test.
+an import that fails, or a made-up history that doesn't come in whole, fails the self-test. Its `stats-top-expanded`
+step expands Top artists and Top songs and checks they draw past ten rows.
 
 Stats can include a Spotify history (Spotify's "Extended streaming history" export) from `<data>\spotify.json`, a
 document of its own in `listening.json`'s shape: written only by an import, read on a worker at startup, never touched
 by 1.x. Stats' "Spotify history" panel takes the export dropped on the page or chosen there (a drop is sorted on a
 worker: a history to the import, music to the library); a newer export adds only later plays, and Remove sets the
-file aside in the backup folder. Plays are matched when Stats reads them, not stored: normalized title and main artist
-to a library song, artists merged by name, matched again when song names change.
+file aside in the backup folder. Plays are matched when Stats reads them, not stored, and again when song names or
+albums change (`string-extras\src\spotify\matching.rs`). A false join silently moves hours to the wrong song or
+artist, and nothing in an export tells a name written in another script from a label's or a compilation's credit
+on the same soundtrack, so names that differ join only by links the person sets by hand:
+- The same normalized title by the same whole credit is that library song, else by the same main artist (the part
+  before a spaced `, `, ` & `, ` feat. `, ` x `, so "Glass/House" stays whole). A play credited to two or more names
+  takes its own credit or its lead artist alone, never another credit ("North & West" never lands on "North &
+  South", "North+" never on "North"); when the songs left are by more than one credit, the album must choose or
+  nothing matches. A song naming another guest ("(feat. Ena)" for a "(feat. Yui)" play) never matches. Among copies
+  the same whole credit wins, then the same album, then the same title as written, then library order. Titles keep
+  sharps and flats ("C#" is not "C"). Plays without an artist name never join an artist.
+- `spotify.json` may hold links set by hand, kept by imports like any top-level key. Both ends name whole titles and
+  credits as written (case, accents and spacing aside, so "River & Stone" is not "River Stone" and a link for
+  "Home (feat. Ena)" leaves "Home (feat. Yui)" alone), and the library must have the named credit exactly; a link
+  with other keys is passed over:
+  - `"sameAs": [{ "title", "artist", "as": { "title", "artist" } }]` counts a song as a library song (a re-upload,
+    or a cover the person counts as the original), checked first;
+  - `{ "artist", "as": { "artist" } }` in the same list counts every play credited so as the library artist's (a name
+    written in another script): its titles match theirs, and its other plays show under their spelling.
+- Other plays keep Spotify's names, with an artist of the same normalized name shown under the library's spelling.
+
+An import records plays in the order they were played, so a song Spotify renamed keeps its newest names and album.
+
+Top artists and Top songs show ten rows; Expand (`statsMoreArtists`, `statsMoreSongs`) shows up to fifty.
 
 `pwsh -File tools\release-native.ps1 -Version 2.0.0-preview.1 [-Notes "..."] [-Publish]` makes
 `release\String-<version>.zip`: `String.exe`, `Read me first.txt` (from `tools\share\Preview read me.txt`) and

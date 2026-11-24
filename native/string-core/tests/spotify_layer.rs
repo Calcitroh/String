@@ -29,6 +29,48 @@ fn imported_plays_keep_their_album_and_allow_long_plays() {
     assert_eq!(layer.tracks().count(), 1);
 }
 
+#[test]
+fn a_play_without_an_album_keeps_the_album_already_known() {
+    let mut layer = Listening::default();
+    let t = track("spotify:track:x", "Band");
+    assert!(layer.add_imported(&t, 30., at(day(2020, 3, 1)), "Live"));
+    assert!(layer.add_imported(&t, 30., at(day(2020, 3, 2)), ""));
+    assert!(layer.add_imported(&t, 30., at(day(2020, 3, 3)), "  "));
+    assert_eq!(layer.album("spotify:track:x"), Some("Live"));
+}
+
+#[test]
+fn a_newer_album_keeps_the_other_saved_cells() {
+    let tmp = tempdir().unwrap();
+    let folder = DataFolder::new(tmp.path(), tmp.path().join("backup"));
+    let doc = json!({
+        "v": 1,
+        "artists": ["Band"],
+        "tracks": [["spotify:track:x", "Song", "Band", "First Release", {"marker": 7}]],
+        "days": {},
+    });
+    fs::write(tmp.path().join("spotify.json"), serde_json::to_vec(&doc).unwrap()).unwrap();
+    let mut layer = folder.read::<SpotifyHistory>().unwrap();
+    let t = Track("spotify:track:x".into(), "Song".into(), "Band".into());
+    assert!(layer.value.0.add_imported(&t, 10., at(day(2020, 3, 2)), "Second Release"));
+    assert_eq!(layer.value.0.album("spotify:track:x"), Some("Second Release"));
+    layer.save().unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(tmp.path().join("spotify.json")).unwrap()).unwrap();
+    assert_eq!(saved["tracks"][0][4], json!({"marker": 7}));
+}
+
+#[test]
+fn a_renamed_song_keeps_its_names_and_album_from_the_same_play() {
+    let mut layer = Listening::default();
+    let old = Track("spotify:track:x".into(), "Old Name".into(), "Band".into());
+    let new = Track("spotify:track:x".into(), "New Name".into(), "Band".into());
+    assert!(layer.add_imported(&old, 10., at(day(2020, 3, 1)), "First Release"));
+    assert!(layer.add_imported(&new, 20., at(day(2020, 3, 2)), "New Release"));
+    let t = layer.tracks().next().unwrap();
+    assert_eq!(t.1, "New Name");
+    assert_eq!(layer.album("spotify:track:x"), Some("New Release"));
+}
+
 fn pair() -> (Listening, Listening) {
     let mut own = Listening::default();
     own.add(&track("a.mp3", "Band"), 30., at(day(2026, 11, 20)));
