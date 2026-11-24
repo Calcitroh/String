@@ -111,11 +111,13 @@ impl Storage {
                 "String couldn't keep a copy of your library before opening it: {e}"
             ));
         }
-        let s = Session::new(
+        let mut s = Session::new(
             profile.state.value.clone(),
             profile.listening.value.clone(),
             profile.library.value.clone(),
         );
+        // Only Stats uses the Spotify history: it comes in later, and a file that can't be read is reported there.
+        s.load_spotify(folder.clone(), ctx);
         // The worker owns the original document fingerprints for the entire open session.
         let (tx, rx) = unbounded::<Job>();
         let ctx = ctx.clone();

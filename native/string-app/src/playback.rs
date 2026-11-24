@@ -1,19 +1,26 @@
-use crate::model::{Ids, Models, Song};
-use chrono::Local;
+use crate::{
+    integration::spotify::{self, Job, Outcome, SpotifyLayer},
+    model::{Ids, Models, Song},
+};
+use chrono::{Local, NaiveDate};
+use crossbeam_channel::{Receiver, TryRecvError};
 use egui::Context;
 use serde_json::{Value, json};
 use std::{
     collections::{HashSet, VecDeque},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Instant,
 };
 use string_audio::{Config, Event, Host, LoopRange, Player, Status, Track};
 use string_core::{
+    data::{DataFolder, Document, SpotifyHistory},
     library::Library,
     queue::{AdvancePlan, NextAction, PlaybackOptions},
     state::State,
     stats::{Listening, Track as CountedTrack},
 };
+use string_extras::spotify::Resolved;
 
 /// Queue controls used by both the live player and the in-memory playback tests.
 pub trait Transport {
@@ -90,6 +97,32 @@ pub struct Session {
     /// How many times song files were moved to the Recycle Bin: a scan that started before the last move found them
     /// still there, so its result is set aside and the scan runs again.
     pub removals: u64,
+    /// The imported Spotify history (`spotify.json`), or why it couldn't be read. Change both with `set_spotify`.
+    pub spotify: Option<Document<SpotifyHistory>>,
+    pub spotify_error: Option<String>,
+    /// The history matched to the library: only Stats reads it, never `listening`.
+    spotify_view: Option<(Listening, Resolved)>,
+    /// The fingerprint of the songs `spotify_view` was matched to.
+    spotify_matched: u64,
+    spotify_loading: Option<Receiver<SpotifyLayer>>,
+    /// Changes whenever `spotify_view` does, so Stats draws again.
+    pub spotify_revision: u64,
+    /// Where `spotify.json` lives and the window its workers wake: known once the startup read starts.
+    spotify_home: Option<(DataFolder, Context)>,
+    /// The import or removal running: one at a time.
+    spotify_job: Option<Job>,
+    /// How the last import or removal ended.
+    pub spotify_outcome: Option<Outcome>,
+}
+/// What the Stats panel says about the imported Spotify history.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpotifySummary {
+    pub first: NaiveDate,
+    pub last: NaiveDate,
+    pub seconds: f64,
+    /// The part of `seconds` that is songs in the library.
+    pub matched_share: f64,
+    pub plays: u64,
 }
 impl Session {
     pub fn new(mut state: State, listening: Listening, library: Library) -> Self {
@@ -128,6 +161,15 @@ impl Session {
             active_duration: None,
             resync: false,
             removals: 0,
+            spotify: None,
+            spotify_error: None,
+            spotify_view: None,
+            spotify_matched: 0,
+            spotify_loading: None,
+            spotify_revision: 0,
+            spotify_home: None,
+            spotify_job: None,
+            spotify_outcome: None,
         }
     }
     pub fn rebuild(&mut self) {
@@ -139,6 +181,164 @@ impl Session {
         }
         self.invalidate_plan();
         self.generation += 1;
+        if self.spotify.is_some() && self.spotify_matched != self.songs_fingerprint() {
+            let had = self.spotify_view.is_some();
+            self.resolve_spotify();
+            self.spotify_changed(had);
+        }
+    }
+    /// The songs Spotify plays are matched to: the library's in library order, hidden ones too, under the names
+    /// String's own plays record, so a matched Spotify play adds to the person's own plays of that song.
+    pub fn spotify_songs(&self) -> Vec<CountedTrack> {
+        self.library_songs()
+            .map(|s| CountedTrack(s.id.clone(), s.title.clone(), s.artist.clone()))
+            .collect()
+    }
+    fn library_songs(&self) -> impl Iterator<Item = &Song> {
+        self.library
+            .tracks
+            .iter()
+            .filter_map(|t| self.models.by_id.get(&t.id()))
+    }
+    fn songs_fingerprint(&self) -> u64 {
+        spotify::fingerprint_names(
+            self.library_songs()
+                .map(|s| [&*s.id, &*s.title, &*s.artist]),
+        )
+    }
+    /// Starts reading `spotify.json` on a worker; `poll_spotify` takes it in.
+    pub(crate) fn load_spotify(&mut self, folder: DataFolder, ctx: &Context) {
+        self.spotify_home = Some((folder.clone(), ctx.clone()));
+        match spotify::load(folder, self.spotify_songs(), ctx) {
+            Ok(rx) => self.spotify_loading = Some(rx),
+            Err(e) => {
+                self.spotify_error = Some(format!("Couldn't read your Spotify history ({e})."))
+            }
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn watch_spotify_read(&mut self, rx: Receiver<SpotifyLayer>) {
+        self.spotify_loading = Some(rx);
+    }
+    pub fn spotify_loading(&self) -> bool {
+        self.spotify_loading.is_some()
+    }
+    /// Takes in the Spotify history read at startup, and an import or removal that has ended. Called every frame;
+    /// returns what to tell the person about the import or removal.
+    pub fn poll_spotify(&mut self) -> Option<String> {
+        if let Some(rx) = &self.spotify_loading {
+            match rx.try_recv() {
+                Ok(layer) => self.set_spotify(layer),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.spotify_loading = None;
+                    // Only an empty panel takes the error: a history already shown stays.
+                    if self.spotify.is_none() {
+                        self.set_spotify(SpotifyLayer::failed(
+                            "Couldn't read your Spotify history: the reader stopped.".into(),
+                        ));
+                    }
+                }
+            }
+        }
+        let (outcome, layer) = self.spotify_job.as_mut()?.poll()?;
+        self.spotify_job = None;
+        if let Some(layer) = layer {
+            self.set_spotify(layer);
+        }
+        let message = outcome.message.clone();
+        self.spotify_outcome = Some(outcome);
+        Some(message)
+    }
+    /// Starts importing the history in `paths`: an export's zip or folder, or its files. One import or removal
+    /// runs at a time; asked for while one runs, it says so instead.
+    pub fn import_spotify(&mut self, paths: Vec<PathBuf>) -> Result<(), String> {
+        let (folder, ctx) = self.spotify_home()?;
+        let job = spotify::start_import(folder, paths, self.spotify_songs(), &ctx)
+            .map_err(|e| format!("Couldn't start the import ({e})."))?;
+        self.spotify_job = Some(job);
+        self.spotify_outcome = None;
+        Ok(())
+    }
+    /// Starts moving `spotify.json` into the backup folder, so Stats counts only String's own listening again.
+    pub fn remove_spotify(&mut self) -> Result<(), String> {
+        let (folder, ctx) = self.spotify_home()?;
+        let stamp = Local::now().format("%Y-%m-%d %H%M%S").to_string();
+        let job = spotify::start_remove(folder, stamp, &ctx)
+            .map_err(|e| format!("Couldn't take your Spotify history out of Stats ({e})."))?;
+        self.spotify_job = Some(job);
+        self.spotify_outcome = None;
+        Ok(())
+    }
+    fn spotify_home(&self) -> Result<(DataFolder, Context), String> {
+        if self.spotify_job.is_some() {
+            return Err(spotify::BUSY.into());
+        }
+        self.spotify_home
+            .clone()
+            .ok_or_else(|| "This library has no place for a Spotify history.".into())
+    }
+    pub fn spotify_busy(&self) -> bool {
+        self.spotify_job.is_some()
+    }
+    pub fn spotify_job(&self) -> Option<&Job> {
+        self.spotify_job.as_ref()
+    }
+    /// Replaces the Spotify history, and any read still running. A view matched to other songs is matched again.
+    pub fn set_spotify(&mut self, layer: SpotifyLayer) {
+        let had = self.spotify_view.is_some();
+        self.spotify_loading = None;
+        (
+            self.spotify,
+            self.spotify_error,
+            self.spotify_view,
+            self.spotify_matched,
+        ) = layer.into_parts();
+        // A scan can finish while a worker matches.
+        if self.spotify.is_some() && self.spotify_matched != self.songs_fingerprint() {
+            self.resolve_spotify();
+        }
+        self.spotify_changed(had);
+    }
+    fn resolve_spotify(&mut self) {
+        let songs = self.spotify_songs();
+        self.spotify_matched = spotify::fingerprint(&songs);
+        self.spotify_view = self
+            .spotify
+            .as_ref()
+            .and_then(|doc| spotify::resolve(&doc.value.0, songs));
+    }
+    fn spotify_changed(&mut self, had: bool) {
+        if had || self.spotify_view.is_some() {
+            self.spotify_revision += 1;
+        }
+    }
+    pub fn spotify_view(&self) -> Option<&Listening> {
+        self.spotify_view.as_ref().map(|(view, _)| view)
+    }
+    pub fn spotify_summary(&self) -> Option<SpotifySummary> {
+        let (view, resolved) = self.spotify_view.as_ref()?;
+        let mut heard = view
+            .days()
+            .iter()
+            .filter(|(_, d)| d.s > 0.)
+            .map(|(&day, _)| day);
+        let first = heard.next()?;
+        Some(SpotifySummary {
+            first,
+            last: heard.next_back().unwrap_or(first),
+            seconds: resolved.seconds,
+            matched_share: if resolved.seconds > 0. {
+                resolved.matched_seconds / resolved.seconds
+            } else {
+                0.
+            },
+            plays: self
+                .spotify
+                .as_ref()
+                .and_then(|doc| doc.value.meta())
+                .map_or(0, |meta| meta.plays),
+        })
     }
     pub fn current(&self) -> Option<&Song> {
         if self.active_failed {

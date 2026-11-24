@@ -2,7 +2,7 @@
 
 use crate::{library::Library, state::State, stats::Listening};
 use chrono::{Local, NaiveDate};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
     env,
@@ -90,6 +90,44 @@ impl Model for Library {
     const CACHE: bool = true;
     fn valid(&self) -> bool {
         self.v == 1
+    }
+}
+
+/// Every play from a Spotify history export, in the same shape as listening.json. Its `spotify` top field says
+/// how far the export reached.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SpotifyHistory(pub Listening);
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpotifyMeta {
+    pub through: i64,
+    #[serde(default)]
+    pub plays: u64,
+    #[serde(default)]
+    pub imported: i64,
+    #[serde(default)]
+    pub files: u64,
+}
+impl SpotifyHistory {
+    /// How far the history reaches: none yet for a new one. `None` when it holds plays but its record of them is
+    /// missing or damaged, as importing from nothing would add every play it holds again.
+    pub fn meta(&self) -> Option<SpotifyMeta> {
+        let empty = self.0.days().is_empty() && self.0.track_count() == 0;
+        self.0
+            .top_field("spotify")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .or_else(|| empty.then(SpotifyMeta::default))
+    }
+    pub fn set_meta(&mut self, meta: SpotifyMeta) {
+        self.0
+            .set_top_field("spotify", serde_json::to_value(meta).expect("meta is JSON"));
+    }
+}
+impl sealed::Sealed for SpotifyHistory {}
+impl Model for SpotifyHistory {
+    const NAME: &'static str = "spotify";
+    fn valid(&self) -> bool {
+        self.0.version() == 1
     }
 }
 
@@ -213,14 +251,19 @@ impl DataFolder {
     /// backups, in `<backup>/opened/<date>/`; ten days are kept. The daily backup holds what String last saved that
     /// day, so a profile another version of String saved earlier the same day would otherwise have no copy from before
     /// this version's first save (and with a file missing, today's backup of it may be the only copy left).
+    /// A Spotify history that can't be copied is an error naming it, but the other copies are kept.
     pub fn keep_opening_copy(&self) -> io::Result<()> {
-        self.keep_opening_copy_for(Local::now().date_naive())
+        match self.keep_opening_copy_for(Local::now().date_naive())? {
+            Some(spotify) => Err(spotify),
+            None => Ok(()),
+        }
     }
-    fn keep_opening_copy_for(&self, date: NaiveDate) -> io::Result<()> {
+    /// `Ok(Some(error))`: everything but the Spotify history was copied.
+    fn keep_opening_copy_for(&self, date: NaiveDate) -> io::Result<Option<io::Error>> {
         let days = self.backup.join("opened");
         let today = days.join(date.to_string());
         if today.is_dir() {
-            return Ok(());
+            return Ok(None);
         }
         if today.exists() {
             return Err(io::Error::new(
@@ -233,7 +276,7 @@ impl DataFolder {
             .prefix(".copying-")
             .tempdir_in(&days)?;
         let dir = staging.path();
-        for name in [State::NAME, Listening::NAME, Library::NAME] {
+        let copy = |name: &str| -> io::Result<()> {
             if let Some(bytes) = read_existing(&self.root.join(format!("{name}.json")))? {
                 replace(dir, &dir.join(format!("{name}.json")), &bytes)?;
             }
@@ -241,10 +284,17 @@ impl DataFolder {
             if let Some(bytes) = read_existing(&self.backup.join(&daily))? {
                 replace(dir, &dir.join(daily), &bytes)?;
             }
+            Ok(())
+        };
+        for name in [State::NAME, Listening::NAME, Library::NAME] {
+            copy(name)?;
         }
+        let spotify = copy(SpotifyHistory::NAME)
+            .err()
+            .map(|e| io::Error::new(e.kind(), format!("{}.json: {e}", SpotifyHistory::NAME)));
         if let Err(e) = fs::rename(dir, &today) {
             if today.is_dir() {
-                return Ok(());
+                return Ok(None);
             }
             return Err(e);
         }
@@ -263,7 +313,52 @@ impl DataFolder {
         for old in kept.into_iter().skip(10) {
             fs::remove_dir_all(old)?;
         }
-        Ok(())
+        Ok(spotify)
+    }
+    /// Moves a model's file into the backup folder as `<name>-removed-<stamp>.json`, or `None` when there is no
+    /// file. An existing target is never overwritten: that fails with `AlreadyExists`. Takes the lock saves take.
+    pub fn set_aside<T: Model>(&self, stamp: &str) -> io::Result<Option<PathBuf>> {
+        fs::create_dir_all(&self.root)?;
+        let lock: File = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.root.join(format!(".{}.lock", T::NAME)))?;
+        lock.lock()?;
+        let from = self.path::<T>();
+        let Some(bytes) = read_existing(&from)? else {
+            return Ok(None);
+        };
+        fs::create_dir_all(&self.backup)?;
+        let to = self.backup.join(format!("{}-removed-{stamp}.json", T::NAME));
+        // A hard link fails if the target exists (rename would replace it on Windows), so nothing is overwritten
+        // even when two callers race. Where a link can't be made (another volume), copy into a new file instead.
+        // Any failure after the target appears removes it again while the original is still intact, so a retry works.
+        let moved = match fs::hard_link(&from, &to) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+            Err(_) => (|| {
+                let mut copy = OpenOptions::new().write(true).create_new(true).open(&to)?;
+                let written = copy.write_all(&bytes).and_then(|()| copy.sync_all());
+                drop(copy);
+                if let Err(e) = written {
+                    let _ = fs::remove_file(&to);
+                    return Err(e);
+                }
+                if fs::read(&to).ok().as_deref() != Some(&bytes[..]) {
+                    let _ = fs::remove_file(&to);
+                    return Err(io::Error::other("the copy differs from the original"));
+                }
+                Ok(())
+            })(),
+        };
+        moved?;
+        if let Err(e) = fs::remove_file(&from) {
+            let _ = fs::remove_file(&to);
+            return Err(e);
+        }
+        Ok(Some(to))
     }
     /// Load the whole profile before enabling saves in the application.
     pub fn open(&self) -> io::Result<Profile> {
@@ -378,7 +473,8 @@ impl<T: Model> Document<T> {
         let Some(bytes) = read_existing(&self.folder.backup.join(&name))? else {
             return Ok(());
         };
-        self.folder.keep_opening_copy_for(date)?;
+        // A Spotify history that couldn't be copied doesn't touch this document's copy, checked below.
+        let _ = self.folder.keep_opening_copy_for(date)?;
         let opened = self.folder.backup.join("opened").join(date.to_string());
         if read_existing(&opened.join(name))?.as_deref() == Some(&bytes)
             || read_existing(&opened.join(format!("{}.json", T::NAME)))?.as_deref() == Some(&bytes)

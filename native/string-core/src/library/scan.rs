@@ -32,6 +32,10 @@ fn audio(name: &str) -> bool {
         )
     })
 }
+/// Whether a scan takes a file of this name as a song: by its extension, in any case.
+pub fn is_song_name(name: &str) -> bool {
+    audio(&name.to_lowercase())
+}
 fn cover(name: &str) -> bool {
     let Some((base, ext)) = name.rsplit_once('.') else {
         return false;
@@ -116,6 +120,10 @@ fn traversable(name: &str) -> bool {
             name,
             "node_modules" | "system volume information" | "__macosx"
         )
+}
+/// Whether a scan goes into a subfolder of this name, found in a folder `depth` folders below the one scanned.
+pub fn scan_enters(name: &str, depth: u8) -> bool {
+    depth < MAX_DEPTH && traversable(&name.to_lowercase())
 }
 
 struct Found {

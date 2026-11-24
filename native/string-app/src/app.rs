@@ -22,6 +22,11 @@ use std::{
 };
 use string_audio::{Player, Spectrum};
 const ADD_CLOSE_WAIT: Duration = Duration::from_secs(1);
+/// Whether an add String has taken isn't finished: a drop still being sorted, or paths being checked. The sorter
+/// queues a drop's songs before it stops counting the drop, so asking it first never misses songs passing between.
+fn add_unfinished(sorting: impl FnOnce() -> bool, checking: impl FnOnce() -> bool) -> bool {
+    sorting() || checking()
+}
 struct Runtime {
     session: Shared,
     player: Player,
@@ -116,6 +121,10 @@ impl App {
             }
         }
     }
+    /// An add that String has taken but not finished: paths being checked, or a drop still being sorted.
+    fn adding(&self) -> bool {
+        add_unfinished(|| self.views.drops.sorting(), || self.adds.pending())
+    }
     fn save_feedback(platform: &Platform, views: &mut Views, store: &mut Storage) {
         for msg in store.feedback.logs.drain(..) {
             platform.log.write("save", &msg);
@@ -131,12 +140,20 @@ impl App {
             .take()
             .unwrap_or_else(|| Instant::now() + ADD_CLOSE_WAIT);
         if let Some(rt) = &self.runtime {
-            while let Some(batch) = self.adds.next_at_exit(add_deadline) {
-                batch.apply(&mut rt.session.lock().unwrap(), &mut self.scan);
-            }
+            let (drops, scan) = (&self.views.drops, &mut self.scan);
+            // A drop still being sorted queues its songs once sorted (no new drop starts now adds are closed). Looking
+            // again soon takes in one sorted meanwhile, though another may still be sorting at the end.
+            self.adds.finish_at_exit(
+                add_deadline,
+                |adds| add_unfinished(|| drops.sorting(), || adds.pending()),
+                |until| drops.wait_sorted(until),
+                |batch| {
+                    batch.apply(&mut rt.session.lock().unwrap(), scan);
+                },
+            );
         }
         let mut reasons = Vec::new();
-        if self.adds.pending() {
+        if self.adding() {
             reasons.push(
                 if self.runtime.is_some() {
                     "String is still checking paths for a pending add."
@@ -214,7 +231,7 @@ impl eframe::App for App {
             // songs still moving to the Recycle Bin: wait for them, so the copies kept take over their likes,
             // plays and playlist places before the last save
             if crate::screens::dupes::recycling()
-                || (self.runtime.is_some() && self.adds.pending() && now < deadline)
+                || (self.runtime.is_some() && self.adding() && now < deadline)
             {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 ctx.request_repaint_after(Duration::from_millis(50));
@@ -251,6 +268,7 @@ impl eframe::App for App {
         // helper's songs come in while String is minimised.
         if !self.views.close_failed {
             // Hold unapplied results until the person decides whether to keep the profile open.
+            self.views.drops.poll(&mut s, &mut self.views.toast);
             self.adds
                 .poll(&mut s, &mut self.scan, &mut self.views.toast);
         }
@@ -275,9 +293,8 @@ impl eframe::App for App {
             crate::screens::dupes::settle(&mut v);
         }
         if let Some(deadline) = self.close_work_deadline {
-            if crate::screens::dupes::recycling()
-                || (self.adds.pending() && Instant::now() < deadline)
-            {
+            let adding = add_unfinished(|| self.views.drops.sorting(), || self.adds.pending());
+            if crate::screens::dupes::recycling() || (adding && Instant::now() < deadline) {
                 ctx.request_repaint_after(Duration::from_millis(50));
             } else {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -307,6 +324,9 @@ impl eframe::App for App {
             self.views.toast.set(msg);
         }
         rt.store.poll(&mut s);
+        if let Some(msg) = s.poll_spotify() {
+            self.views.toast.set(msg);
+        }
         if self.views.stats.sync_phone(&self.platform.phone.users) {
             self.platform.phone.request();
         }
@@ -346,10 +366,11 @@ impl eframe::App for App {
         if self.minimized && self.smoke.is_none() {
             return;
         }
+        let adding = self.adding();
         if self.views.close_failed
             && let Some(quit) = ui::confirm(
                 &ctx,
-                if self.adds.pending() {
+                if adding {
                     "String couldn’t finish the add"
                 } else {
                     "Your latest changes aren’t saved"
@@ -357,7 +378,7 @@ impl eframe::App for App {
                 &format!(
                     "{}\n\n{}",
                     self.close_reason,
-                    if self.adds.pending() {
+                    if adding {
                         "Keep String open to retry, or close and discard the pending add and any unsaved changes."
                     } else {
                         "Keep String open to retry saving, or close and discard the unsaved changes."
@@ -394,9 +415,9 @@ impl eframe::App for App {
         }
         let rt = self.runtime.as_mut().unwrap();
         self.covers.poll(&ctx);
-        let paths = self.platform.picked_paths().unwrap_or_else(|e| {
+        let picked = self.platform.picked_paths().unwrap_or_else(|e| {
             self.views.toast.set(e.to_string());
-            Vec::new()
+            None
         });
         let mut s = rt.session.lock().unwrap();
         let st = rt.player.status();
@@ -429,8 +450,20 @@ impl eframe::App for App {
         if ctx.input(|i| !i.events.is_empty()) {
             self.transport_until = now + Duration::from_millis(350);
         }
-        for path in paths {
-            v.add_path(path);
+        match picked {
+            Some((picker, paths)) if picker.spotify() => {
+                if !paths.is_empty()
+                    && let Err(why) = v.s.import_spotify(paths)
+                {
+                    v.views.toast.set(why);
+                }
+            }
+            Some((_, paths)) => {
+                for path in paths {
+                    v.add_path(path);
+                }
+            }
+            None => {}
         }
         shell::shortcuts(ui, &mut v);
         shell::show(ui, &mut v);
@@ -598,5 +631,157 @@ mod add_close_tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(a.adds.pending() && !a.closing);
+    }
+
+    #[test]
+    fn a_close_waits_for_a_drop_still_being_sorted() {
+        let dir = tempfile::tempdir().unwrap();
+        let song = dir.path().join("song.wav");
+        std::fs::write(&song, []).unwrap();
+        let (entered, sorting) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let ctx = Context::default();
+        let mut a = app(dir.path(), Adds::new().unwrap());
+        a.open(&ctx);
+        a.views.drops = crate::integration::spotify::Drops::with_classifier(move |_| {
+            let _ = entered.send(());
+            let _ = gate.recv_timeout(Duration::from_secs(5));
+            string_extras::spotify::Holds {
+                music: true,
+                ..Default::default()
+            }
+        });
+        a.views.drops.attach(&ctx);
+        assert!(a.views.drops.send(vec![song.clone()], false, &a.adds.input));
+        sorting.recv_timeout(Duration::from_secs(2)).unwrap();
+        let start = Instant::now();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut close = true;
+        let mut first = true;
+        while !a.closing {
+            let mut input = egui::RawInput::default();
+            if close {
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .events
+                    .push(egui::ViewportEvent::Close);
+            }
+            let out = ctx.run_ui(input, |ui| eframe::App::logic(&mut a, ui.ctx(), &mut frame));
+            let commands = &out.viewport_output[&egui::ViewportId::ROOT].commands;
+            if std::mem::take(&mut first) {
+                assert!(
+                    !a.closing,
+                    "the close didn't wait for the drop being sorted"
+                );
+                assert!(commands.contains(&ViewportCommand::CancelClose));
+                release.send(()).unwrap();
+            }
+            close = commands.contains(&ViewportCommand::Close);
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "the close never ended"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let folder = storage::folder(dir.path(), true);
+        assert_eq!(
+            folder.open().unwrap().state.value.fields["files"],
+            serde_json::json!([song])
+        );
+    }
+
+    #[test]
+    fn the_close_check_asks_the_sorter_before_the_add_queue() {
+        // The sorter puts a drop's songs in the add queue, then stops counting the drop. Should that happen between
+        // the two questions, asking the queue first would hear "no" from both.
+        let moved = std::cell::Cell::new(false);
+        let sorting = || !moved.replace(true);
+        let checking = || moved.replace(true);
+        assert!(add_unfinished(sorting, checking));
+    }
+
+    #[test]
+    fn an_exit_without_close_frames_waits_for_a_drop_being_sorted() {
+        let dir = tempfile::tempdir().unwrap();
+        let song = dir.path().join("song.wav");
+        std::fs::write(&song, []).unwrap();
+        let (entered, sorting) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let ctx = Context::default();
+        let mut a = app(dir.path(), Adds::new().unwrap());
+        a.open(&ctx);
+        a.views.drops = crate::integration::spotify::Drops::with_classifier(move |_| {
+            let _ = entered.send(());
+            let _ = gate.recv_timeout(Duration::from_secs(5));
+            string_extras::spotify::Holds {
+                music: true,
+                ..Default::default()
+            }
+        });
+        assert!(a.views.drops.send(vec![song.clone()], false, &a.adds.input));
+        sorting.recv_timeout(Duration::from_secs(2)).unwrap();
+        // The sort ends well inside the time a close gives an add.
+        let sorter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            let _ = release.send(());
+        });
+        let flushed = a.flush();
+        sorter.join().unwrap();
+        assert!(flushed, "{}", a.close_reason);
+        let folder = storage::folder(dir.path(), true);
+        assert_eq!(
+            folder.open().unwrap().state.value.fields["files"],
+            serde_json::json!([song])
+        );
+    }
+
+    #[test]
+    fn an_exit_keeps_a_sorted_drop_while_another_is_still_sorting() {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, second] = ["first.wav", "second.wav"].map(|n| dir.path().join(n));
+        for song in [&first, &second] {
+            std::fs::write(song, []).unwrap();
+        }
+        let (entered, sorting) = mpsc::channel();
+        let (release_first, first_gate) = mpsc::channel::<()>();
+        let (_hold_second, second_gate) = mpsc::channel::<()>();
+        let ctx = Context::default();
+        let mut a = app(dir.path(), Adds::new().unwrap());
+        a.open(&ctx);
+        let held = first.clone();
+        a.views.drops = crate::integration::spotify::Drops::with_classifier(move |path: &Path| {
+            let _ = entered.send(());
+            // The first is sorted once the exit has begun; the second is still sorting when it ends.
+            let gate = if path == held.as_path() {
+                &first_gate
+            } else {
+                &second_gate
+            };
+            let _ = gate.recv_timeout(Duration::from_secs(3));
+            string_extras::spotify::Holds {
+                music: true,
+                ..Default::default()
+            }
+        });
+        for song in [&first, &second] {
+            assert!(a.views.drops.send(vec![song.clone()], false, &a.adds.input));
+        }
+        sorting.recv_timeout(Duration::from_secs(2)).unwrap();
+        let sorter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = release_first.send(());
+        });
+        let start = Instant::now();
+        assert!(!a.flush(), "the exit didn't see the drop still sorting");
+        sorter.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(a.close_reason.contains("add"), "{}", a.close_reason);
+        let folder = storage::folder(dir.path(), true);
+        assert_eq!(
+            folder.open().unwrap().state.value.fields["files"],
+            serde_json::json!([first])
+        );
     }
 }

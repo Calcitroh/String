@@ -10,7 +10,8 @@ use egui::Context;
 use serde_json::{Value, json};
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 use windows::Win32::{
@@ -21,6 +22,19 @@ pub struct Case {
     pub name: &'static str,
     pub prepare: fn(&mut View<'_>),
     pub ready: fn(&mut View<'_>) -> bool,
+}
+static OUT: OnceLock<PathBuf> = OnceLock::new();
+/// The self-test's `--out` folder, for a case that writes files of its own.
+pub fn out() -> Option<&'static Path> {
+    OUT.get().map(PathBuf::as_path)
+}
+static FAILED: Mutex<Option<String>> = Mutex::new(None);
+/// Fails the case being waited for with `why`: for a case whose own work went wrong, which waiting can't mend.
+pub fn fail(why: String) {
+    *FAILED.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
+}
+pub(crate) fn take_failure() -> Option<String> {
+    FAILED.lock().unwrap_or_else(PoisonError::into_inner).take()
 }
 fn library(v: &mut View<'_>) {
     v.go(Route::Home);
@@ -182,6 +196,7 @@ pub const CASES: &[Case] = &[
         prepare: lists::dropzone,
         ready: lists::ready,
     },
+    crate::screens::stats::smoke::SPOTIFY,
     Case {
         name: "02-now-playing",
         prepare: record,
@@ -221,6 +236,7 @@ pub struct Smoke {
 }
 impl Smoke {
     pub fn new(out: PathBuf) -> Self {
+        let _ = OUT.set(out.clone());
         let mut cases: Vec<_> = CASES.iter().collect();
         if std::env::var_os("STRING_SMOKE_LRCLIB_PORT").is_some()
             && std::env::var_os("STRING_SMOKE_OLLAMA_PORT").is_some()
@@ -298,7 +314,11 @@ impl Smoke {
             }
             Step::Ready => {
                 let c = self.cases[self.index];
-                if (c.ready)(v) && self.since.elapsed() > Duration::from_millis(150) {
+                let ready = (c.ready)(v);
+                if let Some(why) = take_failure() {
+                    return Err(format!("Smoke case {} failed: {why}", c.name));
+                }
+                if ready && self.since.elapsed() > Duration::from_millis(150) {
                     let name = if v.s.models.songs.is_empty() {
                         "02-welcome"
                     } else {
