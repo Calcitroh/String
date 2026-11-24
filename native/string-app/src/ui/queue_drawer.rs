@@ -1,29 +1,85 @@
 //! The queue drawer (Q): what plays next and what played lately, and the queue button that opens it.
 use crate::{
     model::Ids,
+    playback::Session,
     route::Route,
+    screens::library::cached,
     theme::*,
     ui::{
-        self, area,
-        covers::Size,
-        glyph,
+        self, area, glyph,
         menus::{self, Origin, caps},
     },
     view::View,
 };
 use egui::{Align2, Area, Color32, Id, Order, Pos2, Rect, Sense, StrokeKind, Ui, Vec2, pos2, vec2};
 use serde_json::json;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct Slide {
+    open: bool,
+    from: f32,
+    started: f64,
+}
+
+impl Slide {
+    fn position(&mut self, now: f64) -> f32 {
+        let to = f32::from(self.open);
+        let duration = 0.45 * f64::from((to - self.from).abs());
+        if now - self.started >= duration {
+            self.from = to;
+            return to;
+        }
+        let elapsed = ((now - self.started) / duration) as f32;
+        egui::lerp(self.from..=to, glide(elapsed))
+    }
+
+    fn update(&mut self, open: bool, now: f64) -> f32 {
+        let position = self.position(now);
+        if open != self.open {
+            self.from = position;
+            self.open = open;
+            self.started = now;
+        }
+        position
+    }
+
+    fn moving(&self) -> bool {
+        self.from != f32::from(self.open)
+    }
+}
+
+// CSS cubic-bezier(.22, .9, .25, 1). Solve its x coordinate for elapsed time.
+fn glide(x: f32) -> f32 {
+    let mut t = x;
+    for _ in 0..5 {
+        let value = ((0.91 * t - 0.57) * t + 0.66) * t;
+        let slope = (2.73 * t - 1.14) * t + 0.66;
+        t -= (value - x) / slope;
+    }
+    ((0.7 * t - 2.4) * t + 2.7) * t
+}
 
 struct State {
     recent: bool,
     /// The queue place being dragged.
     drag: Option<usize>,
+    slide: Slide,
 }
 static STATE: Mutex<State> = Mutex::new(State {
     recent: false,
     drag: None,
+    slide: Slide {
+        open: false,
+        from: 0.,
+        started: 0.,
+    },
 });
+
+pub fn fully_open() -> bool {
+    let state = STATE.lock().unwrap();
+    state.slide.open && !state.slide.moving()
+}
 /// Show the Recent tab (true) or the Queue tab.
 pub fn set_tab(recent: bool) {
     STATE.lock().unwrap().recent = recent;
@@ -62,25 +118,42 @@ pub fn button(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
     if let Some(ids) = res.dnd_release_payload::<Ids>() {
         menus::queue_tracks(v, &ids[..]);
     }
+    // The shell draws the open drawer. The bar also runs after Q, Escape or a route change closes it.
+    if !v.views.queue {
+        let exiting = {
+            let state = STATE.lock().unwrap();
+            state.slide.open || state.slide.moving()
+        };
+        if exiting {
+            let main = ui.ctx().content_rect().with_max_y(ui.max_rect().top());
+            show(ui, v, main);
+        }
+    }
 }
 
 /// This run's songs that really started, then the songs played most lately; hidden ones left out.
-pub fn recent_ids(v: &View<'_>) -> Vec<String> {
+fn recent_ids(ui: &Ui, s: &Session) -> Arc<Vec<String>> {
+    // Hiding and restoring songs both rebuild the library. History is capped at 80 entries.
+    let revision = Id::unique((s.generation, s.plays_revision, s.state.queue.history()));
+    cached(ui, "queue recent songs", revision, || build_recent(s))
+}
+
+fn build_recent(s: &Session) -> Vec<String> {
     let mut out: Vec<String> = vec![];
-    let ok = |id: &str| v.s.models.by_id.contains_key(id) && !v.s.state.hidden(id);
-    for id in v.s.state.queue.history() {
+    let ok = |id: &str| s.models.by_id.contains_key(id) && !s.state.hidden(id);
+    for id in s.state.queue.history() {
         if ok(id) && !out.contains(id) {
             out.push(id.clone());
         }
     }
-    let mut played: Vec<(i64, &String)> =
-        v.s.field("plays")
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(id, _)| ok(id))
-            .map(|(id, p)| (p[1].as_f64().unwrap_or(0.) as i64, id))
-            .collect();
+    let mut played: Vec<(i64, &String)> = s
+        .field("plays")
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(id, _)| ok(id))
+        .map(|(id, p)| (p[1].as_f64().unwrap_or(0.) as i64, id))
+        .collect();
     played.sort_by_key(|p| std::cmp::Reverse(p.0));
     for (_, id) in played {
         if out.len() >= 60 {
@@ -93,25 +166,24 @@ pub fn recent_ids(v: &View<'_>) -> Vec<String> {
     out
 }
 
-enum Row {
+enum Row<'a> {
     Section(&'static str, Option<(Route, String, String)>),
     /// A queue place (or none on the Recent tab), the song and whether it is the one playing.
-    Song(Option<usize>, String, bool),
+    Song(Option<usize>, &'a str, bool),
     Empty(&'static str),
 }
 enum Act {
     Jump(usize),
     Remove(usize),
     Move(usize, usize),
-    PlayRecent(usize),
+    PlayRecent(Arc<Vec<String>>, usize),
     Menu(String, Pos2),
     Go(Route, String),
 }
-fn rows(v: &View<'_>, recent: bool) -> Vec<Row> {
+fn rows<'a>(s: &'a Session, recent: Option<&'a [String]>) -> Vec<Row<'a>> {
     let mut out = vec![];
-    let now = v.s.state.queue.current();
-    if recent {
-        let ids = recent_ids(v);
+    let now = s.state.queue.current();
+    if let Some(ids) = recent {
         if ids.is_empty() {
             out.push(Row::Empty("Songs you play show up here"));
         } else {
@@ -123,14 +195,14 @@ fn rows(v: &View<'_>, recent: bool) -> Vec<Row> {
         }
         return out;
     }
-    let q = &v.s.state.queue;
-    let known = |id: &str| v.s.models.catalog.tracks.get(id).is_some_and(|s| !s.hidden);
+    let q = &s.state.queue;
+    let known = |id: &str| s.models.catalog.tracks.get(id).is_some_and(|s| !s.hidden);
     let at = q.at();
     if let (Some(i), Some(id)) = (at, now)
-        && v.s.models.by_id.contains_key(id)
+        && s.models.by_id.contains_key(id)
     {
         out.push(Row::Section("Now playing", None));
-        out.push(Row::Song(Some(i), id.to_owned(), true));
+        out.push(Row::Song(Some(i), id, true));
     }
     let first = at.map_or(0, |i| i + 1);
     let upcoming = || {
@@ -146,12 +218,12 @@ fn rows(v: &View<'_>, recent: bool) -> Vec<Row> {
             out.push(Row::Section("Next in queue", None));
             any = true;
         }
-        out.push(Row::Song(Some(i), x.id.clone(), false));
+        out.push(Row::Song(Some(i), &x.id, false));
     }
     let mut rest = upcoming().filter(|(_, x)| !x.manual).take(120).peekable();
     if let Some((i, x)) = rest.peek() {
         let from = q.context(Some(*i));
-        let name = menus::ctx_name(&v.s.models, from);
+        let name = menus::ctx_name(&s.models, from);
         out.push(Row::Section(
             "Next from",
             Some((
@@ -171,7 +243,7 @@ fn rows(v: &View<'_>, recent: bool) -> Vec<Row> {
         any = true;
     }
     for (i, x) in rest {
-        out.push(Row::Song(Some(i), x.id.clone(), false));
+        out.push(Row::Song(Some(i), &x.id, false));
     }
     if out.is_empty() && !any {
         out.push(Row::Empty(
@@ -232,34 +304,45 @@ fn seg(ui: &mut Ui, at: Pos2, recent: bool, hi: Tint) -> Option<bool> {
 }
 pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
     let ctx = ui.ctx().clone();
-    let w = 380_f32.min(main.width() * 0.92);
-    let rect = area(main.right() - w, main.top(), w, main.height());
-    let (mut recent, mut drag) = {
-        let s = STATE.lock().unwrap();
-        (s.recent, s.drag)
+    let time = ctx.time();
+    let (mut recent, mut drag, position) = {
+        let mut s = STATE.lock().unwrap();
+        let position = s.slide.update(v.views.queue, time);
+        if s.slide.moving() {
+            ctx.request_repaint();
+        } else if !v.views.queue {
+            s.drag = None;
+            return;
+        }
+        (s.recent, s.drag, position)
     };
-    let list = rows(v, recent);
+    let w = 380_f32.min(main.width() * 0.92);
+    let offset = (1. - position) * 1.05 * w;
+    let rect = area(main.right() - w + offset, main.top(), w, main.height());
     let hi = v.tint;
     let at = v.s.state.queue.at();
-    let time = ctx.input(|i| i.time);
     let mut act = None;
     let mut clear = false;
     let mut close = false;
     let mut target = None;
-    Area::new(Id::unique("queue drawer"))
+    let drawer = Area::new(Id::unique("queue drawer"))
         .order(Order::Foreground)
         .fixed_pos(rect.min)
+        .constrain(false)
+        .fade_in(false)
         .show(&ctx, |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(main));
             let (r, _) = ui.allocate_exact_size(rect.size(), Sense::click());
             let p = ui.painter().clone();
-            for i in 0..12 {
-                let x = r.left() - 60. + i as f32 * 5.;
-                p.rect_filled(
-                    area(x, r.top(), 5., r.height()),
-                    0,
-                    Color32::from_black_alpha((i * i) as u8 / 2 + 2),
-                );
-            }
+            p.add(
+                egui::epaint::Shadow {
+                    offset: [-30, 0],
+                    blur: 60,
+                    spread: 0,
+                    color: Color32::from_black_alpha(153),
+                }
+                .as_shape(r, 0),
+            );
             p.rect_filled(r, 0, Color32::from_rgba_unmultiplied(5, 5, 7, 250));
             p.vline(r.left(), r.y_range(), (1., HAIR2));
             if let Some(tab) = seg(ui, r.min + vec2(20., 18.), recent, hi) {
@@ -271,8 +354,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
             if ui::icon_btn(ui, x, "x", "Close", false, hi).clicked() {
                 close = true;
             }
-            let manual = v.s.state.queue.upcoming().iter().any(|x| x.manual);
-            if manual && !recent {
+            if !recent && v.s.state.queue.upcoming().iter().any(|x| x.manual) {
                 let b = area(x.left() - 72., cy - 14., 62., 28.);
                 let res = ui::hit(ui, b, "clear queue", "Clear");
                 if res.hovered() {
@@ -307,6 +389,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                 .auto_shrink([false, false])
                 .show(&mut inner, |ui| {
                     let w = ui.available_width();
+                    let ids = recent.then(|| recent_ids(ui, v.s));
+                    let list = rows(v.s, ids.as_ref().map(|ids| ids.as_slice()));
                     for (n, row) in list.iter().enumerate() {
                         match row {
                             Row::Empty(text) => {
@@ -374,7 +458,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                                 }
                             }
                             Row::Song(place, id, cur) => {
-                                let Some(song) = v.s.models.by_id.get(id) else {
+                                let Some(song) = v.s.models.by_id.get(*id) else {
                                     continue;
                                 };
                                 let movable = place.is_some() && !cur;
@@ -397,10 +481,15 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                                 } else if over && drag.is_none() {
                                     p.rect_filled(r, 0, Color32::from_white_alpha(11));
                                 }
+                                let cover = area(r.left() + 10., r.center().y - 18., 36., 36.);
                                 ui::sleeve(
                                     &p,
-                                    area(r.left() + 10., r.center().y - 18., 36., 36.),
-                                    v.covers.get(&song.cover, Size::Small, v.mono.then_some(hi)),
+                                    cover,
+                                    v.covers.get_row(
+                                        &song.cover,
+                                        cover.width(),
+                                        v.mono.then_some(hi),
+                                    ),
                                 );
                                 let x = r.left() + 57.;
                                 let end = r.right() - 46.;
@@ -460,12 +549,14 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                                     if res.double_clicked() {
                                         act = Some(Act::Jump(i));
                                     }
-                                } else if res.double_clicked() {
-                                    act = Some(Act::PlayRecent(n - 1));
+                                } else if res.double_clicked()
+                                    && let Some(ids) = &ids
+                                {
+                                    act = Some(Act::PlayRecent(Arc::clone(ids), n - 1));
                                 }
                                 if res.secondary_clicked() {
                                     act = Some(Act::Menu(
-                                        id.clone(),
+                                        (*id).to_owned(),
                                         res.interact_pointer_pos().unwrap_or(r.center()),
                                     ));
                                 }
@@ -475,6 +566,11 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                     ui.add_space(20.);
                 });
         });
+    if v.views.queue
+        && let Some(ids) = dropped_songs(&drawer.response)
+    {
+        menus::queue_tracks(v, &ids);
+    }
     if let Some(from) = drag {
         let (released, down, pos) = ctx.input(|i| {
             (
@@ -512,6 +608,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
     }
     if close {
         v.views.queue = false;
+        ctx.request_repaint();
     }
     if clear {
         v.s.state.queue.clear_manual();
@@ -527,8 +624,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
             v.s.state.queue.move_before(from, to);
             v.s.queue_changed(v.player);
         }
-        Some(Act::PlayRecent(i)) => {
-            let ids = recent_ids(v);
+        Some(Act::PlayRecent(ids, i)) => {
             v.s.play_ids(
                 v.player,
                 &ids,
@@ -542,5 +638,119 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
             v.views.reveal_id = Some(id);
         }
         None => {}
+    }
+}
+
+fn dropped_songs(drawer: &egui::Response) -> Option<Arc<Ids>> {
+    let ctx = &drawer.ctx;
+    if ctx.input(|i| i.pointer.any_released())
+        && drawer.container_contains_pointer()
+        && egui::DragAndDrop::has_payload_of_type::<Ids>(ctx)
+    {
+        egui::DragAndDrop::take_payload(ctx)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use string_core::library::{Library, Track};
+
+    #[test]
+    fn recent_refreshes_after_plays_history_and_hiding() {
+        let mut library = Library::default();
+        library.tracks = ["a", "b"]
+            .map(|path| Track {
+                path: path.into(),
+                ..Default::default()
+            })
+            .into();
+        let mut s = Session::new(Default::default(), Default::default(), library);
+        s.set_field("plays", json!({"a": [1, 10]}));
+        egui::__run_test_ui(|ui| {
+            let first = recent_ids(ui, &s);
+            assert_eq!(first.as_slice(), ["a"]);
+            assert!(Arc::ptr_eq(&first, &recent_ids(ui, &s)));
+
+            s.set_field("plays", json!({"a": [1, 10], "b": [1, 20]}));
+            let displayed = recent_ids(ui, &s);
+            assert_eq!(displayed.as_slice(), ["b", "a"]);
+            assert!(
+                s.state
+                    .queue
+                    .play_ids(&displayed, 1, json!({}), &s.models.catalog)
+            );
+            s.state.queue.confirm_playing("a");
+            assert_eq!(recent_ids(ui, &s).as_slice(), ["a", "b"]);
+            assert_eq!(displayed.as_slice(), ["b", "a"]);
+
+            s.set_field("hidden", json!({"a": true}));
+            s.rebuild();
+            assert_eq!(recent_ids(ui, &s).as_slice(), ["b"]);
+            s.set_field("hidden", json!({"b": true}));
+            s.rebuild();
+            assert_eq!(recent_ids(ui, &s).as_slice(), ["a"]);
+        });
+    }
+
+    #[test]
+    fn slide_follows_glide_in_both_directions_and_settles() {
+        let mut slide = Slide::default();
+        let duration = 0.45;
+        let sample = 0.30125 * duration;
+        assert_eq!(slide.update(true, 0.), 0.);
+        assert!(slide.moving());
+        assert!((slide.update(true, sample) - 0.8375).abs() < 0.00001);
+        assert_eq!(slide.update(true, duration), 1.);
+        assert!(!slide.moving());
+
+        assert_eq!(slide.update(false, 2.), 1.);
+        let exiting = slide.update(false, 2. + sample);
+        assert!((exiting - 0.1625).abs() < 0.00001);
+        assert_eq!(slide.update(true, 2. + sample), exiting);
+        assert_eq!(slide.update(true, 3.), 1.);
+        assert_eq!(slide.update(false, 4.), 1.);
+        assert_eq!(slide.update(false, 5.), 0.);
+        assert!(!slide.moving());
+    }
+
+    #[test]
+    fn song_drop_over_a_drawer_child_is_taken_once() {
+        let ctx = egui::Context::default();
+        let pos = pos2(60., 60.);
+        let draw = |events| {
+            let mut dropped = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |_| {
+                    let drawer = Area::new(Id::unique("test drawer"))
+                        .fixed_pos(pos2(40., 40.))
+                        .show(&ctx, |ui| {
+                            ui.allocate_response(vec2(80., 40.), Sense::click())
+                        });
+                    dropped = dropped_songs(&drawer.response);
+                    assert!(dropped_songs(&drawer.response).is_none());
+                },
+            );
+            output.drop_without_applying_deltas();
+            dropped
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(vec![egui::Event::PointerMoved(pos)]);
+        draw(vec![button(true)]);
+        let ids: Ids = ["a".to_owned()].into();
+        egui::DragAndDrop::set_payload(&ctx, ids.clone());
+        let dropped = draw(vec![button(false)]).unwrap();
+        assert!(Arc::ptr_eq(&ids, &dropped));
     }
 }

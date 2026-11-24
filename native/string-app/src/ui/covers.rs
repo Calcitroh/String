@@ -21,6 +21,7 @@ use windows::{
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub enum Size {
+    Row(u16),
     Small,
     Medium,
     Large,
@@ -28,6 +29,7 @@ pub enum Size {
 impl Size {
     fn px(self) -> u32 {
         match self {
+            Self::Row(px) => u32::from(px),
             Self::Small => 176,
             Self::Medium => 420,
             Self::Large => 960,
@@ -35,6 +37,7 @@ impl Size {
     }
     fn limit(self) -> usize {
         match self {
+            Self::Row(_) => 512,
             Self::Small => 128,
             Self::Medium => 40,
             Self::Large => 4,
@@ -64,6 +67,7 @@ pub struct CoverCache {
     pending: HashSet<Key>,
     entries: HashMap<Key, (Art, u64)>,
     clock: u64,
+    pixels_per_point: f32,
 }
 impl CoverCache {
     pub fn new(ctx: &Context) -> Self {
@@ -93,11 +97,13 @@ impl CoverCache {
             pending: HashSet::new(),
             entries: HashMap::new(),
             clock: 0,
+            pixels_per_point: ctx.pixels_per_point(),
         }
     }
     /// Once per frame. `clock` counts frames, so a cover drawn this frame or the last one is never evicted: a screen
     /// showing more covers than the limit grows the cache instead of thrashing it (decode, evict, decode again).
     pub fn poll(&mut self, ctx: &Context) {
+        self.pixels_per_point = ctx.pixels_per_point();
         self.clock += 1;
         for (key, pixels) in self.rx.try_iter() {
             self.pending.remove(&key);
@@ -108,11 +114,14 @@ impl CoverCache {
                 ambient: pixels.ambient.map(upload),
             };
             let recent = self.clock.saturating_sub(1);
-            while self.entries.keys().filter(|k| k.size == key.size).count() >= key.size.limit() {
+            // All row resolutions share one budget, including rows from a previous display scale.
+            let class = std::mem::discriminant(&key.size);
+            let same_class = |k: &Key| std::mem::discriminant(&k.size) == class;
+            while self.entries.keys().filter(|k| same_class(k)).count() >= key.size.limit() {
                 let Some(old) = self
                     .entries
                     .iter()
-                    .filter(|(k, (_, used))| k.size == key.size && *used < recent)
+                    .filter(|(k, (_, used))| same_class(k) && *used < recent)
                     .min_by_key(|(_, (_, used))| *used)
                     .map(|(k, _)| k.clone())
                 else {
@@ -122,6 +131,22 @@ impl CoverCache {
             }
             self.entries.insert(key, (art, self.clock));
         }
+    }
+    pub fn row_size(&self, points: f32) -> Size {
+        let pixels = points * self.pixels_per_point;
+        let edge = [16, 20, 24, 32, 40, 48, 60, 72, 80, 96, 120, 160]
+            .into_iter()
+            .find(|&edge| f32::from(edge) >= pixels)
+            .unwrap_or(192);
+        Size::Row(edge)
+    }
+    pub fn get_row(
+        &mut self,
+        source: &Arc<CoverSource>,
+        points: f32,
+        tint: Option<Tint>,
+    ) -> Option<Art> {
+        self.get(source, self.row_size(points), tint)
     }
     pub fn get(
         &mut self,
@@ -307,4 +332,32 @@ fn decode(key: &Key) -> Pixels {
         result.record = Some(color(&im));
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_size_follows_the_current_display_scale() {
+        let ctx = Context::default();
+        let mut covers = CoverCache::new(&ctx);
+        for (scale, song, queue) in [
+            (1., 40, 40),
+            (1.25, 48, 48),
+            (1.5, 60, 60),
+            (2., 80, 72),
+            (1., 40, 40),
+        ] {
+            let mut input = egui::RawInput::default();
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(scale);
+            let _ = ctx.run_ui(input, |_| covers.poll(&ctx));
+            assert_eq!(covers.row_size(38.).px(), song);
+            assert_eq!(covers.row_size(36.).px(), queue);
+        }
+    }
 }

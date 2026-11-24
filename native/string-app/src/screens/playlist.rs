@@ -511,10 +511,12 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                     FAINT,
                 );
             }
+            let cover = area(c.title.min, cy - 19., 38., 38.);
             ui::sleeve(
                 &p,
-                area(c.title.min, cy - 19., 38., 38.),
-                v.covers.get(&song.cover, Size::Small, v.mono.then_some(hi)),
+                cover,
+                v.covers
+                    .get_row(&song.cover, cover.width(), v.mono.then_some(hi)),
             );
             let x = c.title.min + 50.;
             let room = c.title.max - x;

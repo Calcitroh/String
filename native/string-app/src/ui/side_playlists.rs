@@ -64,12 +64,17 @@ pub fn mosaic(p: &Painter, r: Rect, v: &mut View<'_>, ids: &[String], seed: &str
     }
     p.rect_filled(r, 1, PANEL2);
     let half = r.size() / 2.;
+    let tile_size = if half.x <= 48. {
+        v.covers.row_size(half.x)
+    } else {
+        Size::Small
+    };
     for (i, source) in picks.iter().enumerate() {
         let cell = Rect::from_min_size(
             r.min + vec2((i % 2) as f32 * half.x, (i / 2) as f32 * half.y),
             half,
         );
-        if let Some(art) = v.covers.get(source, Size::Small, tint) {
+        if let Some(art) = v.covers.get(source, tile_size, tint) {
             ui::image(p, cell, &art.cover);
         }
     }
@@ -289,13 +294,14 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
                     p.rect_filled(row, 0, Color32::from_white_alpha(9));
                 }
                 let ids = v.s.models.playlists[i].ids.clone();
+                let cover = area(row.left() + 12., row.center().y - 16., 32., 32.);
                 mosaic(
                     &p,
-                    area(row.left() + 12., row.center().y - 16., 32., 32.),
+                    cover,
                     v,
                     &ids,
                     &format!("pl:{id}"),
-                    Size::Small,
+                    v.covers.row_size(cover.width()),
                 );
                 let x = row.left() + 54.;
                 let live = playing.as_deref() == Some(id.as_str());

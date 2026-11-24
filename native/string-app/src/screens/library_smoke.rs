@@ -39,7 +39,7 @@ fn hero_ready(v: &mut View<'_>) -> bool {
             v.mono.then_some(v.tint),
         )
         .is_some()
-        && covers(v, Size::Small)
+        && covers(v, v.covers.row_size(38.))
 }
 pub const ALBUM: Case = Case {
     name: "07-album",
@@ -77,7 +77,7 @@ pub const LIKED: Case = Case {
     ready: |v| {
         v.views.history.current == Route::Liked
             && !v.s.models.liked.is_empty()
-            && covers(v, Size::Small)
+            && covers(v, v.covers.row_size(38.))
     },
 };
 pub const SEARCH: Case = Case {

@@ -185,7 +185,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             ui::sleeve(
                 info.painter(),
                 cover,
-                v.covers.get(&next.cover, Size::Small, v.mono.then_some(t)),
+                v.covers
+                    .get_row(&next.cover, cover.width(), v.mono.then_some(t)),
             );
             let x = row.left() + 47.;
             ui::label(

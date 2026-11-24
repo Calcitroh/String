@@ -1447,14 +1447,15 @@ pub mod smoke {
     fn covers_ready(v: &mut View<'_>) -> bool {
         // Only the covers a screen can show at once: the cache rightly keeps far fewer than a big library.
         let ids = v.s.models.songs.clone();
+        let song_size = v.covers.row_size(38.);
+        let queue_size = v.covers.row_size(36.);
+        let tint = v.mono.then_some(v.tint);
         ids.iter().take(24).all(|id| {
-            v.covers
-                .get(
-                    &v.s.models.by_id[id].cover,
-                    Size::Small,
-                    v.mono.then_some(v.tint),
-                )
-                .is_some()
+            let cover = &v.s.models.by_id[id].cover;
+            v.covers.get(cover, song_size, tint).is_some()
+                && (!v.views.queue
+                    || queue_size == song_size
+                    || v.covers.get(cover, queue_size, tint).is_some())
         })
     }
     /// Two playlists, a liked song and a queue with two songs added by hand.
@@ -1607,12 +1608,14 @@ pub mod smoke {
     }
     pub fn queue_ready(v: &mut View<'_>) -> bool {
         ready(v)
+            && v.views.queue
+            && crate::ui::queue_drawer::fully_open()
             && v.st.playing
             && v.st.position > 0.3
             && v.s.state.queue.upcoming().iter().any(|x| x.manual)
     }
     pub fn recent_ready(v: &mut View<'_>) -> bool {
-        ready(v) && v.views.queue
+        ready(v) && v.views.queue && crate::ui::queue_drawer::fully_open()
     }
     pub fn menu_ready(v: &mut View<'_>) -> bool {
         ready(v) && state().menu.is_some()

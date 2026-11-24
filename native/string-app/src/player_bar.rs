@@ -5,6 +5,49 @@ use crate::{
 };
 use egui::{Align2, Color32, Rect, Ui, Vec2, pos2, vec2};
 use string_core::queue::Repeat;
+
+struct BarLayout {
+    song_width: f32,
+    controls_width: f32,
+    expand: Rect,
+    rail: Rect,
+    mute_x: f32,
+    queue_x: f32,
+    lyrics_x: f32,
+    bars_x: Option<f32>,
+}
+
+impl BarLayout {
+    fn new(r: Rect) -> Self {
+        let fr = (r.width() - 72.) / 3.6;
+        let song_width = fr.max(200.);
+        let controls_width = (fr * 1.6).max(320.);
+        let right_column = r.left() + 3. * 18. + song_width + controls_width;
+        let cy = r.center().y;
+        let expand = area(r.right() - 18. - 32., cy - 16., 32., 32.);
+        let vol_width = if r.width() > 1100. { 110. } else { 56. };
+        let rail = area(expand.left() - 6. - vol_width, cy - 11., vol_width, 22.);
+        let mute_x = rail.left() - 6. - 32.;
+        let queue_x = mute_x - 38.;
+        let lyrics_x = queue_x - 38.;
+        let mini = lyrics_x - 12. - 92.;
+        Self {
+            song_width,
+            controls_width,
+            expand,
+            rail,
+            mute_x,
+            queue_x,
+            lyrics_x,
+            bars_x: (mini > right_column).then_some(mini),
+        }
+    }
+}
+
+pub(crate) fn bars_fit(r: Rect) -> bool {
+    BarLayout::new(r).bars_x.is_some()
+}
+
 /// The player bar, laid out as the web version's grid: three columns (`minmax(200px, 1fr) minmax(320px, 1.6fr)
 /// minmax(200px, 1fr)`, 18 px gaps and padding): the song on the left, the controls and seek bar in the middle, the
 /// rest on the right.
@@ -21,11 +64,10 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         false,
     );
     p.hline(r.x_range(), r.top(), (1., HAIR2));
-    let fr = (r.width() - 72.) / 3.6;
-    let (c1, c2) = (fr.max(200.), (fr * 1.6).max(320.));
+    let layout = BarLayout::new(r);
+    let (c1, c2) = (layout.song_width, layout.controls_width);
     let x0 = r.left() + 18.;
     let x1 = x0 + c1 + 18.;
-    let x2 = x1 + c2 + 18.;
     let mid = x1 + c2 / 2.;
     let cy = r.center().y;
     let y = r.top() + 30.;
@@ -203,15 +245,9 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         v.s.set_setting("timeLeft", (!remain).into());
     }
     // right, from the edge in: Now Playing, the volume, mute, the queue, lyrics and the small visualizer (6 px apart)
-    let right = r.right() - 18.;
-    let expand = area(right - 32., cy - 16., 32., 32.);
-    let vol_width = if r.width() > 1100. { 110. } else { 56. };
-    let rail = area(expand.left() - 6. - vol_width, cy - 11., vol_width, 22.);
-    let vol_start = rail.left() - 6. - 32.;
-    let q = vol_start - 38.;
-    let lyr = q - 38.;
-    let mini = lyr - 12. - 92.;
-    if mini > x2 && v.s.setting("viz").as_bool().unwrap_or(true) {
+    if let Some(mini) = layout.bars_x
+        && v.s.setting("viz").as_bool().unwrap_or(true)
+    {
         for i in 0..18 {
             let band = ((i as f32 / 18.).powf(1.25) * 64. * 0.82) as usize;
             let level = v.viz.level[band];
@@ -225,7 +261,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     }
     if ui::round_btn(
         ui,
-        area(lyr, cy - 16., 32., 32.),
+        area(layout.lyrics_x, cy - 16., 32., 32.),
         "mic",
         "Lyrics",
         v.views.overlay == Some(Overlay::Lyrics),
@@ -236,10 +272,10 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     {
         v.record(Overlay::Lyrics);
     }
-    ui::queue_drawer::button(ui, v, area(q, cy - 16., 32., 32.));
+    ui::queue_drawer::button(ui, v, area(layout.queue_x, cy - 16., 32., 32.));
     let mute = ui::round_btn(
         ui,
-        area(vol_start, cy - 16., 32., 32.),
+        area(layout.mute_x, cy - 16., 32., 32.),
         if v.s.muted() { "mute" } else { "vol" },
         "Mute",
         v.s.muted(),
@@ -249,7 +285,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     if mute.clicked() {
         v.mute();
     }
-    let (vol, n) = ui::rail(ui, rail, "Volume", v.s.audible_volume(), t);
+    let (vol, n) = ui::rail(ui, layout.rail, "Volume", v.s.audible_volume(), t);
     if let Some(n) = n {
         // Directly moving the volume slider also releases mute at its zero endpoint.
         if n == 0. && v.s.muted() {
@@ -273,7 +309,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     }
     if ui::round_btn(
         ui,
-        expand,
+        layout.expand,
         "expand",
         "Now Playing",
         v.views.overlay.is_some(),

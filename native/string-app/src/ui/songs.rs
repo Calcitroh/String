@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     model::{Ids, Models},
-    ui::covers::{CoverCache, Size},
+    ui::covers::CoverCache,
 };
 use std::{
     cell::RefCell,
@@ -200,6 +200,44 @@ pub struct Table<'a> {
     pub playlist: bool,
     pub sort: Option<(&'a str, bool)>,
 }
+
+fn row_link(
+    ui: &mut Ui,
+    r: Rect,
+    text: &str,
+    size: f32,
+    id: (&str, usize),
+    interactive: bool,
+    tint: Tint,
+) -> bool {
+    let Some((at, galley)) = place(
+        ui.painter(),
+        r,
+        text,
+        "UI",
+        size,
+        0.,
+        Color32::PLACEHOLDER,
+        Align2::LEFT_CENTER,
+    ) else {
+        return false;
+    };
+    let hit_rect = r.with_max_x(at.right().min(r.right()));
+    let response = interactive.then(|| hit(ui, hit_rect, id, text));
+    let hovered = response.as_ref().is_some_and(Response::hovered);
+    let p = ui.painter();
+    if hovered
+        && let Some(row) = galley.rows.first()
+        && let Some(glyph) = row.glyphs.first()
+    {
+        let baseline = at.top() + row.pos.y + glyph.pos.y;
+        p.hline(hit_rect.x_range(), baseline + 3., (1., tint.ink(0.5)));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    paint_placed(p, r, 0., at, galley, if hovered { TEXT } else { MUTED });
+    response.is_some_and(|r| r.clicked())
+}
+
 /// Drag payloads use Ids. A right-click returns `Action::Menu`; the caller opens `ui::menus::track_menu`.
 pub fn show(
     ui: &mut Ui,
@@ -289,6 +327,7 @@ pub fn show(
     if ids.is_empty() {
         return action;
     }
+    let today = (extra && columns != Columns::Popular).then(|| chrono::Local::now().date_naive());
     let reveal = selection.reveal.take();
     let mut paint_rows = |ui: &mut Ui, range: std::ops::Range<usize>| {
         for i in range {
@@ -368,7 +407,7 @@ pub fn show(
             sleeve(
                 &p,
                 cover,
-                covers.get(&song.cover, Size::Small, mono.then_some(tint)),
+                covers.get_row(&song.cover, cover.width(), mono.then_some(tint)),
             );
             let x = cover.right() + 12.;
             let end = r.left() + cols[2] - 8.;
@@ -380,43 +419,32 @@ pub fn show(
                 14.,
                 TEXT,
             );
-            label(
-                &p,
+            if row_link(
+                ui,
                 area(x, r.top() + 27., end - x, 18.),
                 song.artist_name(),
-                "UI",
                 12.,
-                MUTED,
-            );
-            if over {
-                let sub = area(
-                    x,
-                    r.top() + 26.,
-                    (end - x).min(song.artist_name().chars().count() as f32 * 7. + 6.),
-                    21.,
-                );
-                if !song.artist_key.is_empty()
-                    && hit(ui, sub, ("row artist", i), song.artist_name()).clicked()
-                {
-                    action = Some(Action::Artist(i));
-                }
+                ("row artist", i),
+                over && !song.artist_key.is_empty(),
+                tint,
+            ) {
+                action = Some(Action::Artist(i));
             }
-            if album {
-                label(&p, line(2, 3), &song.album, "UI", 13., MUTED);
-                if over
-                    && !song.album_key.is_empty()
-                    && hit(ui, line(2, 3), ("row album", i), &song.album).clicked()
-                {
-                    action = Some(Action::Album(i));
-                }
+            if album
+                && row_link(
+                    ui,
+                    line(2, 3),
+                    &song.album,
+                    13.,
+                    ("row album", i),
+                    over && !song.album_key.is_empty(),
+                    tint,
+                )
+            {
+                action = Some(Action::Album(i));
             }
             if extra {
-                let value = if columns == Columns::Popular {
-                    plays[&song.id][0]
-                        .as_u64()
-                        .map(|n| format!("{n} play{}", if n == 1 { "" } else { "s" }))
-                        .unwrap_or_default()
-                } else {
+                let value = if let Some(today) = today {
                     let ts = if columns == Columns::Liked {
                         liked[&song.id].as_i64().unwrap_or(0)
                     } else {
@@ -426,12 +454,17 @@ pub fn show(
                         .filter(|_| ts > 0)
                         .map_or_else(String::new, |t| {
                             let date = t.with_timezone(&chrono::Local).date_naive();
-                            match (chrono::Local::now().date_naive() - date).num_days() {
+                            match (today - date).num_days() {
                                 0 => "Today".into(),
                                 1 => "Yesterday".into(),
                                 _ => date.format("%Y-%m-%d").to_string(),
                             }
                         })
+                } else {
+                    plays[&song.id][0]
+                        .as_u64()
+                        .map(|n| format!("{n} play{}", if n == 1 { "" } else { "s" }))
+                        .unwrap_or_default()
                 };
                 label(
                     &p,
@@ -518,6 +551,50 @@ mod selection_tests {
     use crate::playback::Session;
     fn ids(names: &[&str]) -> Ids {
         names.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn row_links_hit_only_the_displayed_text() {
+        let ctx = Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.families.insert(
+            egui::FontFamily::Name("UI".into()),
+            fonts.families[&egui::FontFamily::Proportional].clone(),
+        );
+        ctx.set_fonts(fonts);
+        for (key, text, size, width) in [
+            ("row artist", "iii", 12., 160.),
+            ("row album", "WWWWWWWWWW", 13., 35.),
+        ] {
+            let r = area(20., 20., width, 18.);
+            let draw = |x: f32| {
+                let pos = pos2(x, r.center().y);
+                let mut bounds = Rect::NOTHING;
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        events: vec![egui::Event::PointerMoved(pos)],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        row_link(ui, r, text, size, (key, 0), true, Tint::Mono);
+                        bounds = ctx
+                            .read_response(ui.scope_id().with((key, 0_usize)))
+                            .unwrap()
+                            .rect;
+                    },
+                );
+                let cursor = out.platform_output.cursor_icon;
+                out.drop_without_applying_deltas();
+                (bounds, cursor)
+            };
+            let (bounds, _) = draw(r.left());
+            assert!(bounds.width() > 0. && bounds.right() <= r.right());
+            if key == "row artist" {
+                assert!(bounds.width() < 15.);
+            }
+            assert_eq!(draw(bounds.center().x).1, egui::CursorIcon::PointingHand);
+            assert_ne!(draw(bounds.right() + 10.).1, egui::CursorIcon::PointingHand);
+        }
     }
 
     #[test]

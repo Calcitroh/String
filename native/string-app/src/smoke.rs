@@ -58,11 +58,7 @@ fn library_ready(v: &mut View<'_>) -> bool {
         && v.scan.completed > 0
         && v.s.models.songs.iter().take(14).all(|id| {
             v.covers
-                .get(
-                    &v.s.models.by_id[id].cover,
-                    Size::Small,
-                    v.mono.then_some(v.tint),
-                )
+                .get_row(&v.s.models.by_id[id].cover, 38., v.mono.then_some(v.tint))
                 .is_some()
         })
 }
@@ -85,6 +81,26 @@ fn record_ready(v: &mut View<'_>) -> bool {
                 .get(&s.cover, Size::Large, v.mono.then_some(v.tint))
                 .is_some()
         })
+}
+/// The screens measured after Now Playing when `STRING_SMOKE_MEASURE_SCREENS` is set, while a song plays: each is
+/// redrawn on every frame then, so this shows what a frame costs there.
+const SCREENS: &[(&str, fn(&mut View<'_>))] = &[
+    ("songs", |v| v.go(Route::Songs)),
+    ("liked", |v| v.go(Route::Liked)),
+    ("albums", |v| v.go(Route::Albums)),
+    ("home", |v| v.go(Route::Home)),
+    ("queue-recent", |v| {
+        v.go(Route::Songs);
+        crate::ui::queue_drawer::set_tab(true);
+        v.views.queue = true;
+    }),
+];
+fn measured_screens() -> usize {
+    if std::env::var_os("STRING_SMOKE_MEASURE_SCREENS").is_some() {
+        SCREENS.len()
+    } else {
+        0
+    }
 }
 pub const CASES: &[Case] = &[
     Case {
@@ -217,8 +233,9 @@ enum Step {
     Ready,
     Readback(Receiver<Result<(), String>>),
     LibraryInput,
-    Warm,
-    Measure(Instant, u64, u64),
+    /// Before measuring screen `n` (0: Now Playing, then `SCREENS`).
+    Warm(usize),
+    Measure(Instant, u64, u64, usize),
     Advance(String),
     Pause,
 }
@@ -364,7 +381,7 @@ impl Smoke {
                     if self.cases[self.index - 1].name == lib::HOME_PLAYING.name {
                         self.step(Step::LibraryInput);
                     } else if self.index == self.cases.len() {
-                        self.step(Step::Warm);
+                        self.step(Step::Warm(0));
                     } else {
                         self.step(Step::Prepare);
                     }
@@ -381,19 +398,31 @@ impl Smoke {
                     self.step(Step::Prepare);
                 }
             }
-            Step::Warm => {
+            Step::Warm(screen) => {
                 if self.since.elapsed() > Duration::from_millis(600) {
-                    self.step(Step::Measure(Instant::now(), cpu()?, self.frames));
+                    let screen = *screen;
+                    self.step(Step::Measure(Instant::now(), cpu()?, self.frames, screen));
                 }
             }
-            Step::Measure(start, ticks, frames) => {
+            Step::Measure(start, ticks, frames, screen) => {
                 let secs = start.elapsed().as_secs_f64();
                 if secs >= 2. {
                     if !v.st.playing {
                         return Err("Playback stopped during measurement".into());
                     }
-                    self.perf = json!({"wall_seconds":secs,"ui_frames":self.frames-*frames,"ui_frames_per_second":(self.frames-*frames)as f64/secs,"cpu_percent_one_core":(cpu()?-*ticks)as f64*0.00001/secs,"muted":v.force_mute,"off_screen":true});
-                    if let (Some(next), Some(dur)) =
+                    let screen = *screen;
+                    let measured = json!({"wall_seconds":secs,"ui_frames":self.frames-*frames,"ui_frames_per_second":(self.frames-*frames)as f64/secs,"cpu_percent_one_core":(cpu()?-*ticks)as f64*0.00001/secs});
+                    if screen == 0 {
+                        self.perf = measured;
+                        self.perf["muted"] = v.force_mute.into();
+                        self.perf["off_screen"] = true.into();
+                    } else {
+                        self.perf["screens"][SCREENS[screen - 1].0] = measured;
+                    }
+                    if screen < measured_screens() {
+                        (SCREENS[screen].1)(v);
+                        self.step(Step::Warm(screen + 1));
+                    } else if let (Some(next), Some(dur)) =
                         (v.s.state.queue.upcoming().first(), v.st.duration)
                     {
                         let id = next.id.clone();

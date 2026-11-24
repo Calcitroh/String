@@ -2,6 +2,8 @@
 use super::*;
 use egui::{Popup, PopupCloseBehavior, ScrollArea, text::TextWrapping};
 
+const ROW_HEIGHT: f32 = 24.;
+
 pub fn show<'a>(
     ui: &mut Ui,
     label: &str,
@@ -38,10 +40,18 @@ pub fn show<'a>(
     if response.has_focus() && ui.input(|i| i.key_pressed(Key::ArrowDown)) {
         Popup::open_id(ui.ctx(), popup_id);
     }
-    let popup = Popup::menu(&response)
-        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .width(width)
-        .frame(Frame::new().fill(PANEL).stroke((1., HAIR3)));
+    let popup =
+        Popup::menu(&response)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .width(width)
+            .frame(Frame::new().fill(PANEL).stroke((1., white(0.34))).shadow(
+                egui::epaint::Shadow {
+                    offset: [0, 8],
+                    blur: 20,
+                    spread: 0,
+                    color: black(0.8),
+                },
+            ));
     let open = popup.is_open();
     let focused = response.has_focus() || open;
     let p = ui.painter();
@@ -89,9 +99,13 @@ pub fn show<'a>(
             .min(room - 12.);
         ui.set_width(menu_width);
         ui.spacing_mut().item_spacing.y = 0.;
-        ScrollArea::vertical().max_height(256.).show(ui, |ui| {
+        let viewport = ui.ctx().content_rect();
+        let room = (rect.top() - viewport.top()).max(viewport.bottom() - rect.bottom()) - 2.;
+        let rows = (room / ROW_HEIGHT).floor().clamp(1., 10.);
+        let scroll = ScrollArea::vertical().max_height(rows * ROW_HEIGHT);
+        scroll.show(ui, |ui| {
             for &(key, name) in options {
-                let (_, r) = ui.allocate_space(vec2(ui.available_width(), 24.));
+                let (_, r) = ui.allocate_space(vec2(ui.available_width(), ROW_HEIGHT));
                 let entry = ui
                     .interact(r, response.id.with(key), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);

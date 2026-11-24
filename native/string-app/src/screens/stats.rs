@@ -9,7 +9,7 @@ use crate::{
     playback::Session,
     route::Route,
     theme::*,
-    ui::{self, area, covers::Size},
+    ui::{self, area},
     view::View,
 };
 use chrono::{Datelike, Local, Weekday};
@@ -703,7 +703,7 @@ fn rank_row(ui: &mut Ui, v: &mut View<'_>, which: usize, i: usize, item: &Rank, 
     p.rect_filled(art, round, RAISED);
     if let Some(cover) = v
         .covers
-        .get(&item.cover, Size::Small, v.mono.then_some(v.tint))
+        .get_row(&item.cover, art.width(), v.mono.then_some(v.tint))
     {
         egui::Image::new(&cover.cover)
             .corner_radius(round)

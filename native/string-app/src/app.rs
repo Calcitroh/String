@@ -20,7 +20,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use string_audio::{Player, Spectrum};
+use string_audio::{BANDS, Player, Spectrum};
 const ADD_CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// Whether an add String has taken isn't finished: a drop still being sorted, or paths being checked. The sorter
 /// queues a drop's songs before it stops counting the drop, so asking it first never misses songs passing between.
@@ -30,8 +30,52 @@ fn add_unfinished(sorting: impl FnOnce() -> bool, checking: impl FnOnce() -> boo
 struct Runtime {
     session: Shared,
     player: Player,
-    spectrum: Spectrum,
+    spectrum: SpectrumFeed,
     store: Storage,
+}
+
+struct SpectrumFeed {
+    source: Spectrum,
+    /// The last frame published before enabling. The audio command is asynchronous.
+    enabled_after: Option<u64>,
+}
+
+impl SpectrumFeed {
+    fn enable(&mut self, player: &Player, on: bool) {
+        if self.enabled_after.is_some() != on {
+            self.enabled_after = on.then(|| self.source.read(&mut [0.; BANDS]));
+            player.set_spectrum(on);
+        }
+    }
+
+    fn bands(&self) -> [f32; BANDS] {
+        let mut bands = [0.; BANDS];
+        if let Some(previous) = self.enabled_after
+            && self.source.read(&mut bands) == previous
+        {
+            bands.fill(0.);
+        }
+        bands
+    }
+}
+
+fn needs_spectrum(playing: bool, ring: bool, bars: bool, bounds: egui::Rect) -> bool {
+    playing && (ring || (bars && crate::player_bar::bars_fit(bounds)))
+}
+
+fn draws_window(minimized: bool, smoke: bool) -> bool {
+    !minimized || smoke
+}
+
+fn advance_hidden(viz: &mut Viz, playing: bool, elapsed: Duration) {
+    // Advance the usual decay once on restore. Six seconds covers even the record's
+    // full-speed coast to rest, so a long absence costs a bounded number of steps.
+    let mut remaining = elapsed.as_secs_f32().min(6.);
+    while remaining > 0. && (playing || viz.settling()) {
+        let dt = remaining.min(1. / 60.);
+        viz.step(&[0.; BANDS], playing, dt);
+        remaining -= dt;
+    }
 }
 pub struct App {
     args: Args,
@@ -106,8 +150,12 @@ impl App {
                 }
                 let session = Arc::new(Mutex::new(s));
                 let player = playback::open(&session, ctx, self.smoke.is_some());
+                player.set_spectrum(false);
                 self.runtime = Some(Runtime {
-                    spectrum: player.spectrum(),
+                    spectrum: SpectrumFeed {
+                        source: player.spectrum(),
+                        enabled_after: None,
+                    },
                     player,
                     session,
                     store,
@@ -246,6 +294,7 @@ impl eframe::App for App {
         if self.smoke.is_some() {
             ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
         }
+        let was_minimized = self.minimized;
         self.minimized = frame
             .winit_window()
             .and_then(|w| w.is_minimized())
@@ -259,6 +308,14 @@ impl eframe::App for App {
         self.platform.commands(ctx, Some((&mut s, &rt.player)));
         crate::integration::update_check::tick(ctx, &mut s, &mut self.views, self.smoke.is_some());
         let st = rt.player.status();
+        if !draws_window(self.minimized, self.smoke.is_some()) {
+            // The native backend can skip ui() entirely while minimized.
+            rt.spectrum.enable(&rt.player, false);
+        } else if was_minimized && self.smoke.is_none() {
+            let now = Instant::now();
+            advance_hidden(&mut self.viz, st.playing, now.duration_since(self.last));
+            self.last = now;
+        }
         if let Some(lyrics) = &mut self.views.lyrics {
             lyrics.check_visible(self.views.overlay, self.minimized, s.state.queue.current());
         }
@@ -363,7 +420,7 @@ impl eframe::App for App {
             return;
         }
         let ctx = ui.ctx().clone();
-        if self.minimized && self.smoke.is_none() {
+        if !draws_window(self.minimized, self.smoke.is_some()) {
             return;
         }
         let adding = self.adding();
@@ -426,12 +483,20 @@ impl eframe::App for App {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f32().min(0.1);
         self.last = now;
-        let mut raw = [0.; 64];
-        rt.spectrum.read(&mut raw);
+        let bounds = ui.max_rect();
+        let needs_feed = |s: &playback::Session, views: &Views| {
+            needs_spectrum(
+                st.playing,
+                views.overlay.is_some() && s.current().is_some(),
+                s.setting("viz").as_bool().unwrap_or(true),
+                bounds,
+            )
+        };
+        rt.spectrum.enable(&rt.player, needs_feed(&s, &self.views));
         self.viz.tint = tint;
         let animate = st.playing || self.viz.settling();
         if animate {
-            self.viz.step(&raw, st.playing, dt);
+            self.viz.step(&rt.spectrum.bands(), st.playing, dt);
         }
         let mut v = View {
             adds: &self.adds.input,
@@ -465,8 +530,17 @@ impl eframe::App for App {
             }
             None => {}
         }
+        let overlay = v.views.overlay;
         shell::shortcuts(ui, &mut v);
+        if v.views.overlay != overlay {
+            rt.spectrum.enable(&rt.player, needs_feed(v.s, v.views));
+        }
         shell::show(ui, &mut v);
+        // A control in the settings page or bar can reveal a consumer within this pass.
+        if st.playing && rt.spectrum.enabled_after.is_none() && needs_feed(v.s, v.views) {
+            rt.spectrum.enable(&rt.player, true);
+            ctx.request_discard("Spectrum became visible");
+        }
         if v.platform.picker.is_some() {
             ctx.request_repaint();
         }
@@ -484,6 +558,46 @@ impl eframe::App for App {
         if !self.closing && !self.flush() {
             self.platform.log.write("close", &self.close_reason);
         }
+    }
+}
+
+#[cfg(test)]
+mod spectrum_tests {
+    use super::*;
+
+    #[test]
+    fn minimizing_hides_the_consumers_except_for_offscreen_smoke_paints() {
+        assert!(!draws_window(true, false));
+        assert!(draws_window(true, true));
+        assert!(draws_window(false, false));
+    }
+
+    #[test]
+    fn playing_needs_a_ring_or_bars_that_fit_and_are_enabled() {
+        let narrow = crate::ui::area(0., 0., 1200., 800.);
+        let wide = crate::ui::area(0., 0., 1600., 800.);
+        assert!(!needs_spectrum(true, false, true, narrow));
+        assert!(!needs_spectrum(true, false, false, wide));
+        assert!(needs_spectrum(true, false, true, wide));
+        assert!(needs_spectrum(true, true, false, narrow));
+        assert!(!needs_spectrum(false, true, true, wide));
+    }
+
+    #[test]
+    fn restored_levels_rise_from_silence_and_a_paused_record_finishes_coasting() {
+        let mut viz = Viz::default();
+        for _ in 0..120 {
+            viz.step(&[1.; BANDS], true, 1. / 60.);
+        }
+        advance_hidden(&mut viz, true, Duration::from_secs(2));
+        assert!(viz.turning());
+        assert!(viz.level.iter().all(|&level| level < 0.001));
+        viz.step(&[1.; BANDS], true, 1. / 60.);
+        assert!((0.5..0.6).contains(&viz.level[0]));
+        advance_hidden(&mut viz, false, Duration::from_millis(100));
+        assert!(viz.turning());
+        advance_hidden(&mut viz, false, Duration::from_secs(60));
+        assert!(!viz.settling());
     }
 }
 

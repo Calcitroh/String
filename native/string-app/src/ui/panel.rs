@@ -227,13 +227,25 @@ pub fn panel<R>(ui: &mut Ui, min_height: f32, add: impl FnOnce(&mut Ui) -> R) ->
 }
 /// A panel's header: its name, a hairline, and a note at the right.
 pub fn panel_h(ui: &mut Ui, label: &str, note: &str, tint: Tint) {
-    let name = caps(ui, label, 10.5, 0.2);
-    let mut job = LayoutJob::simple_singleline(note.into(), font("Mono", 10.5), FAINT);
-    job.sections[0].format.extra_letter_spacing = 0.63;
-    job.sections[0].format.line_height = Some(10.5);
-    job.wrap.max_width = (ui.available_width() - name.size().x - 20.).max(1.);
-    job.halign = Align::Max;
-    let note = ui.painter().layout_job(job);
+    let layout = |tracking, note_tracking| {
+        let name = caps(ui, label, 10.5, tracking);
+        let mut job = LayoutJob::simple_singleline(note.into(), font("Mono", 10.5), FAINT);
+        job.sections[0].format.extra_letter_spacing = note_tracking;
+        job.sections[0].format.line_height = Some(10.5);
+        // Let the decorative rule disappear before wrapping the note.
+        job.wrap.max_width = (ui.available_width() - name.size().x - 8.).max(1.);
+        job.halign = Align::Max;
+        (name, ui.painter().layout_job(job))
+    };
+    let (mut name, mut note) = layout(0.2, 0.63);
+    if note.rows.len() > 1 {
+        // A panel can narrow to 320 px before Settings changes its column count.
+        // Keep both font sizes and tighten the tracking if one line then fits.
+        let compact = layout(0.08, 0.);
+        if compact.1.rows.len() == 1 {
+            (name, note) = compact;
+        }
+    }
     let (r, _) = ui.allocate_exact_size(
         vec2(ui.available_width(), note.size().y.max(10.5)),
         Sense::hover(),
@@ -268,6 +280,23 @@ pub fn panel_h(ui: &mut Ui, label: &str, note: &str, tint: Tint) {
     p.galley(pos2(r.right(), y - note.size().y * 0.5), note, FAINT);
     ui.add_space(16.);
 }
+
+#[test]
+fn music_folders_note_fits_the_narrowest_settings_column() {
+    let ctx = Context::default();
+    crate::theme::install(&ctx);
+    let note = "read in place, never changed";
+    let output = ctx.run_ui(Default::default(), |ui| {
+        // A 320 px panel has two 22 px margins and two 1 px borders.
+        ui.set_width(274.);
+        panel_h(ui, "Music folders", note, Tint::Mono);
+    });
+    assert!(output.shapes.iter().any(|shape| matches!(
+        &shape.shape, Shape::Text(t) if t.galley.text() == note && t.galley.rows.len() == 1
+    )));
+    output.drop_without_applying_deltas();
+}
+
 /// A settings row: its name at the left, the control at the right.
 pub fn row<R>(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
