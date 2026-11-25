@@ -76,6 +76,9 @@ pub struct Session {
     pub library_dirty: bool,
     pub notices: VecDeque<String>,
     pub generation: u64,
+    /// Changes only when the library is rebuilt (a scan, Edit info, hiding, a merge): what album and artist cards
+    /// show can change then, and their rise replays. A like or a playlist edit changes `generation` but not this.
+    pub cards_revision: u64,
     pub plays_revision: u64,
     pub(crate) seek_revision: u64,
     pub(crate) seek_position: f64,
@@ -142,6 +145,7 @@ impl Session {
             library_dirty: false,
             notices: VecDeque::new(),
             generation: 0,
+            cards_revision: 0,
             plays_revision: 0,
             seek_revision: 0,
             seek_position: 0.,
@@ -181,6 +185,7 @@ impl Session {
         }
         self.invalidate_plan();
         self.generation += 1;
+        self.cards_revision += 1;
         if self.spotify.is_some() && self.spotify_matched != self.songs_fingerprint() {
             let had = self.spotify_view.is_some();
             self.resolve_spotify();
@@ -1704,5 +1709,20 @@ mod player_tests {
         }
         let heard: f64 = s.listening.days().values().map(|d| d.s).sum();
         assert!((heard - 37.).abs() < 0.003, "heard {heard} of 37 seconds");
+    }
+
+    #[test]
+    fn likes_and_playlist_edits_leave_the_cards_alone_and_a_rebuild_replays_them() {
+        let mut s = session(&["C:/m/a.flac", "C:/m/b.flac"]);
+        let ids = vec!["c:/m/a.flac".to_string()];
+        let (generation, cards) = (s.generation, s.cards_revision);
+        s.toggle_like(&ids);
+        s.add_to_playlist("missing", ids.clone().into());
+        let key = s.new_playlist("Mix", &ids);
+        s.add_to_playlist(&key, vec!["c:/m/b.flac".to_string()].into());
+        assert!(s.generation > generation, "lists still refresh");
+        assert_eq!(s.cards_revision, cards, "no card grid replays its rise");
+        s.rebuild();
+        assert_eq!(s.cards_revision, cards + 1);
     }
 }

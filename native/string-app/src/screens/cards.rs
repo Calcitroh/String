@@ -244,8 +244,10 @@ struct Entrance {
 impl Entrance {
     fn new(ui: &Ui, v: &View<'_>, group: Id, tile: bool) -> Self {
         let motion = Motion::for_page(ui.ctx(), &v.views.history.current);
+        // Not `generation`: a like or a playlist edit changes no card, and replaying every grid's rise for one was a
+        // visible refresh of the whole page.
         let revision = group.with((
-            v.s.generation,
+            v.s.cards_revision,
             &v.views.query,
             v.s.field("albumSort").as_str(),
         ));
