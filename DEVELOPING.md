@@ -305,7 +305,9 @@ at a time.
 - **Your week** (`screens/recap.rs`, numbers in `string-core/src/stats/recap.rs`): the last full Monday–Sunday week
   (`last_full_week`) from the listening Stats reads (with the Spotify layer where it covers the week); under ten
   minutes of listening, no recap. A full-window overlay of steps: the hours (the week pressed into one record by
-  `ui/record.rs::paint_week`, each day a band of grooves as wide as its listening, the needle on the busiest), the
+  `ui/record.rs::paint_week`, each day a band of grooves as wide as its listening, smooth lands between the days,
+  the needle on the busiest; the vinyl is a picture made once per disc size at about a texel per screen pixel, so
+  its fine grooves neither shimmer nor beat into rings, under a soft shadow and a sheen that stays put), the
   artist of the week, the top five as records sized by their minutes (a click plays the week's top songs from it),
   when you listened (day meter and a 24-hour strip), the new find (the week's most-listened song with no earlier
   listening, when there is one) and a summary card. Steps move on after 6 s; click or → next, ← back, Esc closes; the
