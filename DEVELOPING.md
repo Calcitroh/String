@@ -311,7 +311,11 @@ at a time.
   listening, when there is one) and a summary card. Steps move on after 6 s; click or → next, ← back, Esc closes; the
   Steps slide and cross-fade into each other (0.45 s, the way the person is going); within a step things arrive one
   after another, records spin up like a turntable starting to 90° a second, the tonearm swings over to the busiest
-  day, and records roll in. Nothing draws while String is minimised, and that time doesn't count. Save picture crops the card from egui's screenshot into
+  day, and records roll in. Nothing draws while String is minimised, and that time doesn't count. Each step plays its
+  song from a third of the way in (`song_for`, `preview_from`): `Session::preview` plays it on its own, leaving the
+  queue alone and counting none of it as listening or a play, and closing the recap (`end_preview`) puts back the
+  song that was in the queue, at its place, playing or paused as it was. A song clicked in the recap plays on
+  (`forget_preview`). Save picture crops the card from egui's screenshot into
   `Pictures\String\String week <monday>.png` (a self-test: `<data>\pictures`). Home shows "Your week is ready" until
   it is opened or put off with Not now (`set.recapSeen` = that Monday); Stats has a Your week button.
 - `string-app`: the window and every screen (egui and wgpu), and `String.exe`. `native\string-app\SCREENS.md` says how

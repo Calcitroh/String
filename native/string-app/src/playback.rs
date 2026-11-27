@@ -66,6 +66,12 @@ impl<T: std::borrow::Borrow<Player>> Transport for T {
 }
 
 pub type Shared = Arc<Mutex<Session>>;
+/// The song in the queue when a preview began: where it was, and whether it was playing.
+struct Previewed {
+    position: f64,
+    was_playing: bool,
+}
+
 pub struct Session {
     pub state: State,
     pub listening: Listening,
@@ -91,6 +97,8 @@ pub struct Session {
     failed: HashSet<String>,
     counted: bool,
     last_tick: Instant,
+    /// What was playing before a preview, to put back.
+    preview: Option<Previewed>,
     was_playing: bool,
     last_key: Option<u64>,
     last_position: f64,
@@ -160,6 +168,7 @@ impl Session {
             failed: HashSet::new(),
             counted: false,
             last_tick: Instant::now(),
+            preview: None,
             was_playing: false,
             last_key: None,
             last_position: 0.,
@@ -457,7 +466,36 @@ impl Session {
         let path = string_core::library::native_path(&self.models.by_id.get(id)?.path);
         Some(Track::new(key, path).with_loop(range))
     }
+    /// Play a song on its own (the weekly recap's previews): the queue stays as it is, nothing of it counts as listening,
+    /// and the first preview sets aside what was playing (`was_playing`: whether it was) for `end_preview` to put back.
+    pub fn preview(&mut self, p: &impl Transport, id: &str, from: f64, was_playing: bool) {
+        if self.preview.is_none() {
+            self.preview = Some(Previewed {
+                position: self.state.queue.pos(),
+                was_playing,
+            });
+        }
+        let key = self.key();
+        if let Some(track) = self.track(id, key) {
+            p.play_track(track, from);
+        }
+    }
+    /// Back to what was playing before the previews: the same song at the same place, playing or paused as it was.
+    pub fn end_preview(&mut self, p: &impl Transport) {
+        if let Some(before) = self.preview.take() {
+            self.state.queue.seek(before.position);
+            self.load_current(p, before.was_playing, before.position);
+        }
+    }
+    /// The person chose something to play during the previews: keep it, put nothing back.
+    pub fn forget_preview(&mut self) {
+        self.preview = None;
+    }
+    pub fn previewing(&self) -> bool {
+        self.preview.is_some()
+    }
     pub fn load_current(&mut self, p: &impl Transport, start: bool, pos: f64) {
+
         self.pending = None;
         self.superseded = None;
         self.active = self.key();
@@ -695,6 +733,11 @@ impl Session {
         self.queue_changed(p);
     }
     pub fn tick(&mut self, st: Status, force: bool) {
+        // a preview (the weekly recap) is never listening time, nor a play
+        if self.preview.is_some() {
+            self.last_tick = Instant::now();
+            return;
+        }
         // An exhausted deck can disappear for a callback before its loop restarts.
         // Keep the last confirmed sample so the restart's rewind is counted once.
         if st.key.is_none() && self.last_key == Some(self.active) && !self.active_failed {
@@ -994,6 +1037,104 @@ mod player_tests {
             json!({"kind":"pl","key":"example"}),
             &s.models.catalog
         ));
+    }
+
+    /// A player that writes down what it was asked.
+    #[derive(Default)]
+    struct Calls(std::cell::RefCell<Vec<String>>);
+    impl Calls {
+        fn take(&self) -> Vec<String> {
+            std::mem::take(&mut *self.0.borrow_mut())
+        }
+        fn say(&self, what: String) {
+            self.0.borrow_mut().push(what)
+        }
+    }
+    impl Transport for Calls {
+        fn status(&self) -> Status {
+            Status::default()
+        }
+        fn play_track(&self, track: Track, from: f64) {
+            self.say(format!("play {} {from}", track.path.display()))
+        }
+        fn cue(&self, track: Track, from: f64) {
+            self.say(format!("cue {} {from}", track.path.display()))
+        }
+        fn stop(&self) {
+            self.say("stop".into())
+        }
+        fn play(&self) {}
+        fn toggle(&self) {}
+        fn rewind_paused(&self) {}
+        fn seek(&self, _: f64) {}
+        fn seek_track(&self, _: u64, _: f64) {}
+    }
+
+    #[test]
+    fn a_preview_leaves_the_queue_and_comes_back() {
+        let mut s = session(&["a.wav", "b.wav", "c.wav"]);
+        select(&mut s, &["a.wav"], 0);
+        s.state.queue.seek(42.);
+        let p = Calls::default();
+        let active = s.active;
+        s.preview(&p, "b.wav", 60., true);
+        s.preview(&p, "c.wav", 30., true);
+        assert_eq!(p.take(), ["play b.wav 60", "play c.wav 30"]);
+        assert_eq!(s.state.queue.current(), Some("a.wav"), "the queue is left alone");
+        assert_eq!(s.active, active, "the song in the queue stays the one String follows");
+        assert!(s.previewing());
+        // a preview playing for a while: not one second of it counts
+        let before = s.listening.range(chrono::NaiveDate::MIN, chrono::NaiveDate::MAX).total;
+        for i in 0..20 {
+            s.tick(
+                Status {
+                    key: Some(9_999),
+                    playing: true,
+                    position: 30. + i as f64,
+                    duration: Some(200.),
+                    ..Default::default()
+                },
+                true,
+            );
+        }
+        assert_eq!(s.listening.range(chrono::NaiveDate::MIN, chrono::NaiveDate::MAX).total, before);
+        assert!(s.field("plays").get("c.wav").is_none());
+        s.end_preview(&p);
+        assert_eq!(p.take(), ["play a.wav 42"], "back where it was, playing as it was");
+        assert!(!s.previewing());
+        s.end_preview(&p);
+        assert!(p.take().is_empty(), "nothing to put back twice");
+    }
+
+    #[test]
+    fn a_paused_song_comes_back_paused() {
+        let mut s = session(&["a.wav", "b.wav"]);
+        select(&mut s, &["a.wav"], 0);
+        s.state.queue.seek(12.);
+        let p = Calls::default();
+        s.preview(&p, "b.wav", 60., false);
+        s.end_preview(&p);
+        assert_eq!(p.take(), ["play b.wav 60", "cue a.wav 12"]);
+    }
+
+    #[test]
+    fn nothing_playing_before_means_silence_after() {
+        let mut s = session(&["a.wav"]);
+        let p = Calls::default();
+        s.preview(&p, "a.wav", 10., false);
+        s.end_preview(&p);
+        assert_eq!(p.take(), ["play a.wav 10", "stop"]);
+    }
+
+    #[test]
+    fn choosing_a_song_in_the_preview_keeps_it() {
+        let mut s = session(&["a.wav", "b.wav"]);
+        select(&mut s, &["a.wav"], 0);
+        let p = Calls::default();
+        s.preview(&p, "b.wav", 60., true);
+        s.forget_preview();
+        s.end_preview(&p);
+        assert_eq!(p.take(), ["play b.wav 60"], "nothing put back once the person picked something");
     }
 
     #[test]

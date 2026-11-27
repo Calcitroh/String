@@ -51,6 +51,10 @@ pub struct RecapView {
     last_frame: Instant,
     /// The step before, still sliding out for a moment after a change.
     prev: Option<Prev>,
+    /// The song the recap is playing now.
+    sound: Option<String>,
+    /// The person picked a song to play: the recap stops changing the music.
+    chosen: bool,
     /// No listening before this week at all.
     first_week: bool,
     /// The summary card, in points, as last drawn (for the picture).
@@ -113,6 +117,8 @@ pub fn open(v: &mut View<'_>, monday: NaiveDate) -> bool {
         opened: Instant::now(),
         last_frame: Instant::now(),
         prev: None,
+        sound: None,
+        chosen: false,
         first_week,
         card: None,
         save: false,
@@ -125,6 +131,7 @@ pub fn is_open(v: &View<'_>) -> bool {
     v.views.recap.is_some()
 }
 pub fn close(v: &mut View<'_>) {
+    v.s.end_preview(v.player);
     v.views.recap = None;
 }
 pub fn next(v: &mut View<'_>) {
@@ -323,7 +330,16 @@ fn play_from(v: &mut View<'_>, r: &Recap, index: usize) {
         return;
     };
     let ctx = json!({"kind": "recap", "key": r.from.to_string(), "name": "Your week"});
+    chose(v);
     v.s.play_ids(v.player, &ids, start as isize, ctx);
+}
+/// The person picked a song: it plays on after the recap closes, and the recap stops changing the music.
+fn chose(v: &mut View<'_>) {
+    v.s.forget_preview();
+    if let Some(rv) = &mut v.views.recap {
+        rv.chosen = true;
+        rv.sound = None;
+    }
 }
 
 /// The keys the recap reads; Enter and Tab are taken too, so nothing under it acts on them.
@@ -387,6 +403,35 @@ pub fn visible_cover(s: &crate::playback::Session, id: &str) -> Option<Arc<Cover
     s.models.by_id.get(id).map(|song| song.cover.clone())
 }
 
+// ---- sound ----
+
+/// The song a step plays: the top song while the hours count, the artist's own song for the artist, the second and
+/// third for the top five and the days, the new find, and the top song again at the end. `None` (a song hidden or no
+/// longer in the library): whatever is playing goes on.
+pub fn song_for(step: Step, r: &Recap, visible: impl Fn(&str) -> bool) -> Option<String> {
+    let song = |i: usize| r.songs.get(i).map(|(t, _)| t.0.clone());
+    let id = match step {
+        Step::Hours | Step::Summary => song(0),
+        Step::Artist => r
+            .artists
+            .first()
+            .and_then(|(name, _)| r.songs.iter().find(|(t, _)| t.2 == *name))
+            .map(|(t, _)| t.0.clone())
+            .or_else(|| song(0)),
+        Step::Five => song(1).or_else(|| song(0)),
+        Step::When => song(2).or_else(|| song(1)).or_else(|| song(0)),
+        Step::Find => r.new_song.as_ref().map(|(t, _)| t.0.clone()),
+    }?;
+    visible(&id).then_some(id)
+}
+/// Where a preview starts: a third of the way in, leaving at least 25 seconds to hear.
+pub fn preview_from(duration: f64) -> f64 {
+    if duration <= 0. {
+        return 0.;
+    }
+    (duration * 0.3).min(duration - 25.).max(0.)
+}
+
 /// How long one step takes to slide and fade into the next.
 const SWITCH: f32 = 0.45;
 
@@ -414,6 +459,22 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
     }
     if rv_step_due(v) {
         next(v);
+    }
+    // each step plays its song, from a third of the way in
+    let want = v.views.recap.as_ref().and_then(|rv| {
+        let s = &*v.s;
+        (!rv.chosen)
+            .then(|| song_for(rv.step(), &rv.recap, |id| visible_cover(s, id).is_some()))
+            .flatten()
+            .filter(|id| rv.sound.as_deref() != Some(id))
+    });
+    if let Some(id) = want {
+        let from = preview_from(v.s.models.by_id.get(&id).map_or(0., |s| s.duration));
+        let was_playing = v.st.playing;
+        v.s.preview(v.player, &id, from, was_playing);
+        if let Some(rv) = &mut v.views.recap {
+            rv.sound = Some(id);
+        }
     }
     let Some(rv) = v.views.recap.as_ref() else {
         return;
@@ -1104,6 +1165,7 @@ fn find(
             None => {
                 let ctx = json!({"kind": "recap", "key": r.from.to_string(), "name": "Your week"});
                 if v.s.models.by_id.contains_key(&track.0) {
+                    chose(v);
                     v.s.play_ids(v.player, std::slice::from_ref(&track.0), 0, ctx);
                 }
             }
@@ -1390,6 +1452,7 @@ pub mod smoke {
             }
         }
         v.s.listening_dirty = true;
+        *BEFORE.lock().unwrap() = v.s.state.queue.current().map(str::to_owned);
         if !open(v, monday) {
             crate::smoke::fail("the recap didn't open".into());
         }
@@ -1421,8 +1484,17 @@ pub mod smoke {
             .as_ref()
             .is_some_and(|r| r.step() == step && r.started.elapsed() > Duration::from_millis(1700))
     }
+    /// The song in the queue when the recap opened.
+    static BEFORE: Mutex<Option<String>> = Mutex::new(None);
     pub fn hours(v: &mut View<'_>) -> bool {
-        on(v, Step::Hours)
+        let here = on(v, Step::Hours);
+        if here && !v.s.previewing() {
+            crate::smoke::fail("the recap isn't playing its song".into());
+        }
+        if here && v.s.state.queue.current().map(str::to_owned) != *BEFORE.lock().unwrap() {
+            crate::smoke::fail("the recap's song changed the queue".into());
+        }
+        here
     }
     pub fn artist(v: &mut View<'_>) -> bool {
         on(v, Step::Artist)
@@ -1529,6 +1601,12 @@ pub mod smoke {
         close(v);
     }
     pub fn closed(v: &mut View<'_>) -> bool {
+        if !is_open(v) && v.s.previewing() {
+            crate::smoke::fail("closing the recap didn't put back what was playing".into());
+        }
+        if !is_open(v) && v.s.state.queue.current().map(str::to_owned) != *BEFORE.lock().unwrap() {
+            crate::smoke::fail("after the recap a different song is in the queue".into());
+        }
         !is_open(v)
     }
 }
@@ -1697,5 +1775,61 @@ mod review_tests {
             key,
             "an import into last week changes it"
         );
+    }
+}
+
+#[cfg(test)]
+mod sound_tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    fn recap() -> Recap {
+        let t = |id: &str, artist: &str| (Track(id.into(), id.to_uppercase(), artist.into()), 60.);
+        Recap {
+            from: NaiveDate::from_ymd_opt(2026, 11, 16).unwrap(),
+            to: NaiveDate::from_ymd_opt(2026, 11, 22).unwrap(),
+            total: 3600.,
+            previous: None,
+            artists: vec![("B".into(), 100.), ("A".into(), 90.)],
+            songs: vec![
+                t("one", "A"),
+                t("two", "B"),
+                t("three", "A"),
+                t("four", "C"),
+            ],
+            days: [0.; 7],
+            hours: [0.; 24],
+            busiest_day: 0,
+            busiest_hour: 0,
+            new_song: Some(t("new", "D")),
+        }
+    }
+
+    #[test]
+    fn each_step_has_its_song() {
+        let r = recap();
+        let all = |_: &str| true;
+        assert_eq!(song_for(Step::Hours, &r, all).as_deref(), Some("one"));
+        assert_eq!(
+            song_for(Step::Artist, &r, all).as_deref(),
+            Some("two"),
+            "the top artist's own song"
+        );
+        assert_eq!(song_for(Step::Five, &r, all).as_deref(), Some("two"));
+        assert_eq!(song_for(Step::When, &r, all).as_deref(), Some("three"));
+        assert_eq!(song_for(Step::Find, &r, all).as_deref(), Some("new"));
+        assert_eq!(song_for(Step::Summary, &r, all).as_deref(), Some("one"));
+        // songs hidden or gone don't play; the step keeps what is playing
+        assert_eq!(song_for(Step::Find, &r, |id| id != "new"), None);
+        assert_eq!(song_for(Step::Hours, &r, |id| id != "one"), None);
+    }
+
+    #[test]
+    fn previews_start_a_third_in() {
+        assert_eq!(preview_from(200.), 60.);
+        assert_eq!(preview_from(60.), 18.);
+        assert_eq!(preview_from(30.), 5.);
+        assert_eq!(preview_from(10.), 0.);
+        assert_eq!(preview_from(0.), 0.);
     }
 }
