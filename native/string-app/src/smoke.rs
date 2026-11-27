@@ -113,6 +113,8 @@ pub const CASES: &[Case] = &[
     crate::integration::helpers::smoke::SIDEBAR,
     lib::HOME,
     lib::ALBUMS,
+    lib::SHELVES,
+    lib::SHELF,
     lib::ARTISTS,
     lib::ALBUM,
     lib::ARTIST,

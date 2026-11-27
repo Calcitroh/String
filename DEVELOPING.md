@@ -298,6 +298,13 @@ at a time.
     history comes in a moment after String opens, so the session builds its models again then
     (`Session::rebuild_models`: the pages refresh, the card grids don't replay their rise). Song and artist names
     stay as written.
+  - **Albums: Shelves** (`screens\shelves.rs`): Albums opens on rows unless `albumView` is `"all"` (the SHELVES /
+    EVERYTHING switch by the title; Everything is the grid with its sort bar). Rows, an empty one left out: Gathering
+    dust (albums heard 30 minutes or more in all and not for 120 days, from `listening.json` and the matched Spotify
+    history; Dig again shuffles it), Most played albums (2+ songs), Soundtracks (by name: soundtrack, OST, original
+    sound, music collection, サウンドトラック, サントラ), Just added, Singles (one-song albums, smaller cards). Each row
+    shows the cards that fit, paged with ‹ ›; See all opens `Route::Shelf` (`shelf/<row>`), the row as a grid with the
+    sort bar. Listening totals are made once per library rebuild, Spotify history change and day, never per tick.
 
 ```
 cd native

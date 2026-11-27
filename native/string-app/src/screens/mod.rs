@@ -17,6 +17,7 @@ pub mod now_playing;
 pub mod playlist;
 pub mod search;
 pub mod settings;
+pub mod shelves;
 pub mod songs;
 pub mod stats;
 use crate::{
@@ -45,6 +46,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         Route::Stats => stats::show,
         Route::Settings => settings::show,
         Route::Dupes => dupes::show,
+        Route::Shelf(_) => albums::show_shelf,
     };
     // A fade keeps the destination controls in place for the very next click.
     // Cards have their own rise, including when the album order changes.

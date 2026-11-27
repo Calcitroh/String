@@ -14,8 +14,50 @@ pub const HOME: Case = Case {
 };
 pub const ALBUMS: Case = Case {
     name: "05-albums",
-    prepare: |v| v.go(Route::Albums),
+    prepare: |v| {
+        v.s.set_field("albumView", json!("all"));
+        v.go(Route::Albums)
+    },
     ready: |v| v.views.history.current == Route::Albums && covers(v, Size::Medium),
+};
+/// One shelf in full (Most played albums), with the sort bar.
+pub const SHELF: Case = Case {
+    name: "05c-shelf",
+    prepare: |v| v.go(Route::Shelf("played".into())),
+    ready: |v| matches!(v.views.history.current, Route::Shelf(_)) && covers(v, Size::Medium),
+};
+/// Albums' Shelves, once the Spotify history is in (Gathering dust counts it) and each row's first covers are drawn.
+pub const SHELVES: Case = Case {
+    name: "05b-shelves",
+    prepare: |v| {
+        v.s.set_field("albumView", json!("shelves"));
+        v.go(Route::Albums)
+    },
+    ready: |v| {
+        if v.views.history.current != Route::Albums || v.s.spotify_loading() {
+            return false;
+        }
+        use crate::screens::shelves::{Heard, Shelves};
+        let m = &v.s.models;
+        let shelves = Shelves::build(
+            m,
+            &Heard::of(&v.s.listening, v.s.spotify_view()),
+            chrono::Local::now().date_naive(),
+        );
+        let firsts: Vec<_> = shelves
+            .rows
+            .iter()
+            .flat_map(|r| r.keys.iter().take(8))
+            .filter_map(|k| m.catalog.albums.iter().find(|g| &g.key == k))
+            .filter_map(|g| g.ids.first())
+            .map(|id| m.by_id[id].cover.clone())
+            .collect();
+        firsts.iter().all(|c| {
+            v.covers
+                .get(c, Size::Medium, v.mono.then_some(v.tint))
+                .is_some()
+        })
+    },
 };
 pub const ARTISTS: Case = Case {
     name: "06-artists",

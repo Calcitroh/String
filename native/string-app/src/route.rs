@@ -1,4 +1,4 @@
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Route {
     #[default]
     Home,
@@ -13,6 +13,8 @@ pub enum Route {
     Stats,
     Settings,
     Dupes,
+    /// One of the Albums page's shelves in full ("shelf/dust").
+    Shelf(String),
 }
 fn encode(s: &str) -> String {
     s.bytes()
@@ -47,6 +49,7 @@ impl Route {
                 "album" => Self::Album(key),
                 "artist" => Self::Artist(key),
                 "pl" => Self::Playlist(key),
+                "shelf" => Self::Shelf(key),
                 _ => Self::Home,
             };
         }
@@ -67,6 +70,7 @@ impl Route {
             Self::Album(k) => format!("album/{}", encode(k)),
             Self::Artist(k) => format!("artist/{}", encode(k)),
             Self::Playlist(k) => format!("pl/{}", encode(k)),
+            Self::Shelf(k) => format!("shelf/{}", encode(k)),
             v => v.title().to_lowercase(),
         }
     }
@@ -74,7 +78,7 @@ impl Route {
         match self {
             Self::Home => "Home",
             Self::Songs => "Songs",
-            Self::Albums => "Albums",
+            Self::Albums | Self::Shelf(_) => "Albums",
             Self::Artists => "Artists",
             Self::Album(_) => "Album",
             Self::Artist(_) => "Artist",
@@ -115,5 +119,18 @@ impl History {
     }
     pub fn has_forward(&self) -> bool {
         !self.forward.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Route;
+
+    #[test]
+    fn a_shelf_route_survives_its_path() {
+        let shelf = Route::Shelf("dust".into());
+        assert_eq!(shelf.path(), "shelf/dust");
+        assert_eq!(Route::parse("shelf/dust"), shelf);
+        assert_eq!(shelf.title(), "Albums");
     }
 }

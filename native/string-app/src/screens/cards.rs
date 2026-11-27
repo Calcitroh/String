@@ -526,6 +526,28 @@ pub fn grid<'a>(
         draw(ui, v, rect, card, &entry, i, None);
     }
 }
+/// One line of cards `card_w` wide, drawn as the grid draws them: a page of one of the Albums page's shelves.
+pub fn strip<'a>(
+    ui: &mut Ui,
+    v: &mut View<'_>,
+    id: Id,
+    cards: impl IntoIterator<Item = &'a Card>,
+    card_w: f32,
+    gap: f32,
+) {
+    let h = card_w + 48.;
+    let line = ui.allocate_space(vec2(ui.available_width(), h)).1;
+    let entry = Entrance::new(ui, v, id, false);
+    for (i, card) in cards.into_iter().enumerate() {
+        let rect = area(
+            line.left() + i as f32 * (card_w + gap),
+            line.top(),
+            card_w,
+            h,
+        );
+        draw(ui, v, rect, card, &entry, i, None);
+    }
+}
 pub fn row<'a>(
     ui: &mut Ui,
     v: &mut View<'_>,

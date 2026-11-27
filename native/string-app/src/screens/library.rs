@@ -15,17 +15,21 @@ use std::{
     sync::Arc,
 };
 
-/// "1,196 songs", as the web version's `plural` (a thousands comma, as toLocaleString writes in English).
-pub fn count(n: usize, unit: &str) -> String {
+/// "1,196", with a thousands comma as toLocaleString writes it in English.
+pub fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut grouped = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             grouped.push(',');
         }
         grouped.push(c);
     }
-    format!("{grouped} {unit}{}", if n == 1 { "" } else { "s" })
+    grouped
+}
+/// "1,196 songs", as the web version's `plural`.
+pub fn count(n: usize, unit: &str) -> String {
+    format!("{} {unit}{}", thousands(n), if n == 1 { "" } else { "s" })
 }
 pub fn duration(s: f64) -> String {
     let s = s.round().max(0.) as u64;

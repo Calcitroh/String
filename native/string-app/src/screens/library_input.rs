@@ -26,6 +26,7 @@ pub struct Probe {
     term: String,
     original_sort: serde_json::Value,
     original_album_sort: serde_json::Value,
+    original_album_view: serde_json::Value,
     selected_track: Option<String>,
     selected_key: Option<u64>,
 }
@@ -78,6 +79,7 @@ impl Probe {
                 ctx.add_plugin(Input(self.frames.clone()));
                 self.original_sort = v.s.field("sort").clone();
                 self.original_album_sort = v.s.field("albumSort").clone();
+                self.original_album_view = v.s.field("albumView").clone();
                 self.term = v.s.models.by_id[&v.s.models.songs[0]].title.clone();
                 v.player.pause();
                 v.go(Route::Songs);
@@ -112,6 +114,8 @@ impl Probe {
                 if self.original_sort["key"] != "duration" && v.s.field("sort")["dir"] != -1 {
                     return Err("Second Time click did not reverse the sort".into());
                 }
+                // The sort bar and the first card are Everything's: Shelves has neither in those places.
+                v.s.set_field("albumView", "all".into());
                 v.go(Route::Albums);
             }
             8 => self.click(pos2(width - 60., 87.)),
@@ -235,6 +239,7 @@ impl Probe {
                 crate::ui::menus::close_menu();
                 check_dropped_paths(v)?;
                 super::albums::set_sort(v, self.original_album_sort.clone());
+                v.s.set_field("albumView", self.original_album_view.clone());
                 v.s.set_field("sort", self.original_sort.clone());
                 v.s.models.sort_songs(&v.s.state);
                 v.s.generation += 1;
