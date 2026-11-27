@@ -82,7 +82,9 @@ Dark and monochrome on purpose: contrast and weight do the work colour would do.
   - `translate.js`: lyric translation by a model on this PC through Ollama (Translate in the lyrics header, or T;
     `set.translate`, `trLang`, `trModel`, default the best downloaded: Qwen 3 14B first): the whole song in one request,
     repeated lines once, `think: false` for thinking models, the reply streamed as "N| text" lines into the view, kept
-    in `translations\`.
+    in `translations\`. The prompt (the same words in String 2.0's `string-lyrics`, checked by a test) asks for slang's
+    meaning, the song's tone and its swearing; changing it means raising `CACHE_VERSION` in both, so translations
+    made with the old one are redone.
   - `dupes.js`: `duplicates()` for the Duplicates page (route `dupes`, Library → Find duplicates): copies are *sure*
     (same title once "(Official Video)"-like brackets are gone, same artist, length within 2 s) or *maybe* (same title
     before any brackets / " - " / "feat.", same length, another or no credit); best copy first (lossless, bitrate, then

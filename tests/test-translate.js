@@ -17,6 +17,8 @@ check('the request carries only the song and its lines', m[1].content.startsWith
 const reply = '<think>\n</think>\n\n1| Your name\n2. Looking at the sky\n';
 check('reads the numbered reply, ignoring <think>', JSON.stringify(X.parseReply(reply, 2)) === '["Your name","Looking at the sky"]', X.parseReply(reply, 2));
 check('other numberings and stray quotes', JSON.stringify(X.parseReply('**1**) "Your name"\n2 - sky\n3| ignored', 2)) === '["Your name","sky"]', X.parseReply('**1**) "Your name"\n2 - sky\n3| ignored', 2));
+const slang = X.parseReply('1| \'Cause I\'m rockin\'\n2| "Goin\' home"', 2);
+check('apostrophes stay, quote marks go', JSON.stringify(slang) === JSON.stringify(["'Cause I'm rockin'", "Goin' home"]), slang);
 check('a line still missing stays empty', JSON.stringify(X.parseReply('2| only two', 3)) === '[null,"only two",null]');
 check('an unfinished <think> hides everything', JSON.stringify(X.parseReply('<think>1| no', 1)) === '[null]');
 check('think blocks between lines go, the lines stay', JSON.stringify(X.parseReply('1| a\n<think>x</think>\n2| b\n<think>y', 2)) === '["a","b"]', X.parseReply('1| a\n<think>x</think>\n2| b\n<think>y', 2));

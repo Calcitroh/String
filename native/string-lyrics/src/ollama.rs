@@ -44,6 +44,9 @@ impl Job {
     }
 }
 
+/// The translations folder is shared with 1.x (translate.js), which keeps the same number.
+const CACHE_VERSION: u32 = 2;
+
 #[derive(Deserialize, Serialize)]
 struct Record {
     v: u32,
@@ -224,8 +227,9 @@ impl Ollama {
         let path = self
             .dir
             .join(format!("{key:x}-{}.json", text.encode_utf16().count()));
+        // CACHE_VERSION changes with the prompt, so a translation made with an older one is redone.
         if let Some(c) = cache::read::<Record>(&path)
-            && c.v == 1
+            && c.v == CACHE_VERSION
             && c.out.len() == n
         {
             let lines = plan.spread(&c.out);
@@ -295,7 +299,7 @@ impl Ollama {
             let _ = cache::write(
                 &path,
                 &Record {
-                    v: 1,
+                    v: CACHE_VERSION,
                     model: model.into(),
                     lang: lang.into(),
                     same,

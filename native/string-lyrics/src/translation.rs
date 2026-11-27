@@ -96,9 +96,10 @@ impl Plan<'_> {
     }
 }
 
+/// 1.x sends the same words (translate.js); changing them means raising the cache version in both.
 pub fn messages(uniq: &[&str], lang: &str, title: &str, artist: &str) -> Value {
     let system = format!(
-        "You translate song lyrics into {lang}. Translate each numbered line so it reads naturally in {lang} and keeps the meaning, feeling and imagery of the song: not word for word. Use the other lines for context. Keep names as they are. A line already in {lang}, or only sounds, stays as it is. Answer with exactly one line per numbered line, in the same order, each written as \"<number>| <translation>\", and nothing else: no notes, no romanization, no quotation marks."
+        "You translate song lyrics into {lang}. Translate each numbered line so it reads naturally in {lang}, the way a fluent speaker would say it, and keeps the meaning, feeling and imagery of the song: not word for word. Lines are often parts of one sentence, so use the other lines for context. Lyrics are often casual: give slang, abbreviations and street talk their slang meaning, not the dictionary one, and say it with {lang} slang. Keep the tone: rough stays rough, sarcastic stays sarcastic, and swearing stays swearing, never softened or left out. A shouted line stays shouted. Where the original leaves out who is speaking or whose something is, fill it in from the singer's point of view. Keep names as they are. A line already in {lang}, or only sounds, stays as it is. Answer with exactly one line per numbered line, in the same order, each written as \"<number>| <translation>\", and nothing else: no notes, no romanization, no quotation marks."
     );
     let title = if title.is_empty() { "Untitled" } else { title };
     let mut user = format!("Song: \"{title}\"");
@@ -182,7 +183,8 @@ fn numbered(raw: &str) -> Option<(usize, Option<&str>)> {
     if words.is_empty() {
         return None;
     }
-    let words = trim(words.trim_matches(['"', '“', '”', '\'']));
+    // Apostrophes stay: slang starts and ends with them ("'cause", "rockin'").
+    let words = trim(words.trim_matches(['"', '“', '”']));
     Some((index, (!words.is_empty()).then_some(words)))
 }
 

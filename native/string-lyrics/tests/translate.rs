@@ -123,6 +123,44 @@ fn cancel_interrupts_stalled_stream_and_replacement_discards_partial_output() {
     assert!(!tmp.path().join("translations").exists());
 }
 #[test]
+fn javascript_and_rust_send_the_same_prompt() {
+    // 1.x and 2.0 share the translations folder and its cache version.
+    let js = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/wwwroot/translate.js");
+    let r = Command::new("node")
+        .creation_flags(0x08000000)
+        .arg("-e")
+        .arg("const X = require(process.argv[1]); process.stdout.write(JSON.stringify(X.messages(['a'], { lang: 'Spanish', title: 'T', artist: 'A' })))")
+        .arg(&js)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let js: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(js, string_lyrics::messages(&["a"], "Spanish", "T", "A"));
+}
+#[test]
+fn translations_from_an_older_prompt_are_redone() {
+    let tmp = tempdir().unwrap();
+    let fake = Fake::new("ollama", "normal");
+    let api = Ollama::with_base_url(tmp.path(), &fake.base).unwrap();
+    let path = tmp.path().join("song.mp3");
+    let t = song(&path);
+    assert!(!api.translate(&t, &["first"], OPT, |_, _| {}).cached);
+    assert!(api.translate(&t, &["first"], OPT, |_, _| {}).cached);
+    let file = fs::read_dir(tmp.path().join("translations"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut record: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    record["v"] = json!(1);
+    fs::write(&file, record.to_string()).unwrap();
+    let again = api.translate(&t, &["first"], OPT, |_, _| {});
+    assert!(!again.cached && again.error.is_none());
+    assert_eq!(json!(again.lines), json!(["[EN] first"]));
+}
+#[test]
 fn alternate_origin_is_loopback_only() {
     let tmp = tempdir().unwrap();
     for bad in [
