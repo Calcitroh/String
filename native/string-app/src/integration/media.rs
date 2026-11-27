@@ -1,7 +1,9 @@
+use crate::integration::own_covers::OwnCovers;
 use crate::services::{Discord as DiscordInfo, DiscordStatus};
 use crate::{
     model::{CoverSource, Song},
     playback::Session,
+    screens::library::has_image,
     ui::covers::source_image,
 };
 use egui::Context;
@@ -124,18 +126,50 @@ impl Discord {
         self.covers = covers;
         republish
     }
-    fn publish(&self, song: Option<&Song>, playing: bool, pos: Duration, length: Duration) {
+    fn publish(
+        &self,
+        song: Option<&Song>,
+        playing: bool,
+        pos: Duration,
+        length: Duration,
+        own: &OwnCovers,
+    ) {
         if let Some(p) = &self.presence {
             p.set(song.filter(|_| playing).map(|s| {
                 let mut now = NowPlaying::playing(&s.title, &s.artist, &s.album, pos, length);
                 if length.is_zero() {
                     now.ends_at = 0;
                 }
-                now.covers = self.covers;
+                (now.cover, now.covers) = discord_cover(
+                    own.configured(),
+                    has_image(&s.cover),
+                    own.address(&s.cover),
+                    self.covers,
+                );
                 now.display = self.display;
                 now
             }));
         }
+    }
+}
+
+/// The playing song's own picture goes to the cover server only while it is shared on Discord and playing.
+fn uploads_cover(sharing: bool, playing: bool, has_picture: bool) -> bool {
+    sharing && playing && has_picture
+}
+
+/// Discord's picture for a song: with the person's own cover server set and a picture to send, that picture's address
+/// once it's there (and Apple's search never asked); otherwise the Apple switch decides, as before.
+fn discord_cover(
+    own_server: bool,
+    has_picture: bool,
+    own_address: Option<String>,
+    apple: bool,
+) -> (String, bool) {
+    if own_server && has_picture {
+        (own_address.unwrap_or_default(), false)
+    } else {
+        (String::new(), apple)
     }
 }
 
@@ -170,6 +204,11 @@ pub struct Transport {
     clock: Option<Clock>,
     covers: Option<Covers>,
     discord: Discord,
+    own: Option<OwnCovers>,
+    /// The playing song's picture as a JPEG, once made.
+    jpeg: Option<(Artwork, Vec<u8>)>,
+    /// The picture last handed to the uploader (so it is handed over once).
+    wanted: Option<Artwork>,
 }
 
 impl Transport {
@@ -224,32 +263,72 @@ impl Transport {
         {
             tb.set_playing(st.playing);
         }
-        if let Some(media) = media {
-            if metadata_changed {
-                match song {
-                    Some(song) => {
-                        report(describe(media, song, None));
-                        let covers = self.covers.get_or_insert_with(|| Covers::new(ctx));
-                        let _ = covers.tx.send(song.cover.clone());
-                    }
-                    None => report(media.clear()),
-                }
-            }
-            if let Some(covers) = &self.covers {
-                for (source, bytes) in covers.rx.try_iter() {
-                    if let Some(song) = song.filter(|s| *s.cover == *source) {
-                        report(describe(media, song, Some(&bytes)));
-                    }
-                }
-            }
-            if song.is_some() && (metadata_changed || moved || refresh) {
-                report(media.set_playing(st.playing));
-                report(media.set_timeline(pos, length));
+        let own = self
+            .own
+            .get_or_insert_with(|| OwnCovers::new(root.to_path_buf(), ctx.clone()));
+        let was_configured = own.configured();
+        let server_changed = own.follow_settings();
+        if metadata_changed || server_changed {
+            self.wanted = None;
+        }
+        if metadata_changed {
+            self.jpeg = None;
+        }
+        let jpegs = media.is_some() || own.configured();
+        if let Some(media) = media
+            && metadata_changed
+        {
+            match song {
+                Some(song) => report(describe(media, song, None)),
+                None => report(media.clear()),
             }
         }
+        if let Some(song) = song
+            && jpegs
+            && (metadata_changed || (own.configured() && !was_configured && self.jpeg.is_none()))
+        {
+            let covers = self.covers.get_or_insert_with(|| Covers::new(ctx));
+            let _ = covers.tx.send(song.cover.clone());
+        }
+        if let Some(covers) = &self.covers {
+            for (source, bytes) in covers.rx.try_iter() {
+                if let Some(song) = song.filter(|s| *s.cover == *source) {
+                    if let Some(media) = media {
+                        report(describe(media, song, Some(&bytes)));
+                    }
+                    self.jpeg = Some((source, bytes));
+                }
+            }
+        }
+        // the playing song's picture goes up only while it is shared on Discord, playing, and its own
+        let sharing = s.setting("discord").as_bool().unwrap_or(false)
+            && !s.setting("discordId").as_str().unwrap_or("").trim().is_empty();
+        if let (Some(song), Some((source, bytes))) = (song, &self.jpeg)
+            && *song.cover == **source
+            && uploads_cover(sharing, st.playing, has_image(&song.cover))
+            && self.wanted.as_ref() != Some(source)
+        {
+            own.want(source.clone(), bytes.clone());
+            self.wanted = Some(source.clone());
+        }
+        let own_changed = own.poll();
+        {
+            let mut info = self.discord.status.lock().unwrap();
+            if info.own_covers != own.status() {
+                info.own_covers = own.status();
+                ctx.request_repaint();
+            }
+        }
+        if let Some(media) = media
+            && song.is_some()
+            && (metadata_changed || moved || refresh)
+        {
+            report(media.set_playing(st.playing));
+            report(media.set_timeline(pos, length));
+        }
         let settings_changed = self.discord.configure(s, root, ctx);
-        if metadata_changed || moved || settings_changed {
-            self.discord.publish(song, st.playing, pos, length);
+        if metadata_changed || moved || settings_changed || own_changed {
+            self.discord.publish(song, st.playing, pos, length, own);
         }
         if metadata_changed {
             self.current = song.map(|sng| (sng.id.clone(), s.generation));
@@ -276,6 +355,44 @@ fn describe(media: &media::MediaControls, s: &Song, cover: Option<&[u8]>) -> io:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn uploads_only_while_sharing_a_song_with_a_picture() {
+        assert!(uploads_cover(true, true, true));
+        assert!(!uploads_cover(false, true, true), "Discord sharing off");
+        assert!(!uploads_cover(true, false, true), "paused");
+        assert!(!uploads_cover(true, true, false), "no picture of its own");
+    }
+    #[test]
+    fn song_without_picture_uses_lookup_rules() {
+        let own = Some("https://own.test/a.jpg".to_string());
+        // a server set and a song with a picture: its own cover, Apple never asked (not even while it uploads)
+        assert_eq!(
+            discord_cover(true, true, own.clone(), true),
+            ("https://own.test/a.jpg".into(), false)
+        );
+        assert_eq!(
+            discord_cover(true, true, None, true),
+            (String::new(), false)
+        );
+        // a server set but no picture: the Apple switch decides, as before
+        assert_eq!(
+            discord_cover(true, false, None, true),
+            (String::new(), true)
+        );
+        assert_eq!(
+            discord_cover(true, false, None, false),
+            (String::new(), false)
+        );
+        // no server: exactly as before
+        assert_eq!(
+            discord_cover(false, true, None, true),
+            (String::new(), true)
+        );
+        assert_eq!(
+            discord_cover(false, true, own, false),
+            (String::new(), false)
+        );
+    }
     #[test]
     fn pause_seek_repeat_and_track_change_republish_the_clock() {
         let at = Instant::now();

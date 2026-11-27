@@ -58,6 +58,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             ),
         );
         ui.add_space(14.);
+        recap_card(ui, v);
         let shuffle = Card {
             target: Target::Shuffle,
             title: "Shuffle everything".into(),
@@ -97,6 +98,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             }
         }
         cards::grid(ui, v, tiles, true);
+        crate::ui::genre_row::show(ui, v);
         track_row(ui, v, "Played lately", "lately", &lists.0, None);
         if catalog.albums.len() >= 3 {
             cards::row(
@@ -281,4 +283,61 @@ pub fn empty(ui: &mut Ui, v: &mut View<'_>) -> bool {
         }
     }
     true
+}
+
+/// Set when the "Your week is ready" card drew this frame (the self-test looks).
+pub static RECAP_CARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Last week's recap is ready and not yet opened or closed: the week's record, its dates and hours, Open and ×.
+fn recap_card(ui: &mut Ui, v: &mut View<'_>) {
+    use std::sync::atomic::Ordering;
+    let monday = string_core::stats::last_full_week(chrono::Local::now().date_naive());
+    if v.s.setting("recapSeen").as_str() == Some(monday.to_string().as_str()) {
+        return;
+    }
+    let key = Id::unique((
+        "home recap",
+        monday,
+        v.s.spotify_revision,
+        crate::screens::recap::week_key(&v.s.listening, monday),
+    ));
+    let offer = library::cached(ui, "home recap offer", key, || {
+        crate::screens::recap::recap_for(v, monday)
+            .map(|(r, _)| (r.total, r.days, r.busiest_day, crate::screens::recap::week_words(&r)))
+    });
+    let Some((total, days, busiest, words)) = offer.as_ref().clone() else {
+        return;
+    };
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 76.), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect(r, 0, PANEL, Stroke::new(1., HAIR2), egui::StrokeKind::Inside);
+    let c = egui::pos2(r.left() + 46., r.center().y);
+    crate::ui::record::paint_week(p, c, 28., &days, busiest, None, 0.);
+    let title = crate::ui::panel::line(ui, "YOUR WEEK IS READY", "HUD", 12.5, 0.24);
+    p.galley(egui::pos2(r.left() + 92., r.top() + 18.), title, TEXT);
+    p.text(
+        egui::pos2(r.left() + 92., r.top() + 50.),
+        Align2::LEFT_CENTER,
+        format!("{words} · {:.1} hours", total / 3600.),
+        font("Mono", 11.5),
+        MUTED,
+    );
+    let mut b = crate::ui::child(ui, area(r.right() - 186., r.top() + 21., 176., 34.), "recap card buttons");
+    b.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.;
+        if crate::ui::panel::Btn::new("Open", v.tint).show(ui).clicked() {
+            crate::screens::recap::open(v, monday);
+        }
+        if crate::ui::panel::Btn::new("Not now", v.tint).sm().show(ui).clicked() {
+            dismiss_recap(v);
+        }
+    });
+    RECAP_CARD.store(true, Ordering::Relaxed);
+    ui.add_space(14.);
+}
+
+/// The card's "Not now": this week's recap stays in Stats, the card goes until next week's.
+pub fn dismiss_recap(v: &mut View<'_>) {
+    let monday = string_core::stats::last_full_week(chrono::Local::now().date_naive());
+    v.s.set_setting("recapSeen", monday.to_string().into());
 }

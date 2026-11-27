@@ -46,6 +46,13 @@ pub struct State {
     models_task: Option<Answer<Vec<String>>>,
     discord_id: Option<String>,
     id_due: Option<Instant>,
+    /// Your own cover server's boxes while they're edited, and what Save last said.
+    cover_address: Option<String>,
+    cover_key: Option<String>,
+    cover_note: Option<&'static str>,
+    /// The Last.fm key box while it's edited, saved once the typing pauses.
+    lfm_key: Option<String>,
+    lfm_due: Option<Instant>,
     pub how_open: Option<bool>,
     /// Reveal this panel in whichever row the current window width gives it.
     reveal_panel: Option<usize>,
@@ -386,8 +393,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             }
         }
     }
-    let panels: [fn(&mut Ui, &mut View<'_>, &mut State); 5] =
-        [folders, playback, discord, updates, numbers];
+    let panels: [fn(&mut Ui, &mut View<'_>, &mut State); 6] =
+        [folders, playback, discord, genres, updates, numbers];
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
@@ -935,7 +942,12 @@ fn discord(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     };
     fine(
         ui,
-        "Discord only shows pictures that are on the web, so your own cover files can't appear there. With this on, the song and artist name go to Apple's iTunes search to find the cover; off, there's no picture.",
+        "Discord only shows pictures that are on the web. With your own cover server (below), each song's own cover goes there, the picture only, and Discord shows it. Otherwise, with this switch on, the song and artist name go to Apple's iTunes search to find the cover.",
+    );
+    own_cover_server(ui, v, st);
+    fine(
+        ui,
+        "A server you run: String's source has one in tools\\cover-server. Anyone with an address can see that one picture; nothing is listed.",
     );
     let d = services::get().discord().unwrap_or_else(|| Discord {
         status: if !on {
@@ -1251,9 +1263,253 @@ fn numbers(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
         .wrap(),
     );
 }
+/// Settings → Genres: the Last.fm key and switch for the genre shuffle on Home, and how far the lookups are.
+fn genres(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
+    use crate::integration::genre_lookup::GenreStatus;
+    let tint = v.tint;
+    panel::panel_h(ui, "Genres", "Shuffle by genre on Home", tint);
+    let saved = v.s.setting("lfmKey").as_str().unwrap_or("").to_owned();
+    Frame::new()
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            panel::lbl(ui, "Last.fm API key");
+            ui.add_space(7.);
+            let w = ui.available_width();
+            let text = st.lfm_key.get_or_insert_with(|| saved.clone());
+            if panel::secret_field(ui, text, "from last.fm/api/account/create", "Mono", w).changed() {
+                st.lfm_due = Some(Instant::now() + Duration::from_millis(600));
+                ui.ctx().request_repaint_after(Duration::from_millis(620));
+            }
+        });
+    let mut on = v.s.setting("lfmGenres").as_bool().unwrap_or(false);
+    if panel::switch(ui, "Look up genres on Last.fm", &mut on, tint) {
+        set(v, "lfmGenres", on.into());
+    }
+    let status = match v.platform.genres.status() {
+        GenreStatus::Off => None,
+        GenreStatus::Looking { done, total } => Some(format!("Genres: {done} of {total} songs")),
+        GenreStatus::Done { total } => Some(format!(
+            "{} with genres",
+            super::library::count(total, "song")
+        )),
+        GenreStatus::BadKey => Some("Last.fm says that key is wrong".into()),
+        GenreStatus::Offline => Some("Waiting for the internet".into()),
+    };
+    if let Some(line) = status {
+        Frame::new()
+            .inner_margin(Margin::symmetric(10, 2))
+            .show(ui, |ui| {
+                ui.add(Label::new(mono(&line, 11.).color(SECONDARY)).wrap());
+            });
+    }
+    Frame::new()
+        .inner_margin(Margin {
+            left: 10,
+            right: 10,
+            top: 2,
+            bottom: 12,
+        })
+        .show(ui, |ui| {
+            ui.add(
+                Label::new(
+                    mono(
+                        "Your songs' own genre tags come first. For the rest, the artist and song name go to Last.fm to ask for its tags; nothing else. Set a song's genre yourself in Edit info.",
+                        11.,
+                    )
+                    .line_height(Some(17.))
+                    .color(FAINT),
+                )
+                .wrap(),
+            );
+        });
+}
+
+/// Keep the cover server typed in Settings (both boxes trimmed), and tell the uploads to read it again.
+pub(crate) fn save_cover_server(root: &Path, address: &str, key: &str) -> Result<(), &'static str> {
+    let (address, key) = (address.trim().trim_end_matches('/'), key.trim());
+    if address.is_empty() || key.is_empty() {
+        return Err("Fill in both the address and the key");
+    }
+    if !string_extras::cover_server::allowed(address) {
+        return Err("That address has to start with https://");
+    }
+    let server = string_extras::cover_server::CoverServer {
+        address: address.into(),
+        key: key.into(),
+    };
+    string_extras::cover_server::save(root, Some(&server))
+        .map_err(|_| "Couldn't save it: is the data folder writable?")?;
+    crate::integration::own_covers::COVER_SERVER_REVISION
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+pub(crate) fn remove_cover_server(root: &Path) -> Result<(), &'static str> {
+    string_extras::cover_server::save(root, None)
+        .map_err(|_| "Couldn't remove it: is cover-server.json in use?")?;
+    crate::integration::own_covers::COVER_SERVER_REVISION
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+/// The Last.fm key typed in Settings, once the typing has paused (handed over once).
+fn due_key(st: &mut State, now: Instant) -> Option<String> {
+    if !st.lfm_due.is_some_and(|due| now >= due) {
+        return None;
+    }
+    st.lfm_due = None;
+    Some(st.lfm_key.as_deref().unwrap_or("").trim().to_string())
+}
+/// Every frame, wherever the person is: a key typed in Settings is saved even if they left the page straight away.
+pub fn flush_pending(v: &mut View<'_>) {
+    let key = due_key(&mut state(), Instant::now());
+    if let Some(key) = key {
+        set(v, "lfmKey", key.into());
+    }
+}
+/// Settings → Discord: the address and key of the person's own cover server, Save and Remove, and how uploads go.
+fn own_cover_server(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
+    use crate::integration::own_covers::OwnCoverStatus;
+    let tint = v.tint;
+    let root = v.platform.root().to_path_buf();
+    let saved = string_extras::cover_server::load(&root);
+    Frame::new()
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            panel::lbl(ui, "Your own cover server");
+            ui.add_space(7.);
+            let w = ui.available_width();
+            let address = st.cover_address.get_or_insert_with(|| {
+                saved
+                    .as_ref()
+                    .map(|s| s.address.clone())
+                    .unwrap_or_default()
+            });
+            panel::field(
+                ui,
+                address,
+                "https://… where your cover server answers",
+                "Mono",
+                w,
+            );
+            ui.add_space(6.);
+            let key = st
+                .cover_key
+                .get_or_insert_with(|| saved.as_ref().map(|s| s.key.clone()).unwrap_or_default());
+            panel::secret_field(ui, key, "the upload key you gave it", "Mono", w);
+            ui.add_space(8.);
+            ui.horizontal(|ui| {
+                if panel::Btn::new("Save", tint).sm().show(ui).clicked() {
+                    let (a, k) = (
+                        st.cover_address.clone().unwrap_or_default(),
+                        st.cover_key.clone().unwrap_or_default(),
+                    );
+                    st.cover_note = save_cover_server(&root, &a, &k).err();
+                    if st.cover_note.is_none() {
+                        st.cover_address = None;
+                        st.cover_key = None;
+                    }
+                }
+                if saved.is_some() && panel::Btn::new("Remove", tint).sm().show(ui).clicked() {
+                    st.cover_note = remove_cover_server(&root).err();
+                    if st.cover_note.is_none() {
+                        st.cover_address = None;
+                        st.cover_key = None;
+                    }
+                }
+            });
+            let status = services::get().discord().map(|d| d.own_covers);
+            let line = st.cover_note.or(match (saved.is_some(), status) {
+                (false, _) => None,
+                (true, Some(OwnCoverStatus::Uploading)) => Some("Sending a cover…"),
+                (true, Some(OwnCoverStatus::Refused)) => Some("Your server said no: check the key"),
+                (true, Some(OwnCoverStatus::Offline)) => {
+                    Some("Can't reach your server; String tries again later")
+                }
+                (true, _) => Some("Covers go to your server"),
+            });
+            if let Some(line) = line {
+                ui.add_space(6.);
+                ui.add(Label::new(mono(line, 11.).color(SECONDARY)).wrap());
+            }
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use string_extras::cover_server;
+    /// The cover-server tests watch one process-wide counter: one at a time.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[test]
+    fn a_pending_key_is_handed_over_once_due() {
+        let mut st = State {
+            lfm_key: Some(" key ".into()),
+            lfm_due: Some(Instant::now() + Duration::from_secs(60)),
+            ..Default::default()
+        };
+        assert_eq!(due_key(&mut st, Instant::now()), None, "still typing");
+        st.lfm_due = Some(Instant::now() - Duration::from_millis(1));
+        assert_eq!(due_key(&mut st, Instant::now()), Some("key".into()));
+        assert_eq!(due_key(&mut st, Instant::now()), None, "once");
+    }
+    #[test]
+    fn a_failed_remove_says_so() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("cover-server.json")).unwrap();
+        let before = crate::integration::own_covers::COVER_SERVER_REVISION
+            .load(std::sync::atomic::Ordering::Relaxed);
+        assert!(remove_cover_server(dir.path()).is_err());
+        assert_eq!(
+            crate::integration::own_covers::COVER_SERVER_REVISION
+                .load(std::sync::atomic::Ordering::Relaxed),
+            before
+        );
+    }
+    #[test]
+    fn save_rejects_a_plain_http_address() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let before = crate::integration::own_covers::COVER_SERVER_REVISION
+            .load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            save_cover_server(dir.path(), "http://x.test/p", "k"),
+            Err("That address has to start with https://")
+        );
+        assert_eq!(
+            save_cover_server(dir.path(), "https://x.test/p", "  "),
+            Err("Fill in both the address and the key")
+        );
+        assert!(cover_server::load(dir.path()).is_none());
+        assert_eq!(
+            crate::integration::own_covers::COVER_SERVER_REVISION
+                .load(std::sync::atomic::Ordering::Relaxed),
+            before,
+            "nothing saved, nothing to reload"
+        );
+    }
+    #[test]
+    fn save_keeps_a_good_server_and_remove_takes_it_away() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let before = crate::integration::own_covers::COVER_SERVER_REVISION
+            .load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            save_cover_server(dir.path(), " https://x.test/p/ ", " k "),
+            Ok(())
+        );
+        let s = cover_server::load(dir.path()).unwrap();
+        assert_eq!(
+            (s.address.as_str(), s.key.as_str()),
+            ("https://x.test/p", "k")
+        );
+        assert!(
+            crate::integration::own_covers::COVER_SERVER_REVISION
+                .load(std::sync::atomic::Ordering::Relaxed)
+                > before
+        );
+        assert_eq!(remove_cover_server(dir.path()), Ok(()));
+        assert!(cover_server::load(dir.path()).is_none());
+    }
     #[test]
     fn numbers_read_the_way_the_page_writes_them() {
         assert_eq!(num(0), "0");
@@ -1307,10 +1563,34 @@ pub mod smoke {
         });
         st.how_open = Some(false);
         st.smoke_language_menu = Some(false);
-        st.reveal_panel = Some(3);
+        st.reveal_panel = Some(4);
     }
     pub fn updates_ready(_: &mut View<'_>) -> bool {
         state().reveal_panel.is_none()
+    }
+    /// Your own cover server saved through Settings (a loopback address: nothing is ever sent in a self-test).
+    pub fn cover_server(v: &mut View<'_>) {
+        tidy();
+        v.go(Route::Settings);
+        let root = v.platform.root().to_path_buf();
+        let mut st = state();
+        st.cover_note = save_cover_server(&root, " http://127.0.0.1:9/covers/ ", "smoke-key").err();
+        st.cover_address = None;
+        st.cover_key = None;
+        st.how_open = Some(false);
+        st.reveal_panel = Some(2);
+    }
+    pub fn cover_server_ready(v: &mut View<'_>) -> bool {
+        let saved = string_extras::cover_server::load(v.platform.root());
+        let st = state();
+        if let Some(why) = st.cover_note {
+            crate::smoke::fail(format!("the cover server wasn't saved: {why}"));
+        } else if saved.as_ref().map(|s| (s.address.as_str(), s.key.as_str()))
+            != Some(("http://127.0.0.1:9/covers", "smoke-key"))
+        {
+            crate::smoke::fail(format!("cover-server.json holds {saved:?}"));
+        }
+        st.reveal_panel.is_none()
     }
     pub fn tidy() {
         let mut st = state();

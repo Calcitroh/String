@@ -140,6 +140,71 @@ pub const CASES: &[Case] = &[
         ready: crate::screens::settings::smoke::updates_ready,
     },
     Case {
+        name: "42b-settings-cover-server",
+        prepare: crate::screens::settings::smoke::cover_server,
+        ready: crate::screens::settings::smoke::cover_server_ready,
+    },
+    Case {
+        name: "42c-home-genres",
+        prepare: crate::ui::genre_row::smoke::seed,
+        ready: crate::ui::genre_row::smoke::drawn,
+    },
+    Case {
+        name: "42d-home-genre-play",
+        prepare: crate::ui::genre_row::smoke::click,
+        ready: crate::ui::genre_row::smoke::playing,
+    },
+    Case {
+        name: "52-recap-hours",
+        prepare: crate::screens::recap::smoke::seed,
+        ready: crate::screens::recap::smoke::hours,
+    },
+    Case {
+        name: "53-recap-artist",
+        prepare: crate::screens::recap::smoke::forward,
+        ready: crate::screens::recap::smoke::artist,
+    },
+    Case {
+        name: "54-recap-five",
+        prepare: crate::screens::recap::smoke::forward,
+        ready: crate::screens::recap::smoke::five,
+    },
+    Case {
+        name: "55-recap-when",
+        prepare: crate::screens::recap::smoke::forward,
+        ready: crate::screens::recap::smoke::when,
+    },
+    Case {
+        name: "56-recap-find",
+        prepare: crate::screens::recap::smoke::forward,
+        ready: crate::screens::recap::smoke::after_when,
+    },
+    Case {
+        name: "57-recap-summary",
+        prepare: crate::screens::recap::smoke::leave_to_summary,
+        ready: crate::screens::recap::smoke::summary,
+    },
+    Case {
+        name: "57b-recap-save",
+        prepare: crate::screens::recap::smoke::save,
+        ready: crate::screens::recap::smoke::saved,
+    },
+    Case {
+        name: "58-recap-closed",
+        prepare: crate::screens::recap::smoke::leave,
+        ready: crate::screens::recap::smoke::closed,
+    },
+    Case {
+        name: "59-home-recap-card",
+        prepare: crate::screens::recap::smoke::home_card,
+        ready: crate::screens::recap::smoke::home_card_shown,
+    },
+    Case {
+        name: "59b-home-recap-card-gone",
+        prepare: crate::screens::recap::smoke::home_card_dismiss,
+        ready: crate::screens::recap::smoke::home_card_gone,
+    },
+    Case {
         name: "43-duplicates",
         prepare: crate::screens::dupes::smoke::open,
         ready: crate::screens::dupes::smoke::settled,

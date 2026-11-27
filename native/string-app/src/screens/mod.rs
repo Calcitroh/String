@@ -15,6 +15,7 @@ pub mod lyrics;
 mod motion;
 pub mod now_playing;
 pub mod playlist;
+pub mod recap;
 pub mod search;
 pub mod settings;
 pub mod shelves;

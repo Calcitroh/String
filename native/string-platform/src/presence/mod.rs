@@ -113,6 +113,8 @@ pub struct NowPlaying {
     pub ends_at: i64,
     /// Look for a cover (Settings: covers on Discord, off by default).
     pub covers: bool,
+    /// The address of this song's own cover on the person's cover server, used as is; "" when there is none (yet).
+    pub cover: String,
     pub display: Display,
 }
 
@@ -134,6 +136,7 @@ impl NowPlaying {
             started_at,
             ends_at: started_at + length.as_millis() as i64,
             covers: false,
+            cover: String::new(),
             display: Display::Song,
         }
     }

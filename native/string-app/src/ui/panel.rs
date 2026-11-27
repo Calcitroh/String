@@ -502,8 +502,29 @@ pub fn empty_note(ui: &mut Ui, text: &str) {
 }
 /// A text box in the HUD look.
 pub fn field(ui: &mut Ui, text: &mut String, hint: &str, face: &str, width: f32) -> Response {
+    any_field(ui, text, hint, face, width, false)
+}
+/// `field` for a secret: dots instead of the text.
+pub fn secret_field(
+    ui: &mut Ui,
+    text: &mut String,
+    hint: &str,
+    face: &str,
+    width: f32,
+) -> Response {
+    any_field(ui, text, hint, face, width, true)
+}
+fn any_field(
+    ui: &mut Ui,
+    text: &mut String,
+    hint: &str,
+    face: &str,
+    width: f32,
+    secret: bool,
+) -> Response {
     let response = ui.add(
         egui::TextEdit::singleline(text)
+            .password(secret)
             .frame(
                 Frame::new()
                     .fill(black(0.5))

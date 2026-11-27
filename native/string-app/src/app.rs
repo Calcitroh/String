@@ -401,6 +401,8 @@ impl eframe::App for App {
         ) {
             self.platform.log.write("phone listening", &msg);
         }
+        self.platform.genres.ctx.get_or_insert_with(|| ctx.clone());
+        self.platform.genres.tick(&s);
         if let Some(msg) = self.platform.phone.backup_warning.take() {
             rt.store.feedback.backup(msg);
         }

@@ -281,6 +281,38 @@ at a time.
   the native client connects directly unless an environment proxy is configured.
 - `string-platform`: Windows: one instance, media keys and taskbar buttons, Discord, files and the Recycle Bin,
   backups, the error log.
+- **Your own cover server** (Settings → Discord): Discord only shows pictures on the web, so a person can run
+  `tools\cover-server` (a Cloudflare Worker with a KV namespace; `node tests\test-cover-server.js` checks it) and give
+  String its address and upload key. They live in `<data>\cover-server.json` (`string-extras/src/cover_server.rs`),
+  never in state.json, which goes into the backups; the address must be https (plain http only to loopback, for
+  tests). The JPEG String already makes of the playing song's picture for Windows' media controls is named by its
+  SHA-256 and PUT once (`integration/own_covers.rs`, one upload at a time on its own thread; names already sent are
+  in `<data>\own-covers.json` per address); its address goes to Discord as `NowPlaying.cover`, which wins over the
+  Apple/Deezer lookup. With a server set, a song with a picture never asks Apple; one without falls back to the
+  Apple switch. A refusal (wrong key) or a server out of reach pauses uploads for 30 s. Self-tests never upload: the
+  transport doesn't run with `--smoke-test`.
+- **Genres** (Home's Genres row, Settings → Genres, Edit info's Genre box): a song's genres are, in order, Edit info's
+  (`edits[id].genre`, saved in String), its own genre tag when that is a real genre (`string-extras/src/genres/clean.rs`
+  leaves out catch-all words like "Music" or "People & Blogs", piles of more than four keywords, and merges spellings),
+  then what Last.fm's listeners tagged the song, then its lead artist; at most three. With `lfmKey` and `lfmGenres`
+  set, `integration/genre_lookup.rs` asks Last.fm (`track.getTopTags`, a title's brackets dropped on a second try,
+  then `artist.getTopTags` once per artist) on a thread of its own, at least 1.1 s after the previous answer, only
+  artist and title sent; answers go into `<data>\genres.json` (nothing found: asked again after 30 days; a failed ask
+  is never stored, and a pass with failures runs again 10 minutes on), saved every 30 s, when a pass ends and on
+  close. A genre with at least five shown songs gets a button on Home (the 30 biggest, then "More genres"); a click
+  plays it shuffled with context `{kind: "genre"}`, which ends like a search (`queue/continuation.rs`). In a
+  self-test, Last.fm is `STRING_SMOKE_LASTFM_PORT` on this PC.
+- **Your week** (`screens/recap.rs`, numbers in `string-core/src/stats/recap.rs`): the last full Monday–Sunday week
+  (`last_full_week`) from the listening Stats reads (with the Spotify layer where it covers the week); under ten
+  minutes of listening, no recap. A full-window overlay of steps: the hours (the week pressed into one record by
+  `ui/record.rs::paint_week`, each day a band of grooves as wide as its listening, the needle on the busiest), the
+  artist of the week, the top five as records sized by their minutes (a click plays the week's top songs from it),
+  when you listened (day meter and a 24-hour strip), the new find (the week's most-listened song with no earlier
+  listening, when there is one) and a summary card. Steps move on after 6 s; click or → next, ← back, Esc closes; the
+  player's shortcut keys are off meanwhile. Records turn at the Now Playing record's 40° a second; nothing draws
+  while String is minimised. Save picture crops the card from egui's screenshot into
+  `Pictures\String\String week <monday>.png` (a self-test: `<data>\pictures`). Home shows "Your week is ready" until
+  it is opened or put off with Not now (`set.recapSeen` = that Monday); Stats has a Your week button.
 - `string-app`: the window and every screen (egui and wgpu), and `String.exe`. `native\string-app\SCREENS.md` says how
   the screens are put together. Its icon: `assets\String.ico` (and `.png` for the window and the icon's credit card,
   `ui\credit.rs`), made by `native\icon\logo-to-icon.py`. `build.rs` embeds the icon and the crate's Windows file and

@@ -1,6 +1,8 @@
 //! Library maintenance, phone listening, and signed releases for String.
+pub mod cover_server;
 pub mod duplicates;
 pub mod edit;
+pub mod genres;
 pub mod phone;
 pub mod spotify;
 mod text;

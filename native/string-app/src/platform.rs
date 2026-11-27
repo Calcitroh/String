@@ -107,6 +107,8 @@ pub struct Platform {
     transport: Transport,
     pub log: Arc<ErrorLog>,
     pub phone: Phone,
+    /// Genres from Last.fm for the genre shuffle.
+    pub genres: crate::integration::genre_lookup::Genres,
     pub(crate) picker: Option<crate::integration::files::LibraryPicker>,
     pub updates: Arc<Updates>,
     pub helpers: Helpers,
@@ -141,6 +143,10 @@ impl Platform {
             transport: Transport::default(),
             log,
             phone: Phone::new(&args.root, smoke),
+            genres: crate::integration::genre_lookup::Genres::new(
+                &args.root,
+                smoke.then(|| crate::screens::lyrics::fixture_url("STRING_SMOKE_LASTFM_PORT")),
+            ),
             updates: Arc::new(Updates::new(&args.root, smoke)),
             picker: None,
             helpers,
@@ -336,6 +342,15 @@ impl Platform {
                 }
             }
         }
+    }
+
+    /// The data folder.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+    /// Running the self-test.
+    pub fn smoke(&self) -> bool {
+        self.smoke
     }
 
     pub fn publish(&mut self, s: &Session, st: string_audio::Status, ctx: &Context) {

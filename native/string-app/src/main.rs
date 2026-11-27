@@ -3,6 +3,7 @@ mod add_work;
 pub mod app;
 #[cfg(test)]
 mod checks;
+pub mod genres;
 pub mod integration;
 pub mod model;
 pub mod platform;

@@ -433,6 +433,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             ui.spacing_mut().item_spacing.y = 0.;
             super::heading(ui, "Stats", &s.subtitle.to_uppercase());
             periods(ui, v, &s);
+            your_week(ui, v);
             if !s.has_history {
                 ui.label(egui::RichText::new("Play something: the time you spend listening adds up here, with your top artists and songs").color(MUTED));
                 ui.add_space(18.);
@@ -877,4 +878,27 @@ mod locale_tests {
         let phone = serde_json::json!({"plays":1,"at":Local::now().timestamp_millis(),"error":"unavailable"});
         assert!(phone_note(&phone).ends_with(" · checked just now · couldn't read it last time ·"));
     }
+}
+
+/// "Your week": opens last full week's recap (a toast says when it had too little listening).
+fn your_week(ui: &mut Ui, v: &mut View<'_>) {
+    let monday = string_core::stats::last_full_week(Local::now().date_naive());
+    let sunday = monday + chrono::Days::new(6);
+    ui.add_space(12.);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.;
+        if crate::ui::panel::Btn::new("Your week", v.tint).sm().show(ui).clicked() {
+            crate::screens::recap::open(v, monday);
+        }
+        ui.label(
+            egui::RichText::new(format!(
+                "last week, {} – {}",
+                monday.format("%a %-d %b"),
+                sunday.format("%a %-d %b")
+            ))
+            .font(font("Mono", 11.))
+            .color(FAINT),
+        );
+    });
+    ui.add_space(6.);
 }

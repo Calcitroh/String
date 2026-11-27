@@ -211,3 +211,109 @@ fn phone_part_is_included_in_all_buckets() {
     }
     assert!(!m.add(&track("x", ""), 200., pc));
 }
+
+mod recap {
+    use super::{at, track};
+    use chrono::NaiveDate;
+    use string_core::stats::{Listening, last_full_week};
+
+    /// `secs` of listening at `when`, in the small steps String records.
+    fn put(m: &mut Listening, id: &str, artist: &str, secs: f64, when: chrono::NaiveDateTime) {
+        let mut left = secs;
+        while left > 0. {
+            let step = left.min(20.);
+            assert!(m.add(&track(id, artist), step, when));
+            left -= step;
+        }
+    }
+    fn day(y: i32, m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+    /// The week of Monday 16 November 2026, with a week before it and a day after it.
+    fn week() -> Listening {
+        let mut m = Listening::default();
+        for (id, artist, secs, when) in [
+            ("t1", "A", 50., at(2026, 11, 12, 20)),  // the week before
+            ("t2", "B", 100., at(2026, 11, 15, 10)), // the week before
+            ("t1", "A", 300., at(2026, 11, 16, 0)),
+            ("t2", "B", 120., at(2026, 11, 16, 23)),
+            ("t1", "A", 200., at(2026, 11, 18, 0)),
+            ("t3", "C", 400., at(2026, 11, 22, 12)),
+            ("t1", "A", 999., at(2026, 11, 23, 0)), // the week after
+        ] {
+            put(&mut m, id, artist, secs, when);
+        }
+        m
+    }
+
+    #[test]
+    fn last_full_week_is_the_monday_before() {
+        assert_eq!(
+            last_full_week(day(2026, 11, 27)),
+            day(2026, 11, 16),
+            "a Friday"
+        );
+        assert_eq!(
+            last_full_week(day(2026, 11, 23)),
+            day(2026, 11, 16),
+            "a Monday"
+        );
+        assert_eq!(
+            last_full_week(day(2026, 11, 22)),
+            day(2026, 11, 9),
+            "a Sunday"
+        );
+    }
+
+    #[test]
+    fn recap_sums_the_week() {
+        let r = week().recap(day(2026, 11, 16)).unwrap();
+        assert_eq!((r.from, r.to), (day(2026, 11, 16), day(2026, 11, 22)));
+        assert_eq!(r.total, 1020.);
+        assert_eq!(r.previous, Some(150.));
+        assert_eq!(r.days, [420., 0., 200., 0., 0., 0., 400.]);
+        assert_eq!((r.hours[0], r.hours[12], r.hours[23]), (500., 400., 120.));
+        assert_eq!(r.busiest_day, 0);
+        assert_eq!(r.busiest_hour, 0);
+        let songs: Vec<(&str, f64)> = r.songs.iter().map(|(t, s)| (t.0.as_str(), *s)).collect();
+        assert_eq!(songs, [("t1", 500.), ("t3", 400.), ("t2", 120.)]);
+        let artists: Vec<(&str, f64)> = r.artists.iter().map(|(a, s)| (a.as_str(), *s)).collect();
+        assert_eq!(artists, [("A", 500.), ("C", 400.), ("B", 120.)]);
+    }
+
+    #[test]
+    fn new_song_is_first_heard_this_week() {
+        let r = week().recap(day(2026, 11, 16)).unwrap();
+        let (t, s) = r.new_song.unwrap();
+        assert_eq!((t.0.as_str(), s), ("t3", 400.));
+        let mut old = week();
+        put(&mut old, "t3", "C", 30., at(2026, 11, 2, 9));
+        assert!(old.recap(day(2026, 11, 16)).unwrap().new_song.is_none());
+    }
+
+    #[test]
+    fn no_previous_week() {
+        let mut m = Listening::default();
+        put(&mut m, "t1", "A", 700., at(2026, 11, 17, 8));
+        assert_eq!(m.recap(day(2026, 11, 16)).unwrap().previous, None);
+    }
+
+    #[test]
+    fn short_week() {
+        let mut m = Listening::default();
+        put(&mut m, "t1", "A", 400., at(2026, 11, 17, 8));
+        put(&mut m, "t2", "A", 300., at(2026, 11, 19, 8));
+        let r = m.recap(day(2026, 11, 16)).unwrap();
+        assert_eq!(r.songs.len(), 2);
+        assert_eq!(r.artists.len(), 1);
+    }
+
+    #[test]
+    fn under_ten_minutes_is_none() {
+        let mut m = Listening::default();
+        put(&mut m, "t1", "A", 599., at(2026, 11, 17, 8));
+        assert!(m.recap(day(2026, 11, 16)).is_none());
+        put(&mut m, "t1", "A", 1., at(2026, 11, 17, 9));
+        assert!(m.recap(day(2026, 11, 16)).is_some());
+    }
+}

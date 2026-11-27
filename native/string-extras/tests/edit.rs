@@ -271,3 +271,31 @@ fn named_field_writes_preserve_every_other_tag_pictures_lyrics_and_audio() {
         }
     }
 }
+
+#[test]
+fn edit_genre_round_trips() {
+    let t = Track {
+        path: r"M:\m\song.mp3".into(),
+        tags: Tags {
+            genre: "Music".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut s = State::default();
+    let id = t.id();
+    assert_eq!(display_names(&s, &t).genre, "Music", "the file's own tag");
+    edit_info(
+        &mut s,
+        &id,
+        &Info {
+            genre: " J-Rock; Anime ".into(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(s.fields["edits"][&id], json!({"genre":"J-Rock; Anime"}));
+    assert_eq!(saved_info(&s, &id).genre, "J-Rock; Anime");
+    assert_eq!(display_names(&s, &t).genre, "J-Rock; Anime");
+    edit_info(&mut s, &id, &Info::default());
+    assert_eq!(display_names(&s, &t).genre, "Music");
+}

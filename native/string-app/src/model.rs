@@ -118,6 +118,10 @@ pub struct Song {
     pub format: String,
     pub added: i64,
     pub cover: Arc<CoverSource>,
+    /// The genre tag: Edit info's if set, else the file's own (raw; `genres::song_genres` makes genres of it).
+    pub genre: String,
+    /// `genre` is what the person typed in Edit info (kept as it is), not the file's own tag.
+    pub genre_edited: bool,
     pub number: u32,
     pub disc: u32,
     search: String,
@@ -253,6 +257,8 @@ fn make(t: &Track, state: &State, library_index: usize) -> Song {
     }
     let artist = tag("artist", &t.tags.artist);
     let album = tag("album", &t.tags.album);
+    let genre = tag("genre", &t.tags.genre);
+    let genre_edited = e["genre"].as_str().is_some_and(|g| !g.trim().is_empty());
     let artist_key = norm(&artist);
     let album_key = if album.is_empty() {
         String::new()
@@ -271,7 +277,7 @@ fn make(t: &Track, state: &State, library_index: usize) -> Song {
     };
     let search = norm(&format!(
         "{title} {artist} {album} {} {} {raw_name}",
-        t.tags.album_artist, t.tags.genre
+        t.tags.album_artist, genre
     ));
     let cover = Arc::new(CoverSource {
         file: tag("art", ""),
@@ -299,6 +305,8 @@ fn make(t: &Track, state: &State, library_index: usize) -> Song {
         album_key,
         search,
         cover,
+        genre,
+        genre_edited,
         year: t.tags.year,
         duration: t.tags.duration,
         format: t.tags.format.to_uppercase(),

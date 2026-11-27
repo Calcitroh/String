@@ -54,6 +54,9 @@ pub fn open(v: &View<'_>, id: &str) {
     if own.album.is_empty() {
         own.album = "No album".into();
     }
+    if string_extras::genres::clean::from_tag(&own.genre).is_empty() {
+        own.genre = "e.g. j-rock; anime".into();
+    }
     let note = services::get()
         .edit_note(id)
         .filter(|s| !s.is_empty())
@@ -140,6 +143,7 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
             ("Title", &mut form.info.title, &own.title),
             ("Artist", &mut form.info.artist, &own.artist),
             ("Album", &mut form.info.album, &own.album),
+            ("Genre", &mut form.info.genre, &own.genre),
         ] {
             ui.add_space(4.);
             panel::lbl(ui, label);

@@ -2,6 +2,8 @@
 
 mod period;
 pub use period::{Period, PeriodKind, Unit};
+mod recap;
+pub use recap::{MIN_SECONDS, Recap, last_full_week};
 
 use crate::{
     Fields,

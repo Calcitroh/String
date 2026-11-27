@@ -186,7 +186,7 @@ impl Queue {
         if kind == "songs" {
             return Some(wrap(all, songs(), &mut rng));
         }
-        let excludes = matches!(kind, "liked" | "pl" | "search" | "album" | "artist");
+        let excludes = matches!(kind, "liked" | "pl" | "search" | "genre" | "album" | "artist");
         let mut in_list = HashSet::from([cur]);
         if excludes {
             in_list.extend(self.orig.iter().map(String::as_str));

@@ -9,3 +9,7 @@ test-runs/
 # a developer's own notes
 CLAUDE.md
 CLAUDE.local.md
+
+# a cover server deployed from tools\cover-server keeps its own settings
+tools/cover-server/wrangler.toml
+tools/cover-server/.wrangler/

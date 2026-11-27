@@ -48,7 +48,7 @@ impl Page {
     }
 }
 
-fn fixture_url(var: &str) -> String {
+pub(crate) fn fixture_url(var: &str) -> String {
     let port = std::env::var(var)
         .ok()
         .and_then(|s| s.parse::<u16>().ok())

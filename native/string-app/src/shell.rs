@@ -11,6 +11,10 @@ pub fn shortcuts(ui: &Ui, v: &mut View<'_>) {
     let ctx = ui.ctx();
     let key = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
     let no = Modifiers::NONE;
+    if crate::screens::recap::is_open(v) {
+        crate::screens::recap::keys(ctx, v);
+        return;
+    }
     if ui::menus::takes_keys(ctx) {
         return;
     }
@@ -108,6 +112,7 @@ pub fn shortcuts(ui: &Ui, v: &mut View<'_>) {
     }
 }
 pub fn show(ui: &mut Ui, v: &mut View<'_>) {
+    crate::screens::settings::flush_pending(v);
     // the person's own look.css: "Use my look.css" is on unless turned off, as in 1.x
     look::frame(ui.ctx(), v.s.setting("look").as_bool().unwrap_or(true));
     ui::set_tint(ui.ctx(), v.tint);
@@ -156,6 +161,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         ui::queue_drawer::show(ui, v, main);
     }
     ui::edit_info::show(ui.ctx(), v);
+    crate::screens::recap::show(ui.ctx(), v);
     ui::credit::show(ui.ctx(), v);
     ui::menus::overlay(ui, v);
     v.views.toast.show(ui.ctx());

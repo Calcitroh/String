@@ -1,0 +1,15 @@
+# Copy to wrangler.toml next to worker.mjs and fill in the three marked lines. Keep wrangler.toml out of any public repo.
+name = "string-covers"
+main = "worker.mjs"
+compatibility_date = "2026-11-01"
+
+# Where it answers: a path under a domain you have on Cloudflare (or a subdomain of it: then use
+# routes = [{ pattern = "covers.example.com", custom_domain = true }]). It must stay above the tables below.
+routes = [{ pattern = "example.com/change-me-to-a-long-random-string/*", zone_name = "example.com" }]   # fill in
+
+[[kv_namespaces]]
+binding = "COVERS"
+id = "the id `wrangler kv namespace create string-covers` prints"   # fill in
+
+[vars]
+PREFIX = "/change-me-to-a-long-random-string"                       # fill in

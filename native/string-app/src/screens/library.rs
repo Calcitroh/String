@@ -142,7 +142,7 @@ pub struct Index {
     pub most_artists: Vec<usize>,
 }
 
-fn has_image(c: &CoverSource) -> bool {
+pub(crate) fn has_image(c: &CoverSource) -> bool {
     !c.file.is_empty() || !c.embedded.is_empty() || !c.fallback.is_empty()
 }
 fn cover(s: &Session, ids: &[String]) -> Arc<CoverSource> {
