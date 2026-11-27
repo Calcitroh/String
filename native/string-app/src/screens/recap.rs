@@ -28,8 +28,8 @@ use string_core::stats::{Recap, Track};
 pub const SLIDE_SECS: f64 = 6.0;
 /// The stage every step is drawn on, scaled to the window.
 const STAGE: Vec2 = vec2(960., 600.);
-/// Degrees a second: the Now Playing record's pace while playing.
-const TURN: f32 = 40.;
+/// Degrees a second the records settle at once they've spun up.
+const TURN: f32 = 90.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -49,12 +49,22 @@ pub struct RecapView {
     opened: Instant,
     /// When a frame was last drawn.
     last_frame: Instant,
+    /// The step before, still sliding out for a moment after a change.
+    prev: Option<Prev>,
     /// No listening before this week at all.
     first_week: bool,
     /// The summary card, in points, as last drawn (for the picture).
     pub card: Option<Rect>,
     /// Save picture was pressed: the card is saved once this frame is on screen.
     pub save: bool,
+}
+
+/// The step being left: which, its own clock, when the change came, and whether it went forward.
+struct Prev {
+    slide: usize,
+    started: Instant,
+    switched: Instant,
+    forward: bool,
 }
 
 impl RecapView {
@@ -102,6 +112,7 @@ pub fn open(v: &mut View<'_>, monday: NaiveDate) -> bool {
         started: Instant::now(),
         opened: Instant::now(),
         last_frame: Instant::now(),
+        prev: None,
         first_week,
         card: None,
         save: false,
@@ -120,6 +131,12 @@ pub fn next(v: &mut View<'_>) {
     if let Some(r) = &mut v.views.recap
         && r.slide + 1 < r.steps.len()
     {
+        r.prev = Some(Prev {
+            slide: r.slide,
+            started: r.started,
+            switched: Instant::now(),
+            forward: true,
+        });
         r.slide += 1;
         r.started = Instant::now();
     }
@@ -128,6 +145,12 @@ pub fn back(v: &mut View<'_>) {
     if let Some(r) = &mut v.views.recap
         && r.slide > 0
     {
+        r.prev = Some(Prev {
+            slide: r.slide,
+            started: r.started,
+            switched: Instant::now(),
+            forward: false,
+        });
         r.slide -= 1;
         r.started = Instant::now();
     }
@@ -201,6 +224,13 @@ struct Stage {
 impl Stage {
     fn at(&self, x: f32, y: f32) -> Pos2 {
         self.origin + vec2(x, y) * self.k
+    }
+    /// The same stage moved `dx` units across.
+    fn shifted(&self, dx: f32) -> Stage {
+        Stage {
+            origin: self.origin + vec2(dx * self.k, 0.),
+            k: self.k,
+        }
     }
     fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect::from_min_size(self.at(x, y), vec2(w, h) * self.k)
@@ -357,6 +387,17 @@ pub fn visible_cover(s: &crate::playback::Session, id: &str) -> Option<Arc<Cover
     s.models.by_id.get(id).map(|song| song.cover.clone())
 }
 
+/// How long one step takes to slide and fade into the next.
+const SWITCH: f32 = 0.45;
+
+/// What the step drawn this frame asked for.
+#[derive(Default)]
+struct Drawn {
+    song: Option<usize>,
+    card: Option<Rect>,
+    close: bool,
+}
+
 pub fn show(ctx: &Context, v: &mut View<'_>) {
     saved(v);
     if !is_open(v) {
@@ -364,7 +405,11 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
     }
     let now = Instant::now();
     if let Some(rv) = &mut v.views.recap {
-        catch_up(&mut rv.started, &mut rv.opened, rv.last_frame, now);
+        let last = rv.last_frame;
+        catch_up(&mut rv.started, &mut rv.opened, last, now);
+        if let Some(prev) = &mut rv.prev {
+            catch_up(&mut prev.started, &mut prev.switched, last, now);
+        }
         rv.last_frame = now;
     }
     if rv_step_due(v) {
@@ -376,12 +421,22 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
     let recap = rv.recap.clone();
     let (step, slide, count, first_week) = (rv.step(), rv.slide, rv.steps.len(), rv.first_week);
     let t = rv.started.elapsed().as_secs_f32();
-    let angle = (rv.opened.elapsed().as_secs_f32() * TURN).to_radians();
+    let since_open = rv.opened.elapsed().as_secs_f32();
+    // the step before, still on its way out: (step, its own clock, how far the switch is, moving forward)
+    let leaving = rv.prev.as_ref().and_then(|p| {
+        let a = p.switched.elapsed().as_secs_f32() / SWITCH;
+        (a < 1.).then(|| {
+            (
+                rv.steps[p.slide],
+                p.started.elapsed().as_secs_f32(),
+                ease_in_out(a),
+                p.forward,
+            )
+        })
+    });
     let screen = ctx.content_rect();
-    let mut clicked_song = None;
+    let mut drawn = Drawn::default();
     let mut advance = false;
-    let mut leave = false;
-    let mut card = None;
     Area::new(Id::unique("weekly recap"))
         .order(Order::Foreground)
         .fixed_pos(screen.min)
@@ -402,12 +457,10 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
             for i in 0..count {
                 let r = stage.rect(x0 + i as f32 * (w + 8.), 22., w, 2.);
                 p.rect_filled(r, 0, HAIR2);
-                let fill = if i < slide {
+                let fill = if i < slide || (i == slide && step == Step::Summary) {
                     1.
-                } else if i == slide && step != Step::Summary {
-                    (t / SLIDE_SECS as f32).min(1.)
                 } else if i == slide {
-                    1.
+                    (t / SLIDE_SECS as f32).min(1.)
                 } else {
                     0.
                 };
@@ -416,20 +469,29 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
                     p.rect_filled(r.with_max_x(r.left() + r.width() * fill), 0, c);
                 }
             }
-            match step {
-                Step::Hours => hours(ui, &p, v, &stage, &recap, first_week, t, angle),
-                Step::Artist => artist(ui, &p, v, &stage, &recap, angle),
-                Step::Five => clicked_song = five(ui, &p, v, &stage, &recap, t, angle),
-                Step::When => when(ui, &p, &stage, &recap, t),
-                Step::Find => clicked_song = find(ui, &p, v, &stage, &recap, angle),
-                Step::Summary => {
-                    let (r, close_it) = summary(ui, &p, v, &stage, &recap, first_week, angle);
-                    card = Some(r);
-                    leave = close_it;
-                }
+            // the step before slides out the way the person is going while this one slides in
+            let (enter, forward) = leaving.map_or((1., true), |l| (l.2, l.3));
+            let way = if forward { 1. } else { -1. };
+            if let Some((before, bt, a, _)) = leaving {
+                let out = faded(&p, 1. - a);
+                let s = stage.shifted(-way * 80. * a);
+                draw(ui, &out, v, &s, before, &recap, first_week, bt, false);
             }
+            let here = faded(&p, enter);
+            let s = stage.shifted(way * 80. * (1. - enter));
+            drawn = draw(
+                ui,
+                &here,
+                v,
+                &s,
+                step,
+                &recap,
+                first_week,
+                t,
+                leaving.is_none(),
+            );
             text(
-                &p,
+                &faded(&p, appear(since_open, 1.6)),
                 stage.at(480., 588.),
                 Align2::CENTER_CENTER,
                 "click or → for the next  ·  ← back  ·  Esc closes",
@@ -437,15 +499,15 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
                 10.5 * k,
                 GHOST,
             );
-            if bg.clicked() && clicked_song.is_none() {
+            if bg.clicked() && drawn.song.is_none() {
                 advance = true;
             }
         });
     let mut save = None;
     if let Some(rv) = &mut v.views.recap {
-        rv.card = card;
+        rv.card = drawn.card;
         if std::mem::take(&mut rv.save)
-            && let Some(card) = card
+            && let Some(card) = drawn.card
         {
             save = Some((card, rv.recap.from));
         }
@@ -453,11 +515,11 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
     if let Some((card, monday)) = save {
         save_card(ctx, v, card, monday);
     }
-    if leave {
+    if drawn.close {
         close(v);
         return;
     }
-    if let Some(i) = clicked_song {
+    if let Some(i) = drawn.song {
         play_from(v, &recap, i);
     } else if advance && step != Step::Summary {
         next(v);
@@ -465,10 +527,82 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
     ctx.request_repaint();
 }
 
-/// The tonearm, its stylus resting at `radius` from the record's centre.
-fn tonearm(p: &Painter, c: Pos2, r: f32, radius: f32, k: f32) {
-    let stylus = c + Vec2::angled(-0.55) * radius;
+/// One step, `t` seconds after it began; `live`: the step the person is on (the one leaving takes no clicks).
+#[allow(clippy::too_many_arguments)]
+fn draw(
+    ui: &mut Ui,
+    p: &Painter,
+    v: &mut View<'_>,
+    s: &Stage,
+    step: Step,
+    r: &Recap,
+    first_week: bool,
+    t: f32,
+    live: bool,
+) -> Drawn {
+    let mut out = Drawn::default();
+    match step {
+        Step::Hours => hours(ui, p, v, s, r, first_week, t),
+        Step::Artist => artist(ui, p, v, s, r, t),
+        Step::Five => out.song = five(ui, p, v, s, r, t, live),
+        Step::When => when(ui, p, s, r, t),
+        Step::Find => out.song = find(ui, p, v, s, r, t, live),
+        Step::Summary => {
+            let (card, close) = summary(ui, p, v, s, r, first_week, t, live);
+            out.card = Some(card);
+            out.close = close;
+        }
+    }
+    out
+}
+
+// ---- motion ----
+
+fn ease_in_out(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    if t < 0.5 {
+        4. * t * t * t
+    } else {
+        1. - (-2. * t + 2.).powi(3) / 2.
+    }
+}
+/// Out with a little overshoot, like something set down a bit hard.
+fn back_out(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    let (c1, c3) = (1.40158, 2.40158);
+    1. + c3 * (t - 1.).powi(3) + c1 * (t - 1.).powi(2)
+}
+/// How far something has come in, starting `delay` seconds into its step.
+fn appear(t: f32, delay: f32) -> f32 {
+    ease((t - delay) / 0.55)
+}
+/// Stage units below its place while something comes in.
+fn rise(a: f32) -> f32 {
+    (1. - a) * 16.
+}
+/// A painter at `a` of its opacity.
+fn faded(p: &Painter, a: f32) -> Painter {
+    let mut q = p.clone();
+    q.multiply_opacity(a.clamp(0., 1.));
+    q
+}
+/// A record's angle `t` seconds into its step: it spins up like a turntable starting, then turns at an even pace.
+fn spun(t: f32) -> f32 {
+    let w = TURN.to_radians();
+    let ramp = 1.2;
+    let t = t.max(0.);
+    if t < ramp {
+        w * t * t / (2. * ramp)
+    } else {
+        w * ramp / 2. + w * (t - ramp)
+    }
+}
+
+/// The tonearm: parked off the record, it swings in (`swing` 0 to 1) and sets the stylus at `radius` from the centre.
+fn tonearm(p: &Painter, c: Pos2, r: f32, radius: f32, k: f32, swing: f32) {
     let pivot = c + vec2(1.06 * r, -1.0 * r);
+    let target = c + Vec2::angled(-0.55) * radius - pivot;
+    let stylus = pivot + egui::emath::Rot2::from_angle(-0.62 * (1. - swing)) * target;
     p.circle_filled(pivot, 13. * k, PANEL2);
     p.circle_stroke(pivot, 13. * k, (1., HAIR3));
     let dir = (stylus - pivot).normalized();
@@ -479,45 +613,58 @@ fn tonearm(p: &Painter, c: Pos2, r: f32, radius: f32, k: f32) {
     );
 }
 
+// ---- the steps ----
+
 #[allow(clippy::too_many_arguments)]
-fn hours(
-    ui: &Ui,
-    p: &Painter,
-    v: &mut View<'_>,
-    s: &Stage,
-    r: &Recap,
-    first_week: bool,
-    t: f32,
-    angle: f32,
-) {
+fn hours(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, first_week: bool, t: f32) {
     let (c, rr) = (s.at(250., 330.), 228. * s.k);
     let top = r.songs.first().and_then(|(tr, _)| cover_of(v, tr));
     let tex = texture(v, top.as_ref(), Size::Small);
-    record::paint_week(p, c, rr, &r.days, r.busiest_day, tex, angle);
+    // the record comes up, its grooves press in from the edge, and the needle swings over to the busiest day
+    record::paint_week_pressed(
+        &faded(p, ease(t / 0.6)),
+        c,
+        rr,
+        &r.days,
+        r.busiest_day,
+        tex,
+        spun(t),
+        ease((t - 0.1) / 1.3),
+    );
     let band = record::week_bands(rr, 0.34, &r.days)[r.busiest_day];
-    tonearm(p, c, rr, (band.0 + band.1) / 2., s.k);
-    let shown = r.total / 3600. * ease(t / 1.2) as f64;
+    tonearm(
+        &faded(p, appear(t, 0.4)),
+        c,
+        rr,
+        (band.0 + band.1) / 2.,
+        s.k,
+        ease_in_out((t - 0.9) / 1.0),
+    );
+    let a = appear(t, 0.15);
+    let shown = r.total / 3600. * ease((t - 0.15) / 1.6) as f64;
     text(
-        p,
-        s.at(548., 116.),
+        &faded(p, a),
+        s.at(548., 116. + rise(a)),
         Align2::LEFT_CENTER,
         &format!("{shown:.1}"),
         "HUD",
         96. * s.k,
         TEXT,
     );
+    let a = appear(t, 0.4);
     caps(
         ui,
-        p,
-        s.at(552., 178.),
+        &faded(p, a),
+        s.at(552., 178. + rise(a)),
         Align2::LEFT_CENTER,
         "hours of music",
         13. * s.k,
         MUTED,
     );
+    let a = appear(t, 0.5);
     text(
-        p,
-        s.at(552., 204.),
+        &faded(p, a),
+        s.at(552., 204. + rise(a)),
         Align2::LEFT_CENTER,
         &format!("{} · {}", week_words(r), compared(r, first_week)),
         "Mono",
@@ -526,11 +673,14 @@ fn hours(
     );
     let max = r.days.iter().cloned().fold(1., f64::max);
     for (i, secs) in r.days.iter().enumerate() {
-        let y = 250. + i as f32 * 27.;
+        let start = 0.65 + i as f32 * 0.08;
+        let a = appear(t, start);
+        let q = faded(p, a);
+        let y = 250. + i as f32 * 27. + rise(a) * 0.5;
         let lit = i == r.busiest_day;
         let ink = if lit { TEXT } else { MUTED };
         text(
-            p,
+            &q,
             s.at(552., y),
             Align2::LEFT_CENTER,
             &DAYS[i][..3],
@@ -538,16 +688,15 @@ fn hours(
             12. * s.k,
             ink,
         );
-        let bar = s.rect(604., y - 0.5, 190., 1.);
-        p.rect_filled(bar, 0, HAIR2);
-        let wbar = 190. * (secs / max) as f32 * ease(t / 0.9);
-        p.rect_filled(
+        q.rect_filled(s.rect(604., y - 0.5, 190., 1.), 0, HAIR2);
+        let wbar = 190. * (secs / max) as f32 * ease((t - start) / 0.9);
+        q.rect_filled(
             s.rect(604., y - 2.5, wbar, 5.),
             0,
             if lit { TEXT } else { FAINT },
         );
         text(
-            p,
+            &q,
             s.at(910., y),
             Align2::RIGHT_CENTER,
             &duration(*secs),
@@ -556,9 +705,10 @@ fn hours(
             ink,
         );
     }
+    let a = appear(t, 1.7);
     text(
-        p,
-        s.at(552., 470.),
+        &faded(p, a),
+        s.at(552., 470. + rise(a)),
         Align2::LEFT_CENTER,
         &format!(
             "The needle sits on {}, your busiest day.",
@@ -568,9 +718,10 @@ fn hours(
         13. * s.k,
         MUTED,
     );
+    let a = appear(t, 1.85);
     text(
-        p,
-        s.at(552., 494.),
+        &faded(p, a),
+        s.at(552., 494. + rise(a)),
         Align2::LEFT_CENTER,
         &format!("You listened most around {}.", hour_words(r.busiest_hour)),
         "UI",
@@ -579,25 +730,37 @@ fn hours(
     );
 }
 
-fn artist(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, angle: f32) {
+fn artist(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, t: f32) {
     let Some((name, secs)) = r.artists.first() else {
         return;
     };
     let pic = artist_cover(v, r);
     let tex = texture(v, pic.as_ref(), Size::Medium);
-    record::paint(p, s.at(280., 320.), 212. * s.k, tex, angle);
+    // the record rolls in from the right, the way the step came, and keeps turning
+    let a = ease(t / 1.0);
+    let travel = 160. * (1. - a);
+    let rr = 212.;
+    record::paint(
+        &faded(p, a),
+        s.at(280. + travel, 320.),
+        rr * s.k,
+        tex,
+        spun(t) - travel / rr,
+    );
+    let a = appear(t, 0.3);
     caps(
         ui,
-        p,
-        s.at(560., 150.),
+        &faded(p, a),
+        s.at(560., 150. + rise(a)),
         Align2::LEFT_CENTER,
         "the artist of your week",
         12. * s.k,
         FAINT,
     );
+    let a = appear(t, 0.45);
     let h = wrapped(
-        p,
-        s.at(558., 176.),
+        &faded(p, a),
+        s.at(558., 176. + rise(a)),
         &name.to_uppercase(),
         "HUD",
         46. * s.k,
@@ -614,9 +777,10 @@ fn artist(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, angle: f
             ["", "one", "two", "three", "four", "all five"][n.min(5)]
         ),
     };
+    let a = appear(t, 0.75);
     text(
-        p,
-        s.at(560., y),
+        &faded(p, a),
+        s.at(560., y + rise(a)),
         Align2::LEFT_TOP,
         &format!("{}{five}", duration(*secs)),
         "UI",
@@ -624,10 +788,11 @@ fn artist(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, angle: f
         SECONDARY,
     );
     for (i, (who, secs)) in r.artists.iter().skip(1).take(2).enumerate() {
+        let a = appear(t, 0.95 + i as f32 * 0.14);
         let word = if i == 0 { "then" } else { "and" };
         text(
-            p,
-            s.at(560., y + 40. + i as f32 * 22.),
+            &faded(p, a),
+            s.at(560., y + 40. + i as f32 * 22. + rise(a)),
             Align2::LEFT_TOP,
             &format!("{word} {who}  {}", duration(*secs)),
             "Mono",
@@ -637,7 +802,7 @@ fn artist(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, angle: f
     }
 }
 
-/// The top five, coming in one after another; a click on one plays the week's top songs from it.
+/// The top five roll in one after another and settle; a click on one plays the week's top songs from it.
 fn five(
     ui: &mut Ui,
     p: &Painter,
@@ -645,7 +810,7 @@ fn five(
     s: &Stage,
     r: &Recap,
     t: f32,
-    angle: f32,
+    live: bool,
 ) -> Option<usize> {
     let first = r.songs.first().map_or(1., |(_, secs)| *secs);
     let radii: Vec<f32> = r
@@ -668,17 +833,25 @@ fn five(
     let mut picked = None;
     // drawn last first, so the bigger ones lie on top
     for i in (0..r.songs.len()).rev() {
-        let a = ease((t - 0.25 * i as f32) / 0.6);
-        if a <= 0. {
+        let start = 0.12 + 0.16 * i as f32;
+        if t < start {
             continue;
         }
+        let travel = 300. * (1. - back_out((t - start) / 0.85));
         let (track, _) = &r.songs[i];
-        let c = s.at(shift + xs[i], 236. + (1. - a) * 24.);
+        let c = s.at(shift + xs[i] + travel, 236.);
         let src = cover_of(v, track);
         let tex = texture(v, src.as_ref(), Size::Small);
-        let spin = if i == 0 { angle } else { angle * 0.8 };
-        record::paint(p, c, radii[i] * s.k, tex, spin);
-        if src.is_some() {
+        // rolling: as it comes in from the right it turns the other way, then spins on
+        let spin = spun(t - start) - travel / radii[i];
+        record::paint(
+            &faded(p, ease((t - start) / 0.35)),
+            c,
+            radii[i] * s.k,
+            tex,
+            spin,
+        );
+        if live && src.is_some() {
             let hot = Rect::from_center_size(c, Vec2::splat(radii[i] * 1.4 * s.k));
             if ui
                 .interact(hot, Id::unique(("recap five", i)), Sense::click())
@@ -691,42 +864,53 @@ fn five(
     let cols = r.songs.len().max(1);
     let cw = (880. - 14. * (cols - 1) as f32) / cols as f32;
     for (i, (track, secs)) in r.songs.iter().enumerate() {
-        let a = ease((t - 0.25 * i as f32) / 0.6);
+        let a = appear(t, 0.45 + 0.16 * i as f32);
         if a <= 0. {
             continue;
         }
+        let q = faded(p, a);
         let x = 40. + i as f32 * (cw + 14.);
-        p.rect_filled(s.rect(x, 438., cw, 1.), 0, HAIR2);
+        let y = rise(a);
+        q.rect_filled(s.rect(x, 438. + y, cw * a, 1.), 0, HAIR2);
         text(
-            p,
-            s.at(x, 456.),
+            &q,
+            s.at(x, 456. + y),
             Align2::LEFT_CENTER,
             &format!("A{}", i + 1),
             "Mono",
             10.5 * s.k,
             FAINT,
         );
-        let title_face = if i == 0 { "HUD" } else { "UI" };
+        let face = if i == 0 { "HUD" } else { "UI" };
         line_to(
-            p,
-            s.at(x, 468.),
+            &q,
+            s.at(x, 468. + y),
             &track.1,
-            title_face,
+            face,
             14. * s.k,
             TEXT,
             cw * s.k,
         );
-        line_to(p, s.at(x, 490.), &track.2, "UI", 12. * s.k, MUTED, cw * s.k);
+        line_to(
+            &q,
+            s.at(x, 490. + y),
+            &track.2,
+            "UI",
+            12. * s.k,
+            MUTED,
+            cw * s.k,
+        );
         text(
-            p,
-            s.at(x, 522.),
+            &q,
+            s.at(x, 522. + y),
             Align2::LEFT_CENTER,
             &duration(*secs),
             "Mono",
             11.5 * s.k,
             SECONDARY,
         );
-        if visible_cover(v.s, &track.0).is_some()
+        if live
+            && visible_cover(v.s, &track.0).is_some()
             && ui
                 .interact(
                     s.rect(x, 440., cw, 92.),
@@ -742,10 +926,11 @@ fn five(
 }
 
 fn when(ui: &Ui, p: &Painter, s: &Stage, r: &Recap, t: f32) {
+    let a = appear(t, 0.);
     caps(
         ui,
-        p,
-        s.at(480., 74.),
+        &faded(p, a),
+        s.at(480., 74. + rise(a)),
         Align2::CENTER_CENTER,
         "when you listened",
         13. * s.k,
@@ -757,7 +942,8 @@ fn when(ui: &Ui, p: &Painter, s: &Stage, r: &Recap, t: f32) {
         let lit = i == r.busiest_day;
         let x = 120. + i as f32 * (bw + 24.);
         let full = 230. * (secs / max) as f32;
-        let h = full * ease((t - i as f32 * 0.06) / 0.8);
+        let start = 0.25 + i as f32 * 0.08;
+        let h = full * back_out((t - start) / 0.9).max(0.);
         // a meter of fine rungs, so its height reads as an amount
         let mut y = 400.;
         while y > 400. - h {
@@ -765,9 +951,10 @@ fn when(ui: &Ui, p: &Painter, s: &Stage, r: &Recap, t: f32) {
             y -= 5.;
         }
         if *secs > 0. {
+            let a = appear(t, start + 0.6);
             text(
-                p,
-                s.at(x + bw / 2., 400. - full - 14.),
+                &faded(p, a),
+                s.at(x + bw / 2., 400. - full - 14. + rise(a) * 0.5),
                 Align2::CENTER_CENTER,
                 &format!("{:.1} h", secs / 3600.),
                 "Mono",
@@ -776,7 +963,7 @@ fn when(ui: &Ui, p: &Painter, s: &Stage, r: &Recap, t: f32) {
             );
         }
         text(
-            p,
+            &faded(p, appear(t, start)),
             s.at(x + bw / 2., 418.),
             Align2::CENTER_CENTER,
             &DAYS[i][..3],
@@ -785,21 +972,35 @@ fn when(ui: &Ui, p: &Painter, s: &Stage, r: &Recap, t: f32) {
             if lit { TEXT } else { MUTED },
         );
     }
-    p.rect_filled(s.rect(120., 402., 720., 1.), 0, HAIR2);
-    // the hours of the day: a strip of 24, darker to brighter by time
+    p.rect_filled(s.rect(120., 402., 720. * ease(t / 0.6), 1.), 0, HAIR2);
+    // the hours of the day light up across the strip, darker to brighter by time
     let hmax = r.hours.iter().cloned().fold(1., f64::max);
     let cw = 720. / 24.;
     for (h, secs) in r.hours.iter().enumerate() {
-        let a = (secs / hmax) as f32;
+        let a = appear(t, 1.0 + h as f32 * 0.03);
+        if a <= 0. {
+            continue;
+        }
+        let level = (secs / hmax) as f32;
         let cell = s.rect(120. + h as f32 * cw + 1., 462., cw - 2., 26.);
-        p.rect_filled(cell, 0, Color32::from_white_alpha((6. + a * 70.) as u8));
+        p.rect_filled(
+            cell,
+            0,
+            Color32::from_white_alpha(((6. + level * 70.) * a) as u8),
+        );
         if h == r.busiest_hour {
-            p.rect_stroke(cell.expand(1.5), 0, (1., TEXT), StrokeKind::Outside);
+            faded(p, appear(t, 1.9)).rect_stroke(
+                cell.expand(1.5),
+                0,
+                (1., TEXT),
+                StrokeKind::Outside,
+            );
         }
     }
+    let a = appear(t, 1.3);
     for (h, word) in [(0, "midnight"), (6, "6 am"), (12, "noon"), (18, "6 pm")] {
         text(
-            p,
+            &faded(p, a),
             s.at(120. + h as f32 * cw + 1., 504.),
             Align2::LEFT_CENTER,
             word,
@@ -808,9 +1009,10 @@ fn when(ui: &Ui, p: &Painter, s: &Stage, r: &Recap, t: f32) {
             FAINT,
         );
     }
+    let a = appear(t, 2.0);
     text(
-        p,
-        s.at(480., 548.),
+        &faded(p, a),
+        s.at(480., 548. + rise(a)),
         Align2::CENTER_CENTER,
         &format!(
             "{} was your busiest day  ·  most often around {}",
@@ -829,25 +1031,38 @@ fn find(
     v: &mut View<'_>,
     s: &Stage,
     r: &Recap,
-    angle: f32,
+    t: f32,
+    live: bool,
 ) -> Option<usize> {
     let (track, secs) = r.new_song.as_ref()?;
     let src = cover_of(v, track);
     let tex = texture(v, src.as_ref(), Size::Medium);
-    let c = s.at(280., 320.);
-    record::paint(p, c, 200. * s.k, tex, angle);
+    // the new find rolls in from the right
+    let a = ease(t / 1.1);
+    let travel = 420. * (1. - a);
+    let rr = 200.;
+    let c = s.at(280. + travel, 320.);
+    record::paint(
+        &faded(p, ease(t / 0.5)),
+        c,
+        rr * s.k,
+        tex,
+        spun(t) - travel / rr,
+    );
+    let a = appear(t, 0.55);
     caps(
         ui,
-        p,
-        s.at(560., 170.),
+        &faded(p, a),
+        s.at(560., 170. + rise(a)),
         Align2::LEFT_CENTER,
         "your new find",
         12. * s.k,
         FAINT,
     );
+    let a = appear(t, 0.7);
     let h = wrapped(
-        p,
-        s.at(558., 196.),
+        &faded(p, a),
+        s.at(558., 196. + rise(a)),
         &track.1,
         "HUD",
         36. * s.k,
@@ -855,18 +1070,20 @@ fn find(
         360. * s.k,
     );
     let y = 196. + h / s.k + 12.;
+    let a = appear(t, 0.9);
     text(
-        p,
-        s.at(560., y),
+        &faded(p, a),
+        s.at(560., y + rise(a)),
         Align2::LEFT_TOP,
         &track.2,
         "UI",
         16. * s.k,
         MUTED,
     );
+    let a = appear(t, 1.05);
     text(
-        p,
-        s.at(560., y + 34.),
+        &faded(p, a),
+        s.at(560., y + 34. + rise(a)),
         Align2::LEFT_TOP,
         &format!("{} in its first week with you", duration(*secs)),
         "Mono",
@@ -875,7 +1092,8 @@ fn find(
     );
     let index = r.songs.iter().position(|(t, _)| t.0 == track.0);
     let hot = Rect::from_center_size(c, Vec2::splat(280. * s.k));
-    if src.is_some()
+    if live
+        && src.is_some()
         && ui
             .interact(hot, Id::unique("recap find"), Sense::click())
             .clicked()
@@ -894,8 +1112,8 @@ fn find(
     None
 }
 
-/// The card to keep: the week's record, its total, the top artist and songs. Returns the card's rect, and whether
-/// Close was pressed.
+/// The card to keep: the week's record, its total, the top artist and songs. It rises into place; returns the card's
+/// rect, and whether Close was pressed.
 #[allow(clippy::too_many_arguments)]
 fn summary(
     ui: &mut Ui,
@@ -904,43 +1122,54 @@ fn summary(
     s: &Stage,
     r: &Recap,
     first_week: bool,
-    angle: f32,
+    t: f32,
+    live: bool,
 ) -> (Rect, bool) {
-    let card = s.rect(120., 64., 720., 460.);
-    p.rect_filled(card, 0, PANEL);
-    p.rect_stroke(card, 0, (1., HAIR2), StrokeKind::Inside);
+    let a = ease(t / 0.7);
+    let lift = rise(a) * 1.5;
+    let card = s.rect(120., 64. + lift, 720., 460.);
+    let q = faded(p, a);
+    q.rect_filled(card, 0, PANEL);
+    q.rect_stroke(card, 0, (1., HAIR2), StrokeKind::Inside);
     let top = r.songs.first().and_then(|(tr, _)| cover_of(v, tr));
     let tex = texture(v, top.as_ref(), Size::Small);
-    record::paint_week(
-        p,
-        s.at(312., 294.),
+    record::paint_week_pressed(
+        &q,
+        s.at(312., 294. + lift),
         170. * s.k,
         &r.days,
         r.busiest_day,
         tex,
-        angle,
+        spun(t),
+        ease((t - 0.15) / 1.1),
     );
+    let row = |delay: f32| {
+        let a = appear(t, delay) * ease(t / 0.7);
+        (faded(p, a), lift + rise(a) * 0.6)
+    };
+    let (q1, y) = row(0.25);
     caps(
         ui,
-        p,
-        s.at(520., 112.),
+        &q1,
+        s.at(520., 112. + y),
         Align2::LEFT_CENTER,
         "your week",
         12. * s.k,
         FAINT,
     );
     text(
-        p,
-        s.at(520., 136.),
+        &q1,
+        s.at(520., 136. + y),
         Align2::LEFT_CENTER,
         &week_words(r),
         "Mono",
         11.5 * s.k,
         MUTED,
     );
+    let (q2, y) = row(0.35);
     text(
-        p,
-        s.at(518., 184.),
+        &q2,
+        s.at(518., 184. + y),
         Align2::LEFT_CENTER,
         &format!("{:.1} h", r.total / 3600.),
         "HUD",
@@ -948,28 +1177,37 @@ fn summary(
         TEXT,
     );
     text(
-        p,
-        s.at(520., 218.),
+        &q2,
+        s.at(520., 218. + y),
         Align2::LEFT_CENTER,
         &compared(r, first_week),
         "Mono",
         11. * s.k,
         FAINT,
     );
-    if let Some((name, secs)) = r.artists.first() {
+    if let Some((name, secs)) = r.artists.first().filter(|(n, _)| !n.trim().is_empty()) {
+        let (q3, y) = row(0.5);
         caps(
             ui,
-            p,
-            s.at(520., 258.),
+            &q3,
+            s.at(520., 258. + y),
             Align2::LEFT_CENTER,
             "top artist",
             11. * s.k,
             FAINT,
         );
-        line_to(p, s.at(520., 270.), name, "UI", 17. * s.k, TEXT, 290. * s.k);
+        line_to(
+            &q3,
+            s.at(520., 270. + y),
+            name,
+            "UI",
+            17. * s.k,
+            TEXT,
+            290. * s.k,
+        );
         text(
-            p,
-            s.at(520., 302.),
+            &q3,
+            s.at(520., 302. + y),
             Align2::LEFT_CENTER,
             &duration(*secs),
             "Mono",
@@ -977,17 +1215,19 @@ fn summary(
             MUTED,
         );
     }
+    let (q4, y) = row(0.62);
     caps(
         ui,
-        p,
-        s.at(520., 340.),
+        &q4,
+        s.at(520., 340. + y),
         Align2::LEFT_CENTER,
         "top songs",
         11. * s.k,
         FAINT,
     );
     for (i, (track, secs)) in r.songs.iter().take(3).enumerate() {
-        let y = 356. + i as f32 * 46.;
+        let (qi, y) = row(0.72 + i as f32 * 0.1);
+        let y = 356. + i as f32 * 46. + y;
         let src = cover_of(v, track);
         let tint = v.mono.then_some(v.tint);
         let art = src
@@ -996,7 +1236,7 @@ fn summary(
         let sq = s.rect(520., y, 34., 34.);
         match art {
             Some(a) => {
-                p.image(
+                qi.image(
                     a.cover.id(),
                     sq,
                     Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
@@ -1004,11 +1244,11 @@ fn summary(
                 );
             }
             None => {
-                p.rect_filled(sq, 0, PANEL2);
+                qi.rect_filled(sq, 0, PANEL2);
             }
         }
         line_to(
-            p,
+            &qi,
             s.at(564., y + 1.),
             &track.1,
             "UI",
@@ -1017,7 +1257,7 @@ fn summary(
             200. * s.k,
         );
         text(
-            p,
+            &qi,
             s.at(564., y + 26.),
             Align2::LEFT_CENTER,
             &duration(*secs),
@@ -1026,32 +1266,36 @@ fn summary(
             MUTED,
         );
     }
+    let (q5, _) = row(1.0);
     caps(
         ui,
-        p,
-        s.at(822., 504.),
+        &q5,
+        s.at(822., 504. + lift),
         Align2::RIGHT_CENTER,
         "string",
         10. * s.k,
         GHOST,
     );
     let mut close_it = false;
-    let row = s.rect(120., 540., 720., 34.);
-    let mut b = crate::ui::child(ui, row, "recap buttons");
-    b.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.;
-        if panel::Btn::new("Save picture", v.tint)
-            .icon("image")
-            .show(ui)
-            .clicked()
-            && let Some(rv) = &mut v.views.recap
-        {
-            rv.save = true;
-        }
-        if panel::Btn::new("Close", v.tint).show(ui).clicked() {
-            close_it = true;
-        }
-    });
+    if live {
+        let row = s.rect(120., 540. + lift, 720., 34.);
+        let mut b = crate::ui::child(ui, row, "recap buttons");
+        b.multiply_opacity(appear(t, 0.9));
+        b.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.;
+            if panel::Btn::new("Save picture", v.tint)
+                .icon("image")
+                .show(ui)
+                .clicked()
+                && let Some(rv) = &mut v.views.recap
+            {
+                rv.save = true;
+            }
+            if panel::Btn::new("Close", v.tint).show(ui).clicked() {
+                close_it = true;
+            }
+        });
+    }
     (card, close_it)
 }
 
@@ -1152,6 +1396,23 @@ pub mod smoke {
     }
     pub fn forward(v: &mut View<'_>) {
         next(v);
+    }
+    /// Nothing to do: the step is already on screen.
+    pub fn stay(_: &mut View<'_>) {}
+    /// Early in the first step: the record spinning up, the needle swinging over.
+    pub fn opening(v: &mut View<'_>) -> bool {
+        v.views
+            .recap
+            .as_ref()
+            .is_some_and(|r| r.started.elapsed() > Duration::from_millis(800))
+    }
+    /// In the middle of a change of step: the one before sliding out, the next sliding in.
+    pub fn switching(v: &mut View<'_>) -> bool {
+        v.views.recap.as_ref().is_some_and(|r| {
+            r.prev
+                .as_ref()
+                .is_some_and(|p| p.switched.elapsed() > Duration::from_millis(60))
+        })
     }
     /// On `step` and settled (its numbers counted up, its records arrived).
     pub fn on(v: &View<'_>, step: Step) -> bool {

@@ -103,16 +103,32 @@ pub fn paint_week(
     texture: Option<TextureId>,
     angle: f32,
 ) {
+    paint_week_pressed(p, c, r, days, lit, texture, angle, 1.);
+}
+
+/// `paint_week` while it is being pressed: grooves appear from the edge in (`pressed` 0 to 1).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_week_pressed(
+    p: &Painter,
+    c: Pos2,
+    r: f32,
+    days: &[f64; 7],
+    lit: usize,
+    texture: Option<TextureId>,
+    angle: f32,
+    pressed: f32,
+) {
     const WEEK_LABEL: f32 = 0.34;
     disc(p, c, r);
+    let reach = (r - 4.) - (r - 4. - (r * WEEK_LABEL + 6.)) * pressed.clamp(0., 1.);
     for (i, (outer, inner)) in week_bands(r, WEEK_LABEL, days).into_iter().enumerate() {
         let ink = Color32::from_white_alpha(if i == lit { 26 } else { 11 });
         let mut rr = outer - 1.;
-        while rr > inner + 1.5 {
+        while rr > inner + 1.5 && rr >= reach {
             p.circle_stroke(c, rr, (0.6, ink));
             rr -= GROOVE_STEP;
         }
-        if outer - inner > 0. {
+        if outer - inner > 0. && inner >= reach {
             p.circle_stroke(c, inner + 0.6, (1.6, Color32::from_rgb(3, 3, 4)));
         }
     }

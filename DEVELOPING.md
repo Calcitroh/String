@@ -309,8 +309,9 @@ at a time.
   artist of the week, the top five as records sized by their minutes (a click plays the week's top songs from it),
   when you listened (day meter and a 24-hour strip), the new find (the week's most-listened song with no earlier
   listening, when there is one) and a summary card. Steps move on after 6 s; click or → next, ← back, Esc closes; the
-  player's shortcut keys are off meanwhile. Records turn at the Now Playing record's 40° a second; nothing draws
-  while String is minimised. Save picture crops the card from egui's screenshot into
+  Steps slide and cross-fade into each other (0.45 s, the way the person is going); within a step things arrive one
+  after another, records spin up like a turntable starting to 90° a second, the tonearm swings over to the busiest
+  day, and records roll in. Nothing draws while String is minimised, and that time doesn't count. Save picture crops the card from egui's screenshot into
   `Pictures\String\String week <monday>.png` (a self-test: `<data>\pictures`). Home shows "Your week is ready" until
   it is opened or put off with Not now (`set.recapSeen` = that Monday); Stats has a Your week button.
 - `string-app`: the window and every screen (egui and wgpu), and `String.exe`. `native\string-app\SCREENS.md` says how

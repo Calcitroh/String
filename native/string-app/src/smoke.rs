@@ -155,13 +155,23 @@ pub const CASES: &[Case] = &[
         ready: crate::ui::genre_row::smoke::playing,
     },
     Case {
-        name: "52-recap-hours",
+        name: "52-recap-opening",
         prepare: crate::screens::recap::smoke::seed,
+        ready: crate::screens::recap::smoke::opening,
+    },
+    Case {
+        name: "52a-recap-hours",
+        prepare: crate::screens::recap::smoke::stay,
         ready: crate::screens::recap::smoke::hours,
     },
     Case {
-        name: "53-recap-artist",
+        name: "52b-recap-switch",
         prepare: crate::screens::recap::smoke::forward,
+        ready: crate::screens::recap::smoke::switching,
+    },
+    Case {
+        name: "53-recap-artist",
+        prepare: crate::screens::recap::smoke::stay,
         ready: crate::screens::recap::smoke::artist,
     },
     Case {
