@@ -283,6 +283,19 @@ at a time.
   the screens are put together. Its icon: `assets\String.ico` (and `.png` for the window and the icon's credit card,
   `ui\credit.rs`), made by `native\icon\logo-to-icon.py`. `build.rs` embeds the icon and the crate's Windows file and
   product versions. Settings > Apps reads the product version.
+  - **Albums** (`join_albums` in `model.rs`): each song's own album key is 1.x's (the album with its album artist,
+    else its folder, else its artist after an edit). Songs of one album name then join when they share an album
+    artist or a lead artist (the part before `, `, ` & `, ` feat. `, ` ft. `, ` x `; a song with an album artist
+    joins songs without one by that artist or by its own), so one album's copies in several folders, tagged or not,
+    are one album. In a folder holding several albums, a song named like its album ("Lantern" on "Lantern", "Ember -
+    Slowed" on "Ember") is a single and joins only songs by its own lead artist; a folder of one album
+    keeps every song in it. A joined album keeps the key of an album artist first, then a folder's, and
+    `Catalog::album_aliases` maps its songs' other keys to it, so saved shortcuts and queues still open it. The
+    artist links in `spotify.json` (`{ "artist", "as": { "artist" } }`, read by `artist_links`) count here too: a
+    name written in another script joins the library artist's albums (`ArtistLinks`, `Models::build_linked`). The
+    history comes in a moment after String opens, so the session builds its models again then
+    (`Session::rebuild_models`: the pages refresh, the card grids don't replay their rise). Song and artist names
+    stay as written.
 
 ```
 cd native

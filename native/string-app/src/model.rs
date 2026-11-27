@@ -10,6 +10,8 @@ use windows::Win32::Globalization::{NormalizationKD, NormalizeString};
 mod collation;
 pub type Ids = Arc<[String]>;
 #[cfg(test)]
+mod album_tests;
+#[cfg(test)]
 mod order_tests;
 pub fn norm(s: &str) -> String {
     let decomposed = if s.is_ascii() {
@@ -310,9 +312,217 @@ fn make(t: &Track, state: &State, library_index: usize) -> Song {
         library_index,
     }
 }
+/// The first credited artist, normalized: the part before `, `, ` & `, ` feat. `, ` ft. ` or ` x `.
+fn lead_artist(artist: &str) -> String {
+    let lower = artist.to_lowercase();
+    let end = [", ", " & ", " feat. ", " ft. ", " x "]
+        .iter()
+        .filter_map(|sep| lower.find(sep))
+        .min()
+        .unwrap_or(lower.len());
+    norm(&lower[..end])
+}
+
+/// Artist names the person linked by hand (the Spotify history's `sameAs`): a name written in another script counts
+/// as the library artist's when albums join. Song and artist names stay as written.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ArtistLinks(HashMap<String, String>);
+impl ArtistLinks {
+    /// (a name, the library's name) pairs, as written. Empty names are passed over.
+    pub fn new(pairs: impl IntoIterator<Item = (String, String)>) -> Self {
+        Self(
+            pairs
+                .into_iter()
+                .map(|(from, to)| (norm(&from), lead_artist(&to)))
+                .filter(|(from, to)| !from.is_empty() && !to.is_empty())
+                .collect(),
+        )
+    }
+    /// A credit's lead artist, under the name a link for the whole credit or for its lead gives it.
+    fn lead(&self, credit: &str) -> String {
+        if let Some(to) = self.0.get(&norm(credit)) {
+            return to.clone();
+        }
+        let lead = lead_artist(credit);
+        self.0.get(&lead).cloned().unwrap_or(lead)
+    }
+}
+
+/// A title or album name before a spaced dash and without bracketed notes, normalized: "Ember - From \"Night
+/// Road\"" and "Ember (Slowed)" are both "ember".
+fn bare_name(s: &str) -> String {
+    let text = norm(s);
+    let end = [" - ", " \u{2013} ", " \u{2014} "]
+        .iter()
+        .filter_map(|dash| text.find(dash))
+        .min()
+        .unwrap_or(text.len());
+    let mut out = String::with_capacity(end);
+    let mut depth = 0u32;
+    for c in text[..end].chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// How a song's own album key was made. A joined album takes the first kind's key its songs have.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum KeyKind {
+    AlbumArtist,
+    Folder,
+    Edited,
+    Single,
+}
+
+fn root(up: &mut [usize], mut i: usize) -> usize {
+    while up[i] != i {
+        up[i] = up[up[i]];
+        i = up[i];
+    }
+    i
+}
+
+fn union(up: &mut [usize], a: usize, b: usize) {
+    let (a, b) = (root(up, a), root(up, b));
+    if a != b {
+        up[b] = a;
+    }
+}
+
+/// Songs of one album name are one album when they share an album artist or a lead artist (an album artist or a
+/// song's own artist, under the name `links` gives it), or sit in one folder without an album artist. In a folder holding several albums, a song
+/// named like its album ("Lantern" on "Lantern", "Ember - Slowed" on "Ember") is a single: it
+/// joins only songs by its own lead artist. Each joined song's `album_key` becomes its album's; returns the keys
+/// its songs had on their own, to the album's key, so saved shortcuts still open it.
+fn join_albums(
+    by_id: &mut HashMap<String, Song>,
+    shown: &[String],
+    lib: &Library,
+    state: &State,
+    links: &ArtistLinks,
+) -> HashMap<String, String> {
+    struct Entry {
+        id: String,
+        name: String,
+        key: String,
+        kind: KeyKind,
+        lead: String,
+        album_artist: Option<String>,
+    }
+    let folder = |path: &str| {
+        path.rsplit_once(['\\', '/'])
+            .map_or("", |(d, _)| d)
+            .to_owned()
+    };
+    let named: Vec<(&String, String)> = shown
+        .iter()
+        .filter_map(|id| {
+            let album = &by_id[id].album;
+            (!album.is_empty()).then(|| (id, norm(album)))
+        })
+        .collect();
+    // Each folder's first album name, and whether it holds others.
+    let mut folders: HashMap<String, (&str, bool)> = HashMap::new();
+    for (id, name) in &named {
+        let entry = folders
+            .entry(folder(&by_id[*id].path))
+            .or_insert((name.as_str(), false));
+        entry.1 |= entry.0 != name;
+    }
+    let edits = state.fields.get("edits");
+    let entries: Vec<Entry> = named
+        .iter()
+        .map(|(id, name)| {
+            let s = &by_id[*id];
+            let tagged = &lib.tracks[s.library_index].tags.album_artist;
+            let edited = edits
+                .and_then(|e| e[id.as_str()]["album"].as_str())
+                .is_some_and(|a| !a.is_empty());
+            let album_artist = (!edited && !tagged.is_empty()).then(|| links.lead(tagged));
+            let lead = links.lead(&s.artist);
+            let single = || {
+                let bare = bare_name(&s.title);
+                !bare.is_empty() && bare == bare_name(&s.album)
+            };
+            let (key, kind) = if edited {
+                (s.album_key.clone(), KeyKind::Edited)
+            } else if album_artist.is_some() {
+                (s.album_key.clone(), KeyKind::AlbumArtist)
+            } else if !lead.is_empty() && folders[&folder(&s.path)].1 && single() {
+                (format!("{name}\u{1}{lead}"), KeyKind::Single)
+            } else {
+                (s.album_key.clone(), KeyKind::Folder)
+            };
+            Entry {
+                id: (*id).clone(),
+                name: name.clone(),
+                key,
+                kind,
+                lead,
+                album_artist,
+            }
+        })
+        .collect();
+    let mut up: Vec<usize> = (0..entries.len()).collect();
+    let mut by_key: HashMap<&str, usize> = HashMap::new();
+    let mut by_lead: HashMap<(&str, &str), usize> = HashMap::new();
+    for (i, e) in entries.iter().enumerate() {
+        let j = *by_key.entry(&e.key).or_insert(i);
+        union(&mut up, j, i);
+        if e.album_artist.is_none() && !e.lead.is_empty() {
+            let j = *by_lead.entry((&e.name, &e.lead)).or_insert(i);
+            union(&mut up, j, i);
+        }
+    }
+    // A song with an album artist joins songs without one whose lead artist is its album artist or its own.
+    for (i, e) in entries.iter().enumerate() {
+        let Some(album_artist) = &e.album_artist else {
+            continue;
+        };
+        for lead in [album_artist, &e.lead] {
+            if let Some(&j) = by_lead.get(&(e.name.as_str(), lead.as_str())) {
+                union(&mut up, i, j);
+            }
+        }
+    }
+    let mut album_key: HashMap<usize, (KeyKind, &str)> = HashMap::new();
+    for (i, e) in entries.iter().enumerate() {
+        let own = (e.kind, e.key.as_str());
+        album_key
+            .entry(root(&mut up, i))
+            .and_modify(|best| *best = (*best).min(own))
+            .or_insert(own);
+    }
+    let mut aliases = HashMap::new();
+    for (i, e) in entries.iter().enumerate() {
+        let key = album_key[&root(&mut up, i)].1;
+        if e.key != key {
+            aliases.insert(e.key.clone(), key.to_owned());
+        }
+        let s = by_id.get_mut(&e.id).expect("a shown song");
+        if s.album_key != key {
+            s.album_key = key.to_owned();
+            s.cover = Arc::new(CoverSource {
+                seed: key.to_owned(),
+                ..(*s.cover).clone()
+            });
+        }
+    }
+    aliases
+}
+
 impl Models {
     pub fn build(lib: &Library, state: &State) -> Self {
-        let by_id: HashMap<_, _> = lib
+        Self::build_linked(lib, state, &ArtistLinks::default())
+    }
+    /// `build`, joining albums across the artist names `links` makes one.
+    pub fn build_linked(lib: &Library, state: &State, links: &ArtistLinks) -> Self {
+        let mut by_id: HashMap<_, _> = lib
             .tracks
             .iter()
             .enumerate()
@@ -322,6 +532,7 @@ impl Models {
             })
             .collect();
         let mut catalog = lib.catalog(state, |t| by_id[&t.id()].artist_key.clone());
+        catalog.album_aliases = join_albums(&mut by_id, &catalog.songs, lib, state, links);
         let mut albums: HashMap<String, Group> = HashMap::new();
         let mut artists: HashMap<String, Group> = HashMap::new();
         let mut duration = 0.;

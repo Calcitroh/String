@@ -34,6 +34,7 @@ fn catalog() -> Catalog {
         tracks,
         albums: vec![group("one", "s1"), group("two", "s2 s3")],
         artists: vec![group("a", "s1 s4"), group("b", "s2 s3")],
+        ..Default::default()
     }
 }
 fn ctx(kind: &str, key: &str) -> Value {

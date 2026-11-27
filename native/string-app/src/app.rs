@@ -381,8 +381,13 @@ impl eframe::App for App {
             self.views.toast.set(msg);
         }
         rt.store.poll(&mut s);
+        let generation = s.generation;
         if let Some(msg) = s.poll_spotify() {
             self.views.toast.set(msg);
+        }
+        // Its artist links can join albums: what plays after an album's end is decided again.
+        if generation != s.generation {
+            rt.player.queue_changed();
         }
         if self.views.stats.sync_phone(&self.platform.phone.users) {
             self.platform.phone.request();

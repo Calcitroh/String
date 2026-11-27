@@ -59,13 +59,18 @@ fn songs() -> Value {
 }
 
 impl Catalog {
-    /// Early native profiles included the separator for a drive-root album directory.
-    pub fn resolve_album_key<'a>(&self, key: &'a str) -> &'a str {
+    /// A saved album key as the album's key now: one a joined album's song had on its own, or (early native
+    /// profiles) one with the separator after a drive-root album directory.
+    pub fn resolve_album_key<'a>(&'a self, key: &'a str) -> &'a str {
+        let alias = |k: &'a str| self.album_aliases.get(k).map_or(k, String::as_str);
+        if self.album_aliases.contains_key(key) {
+            return alias(key);
+        }
         if let Some((_, dir)) = key.rsplit_once('\u{1}')
             && matches!(dir.as_bytes(), [drive, b':', b'\\' | b'/'] if drive.is_ascii_alphabetic())
             && !self.albums.iter().any(|g| g.key == key)
         {
-            return &key[..key.len() - 1];
+            return alias(&key[..key.len() - 1]);
         }
         key
     }

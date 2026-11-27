@@ -1,6 +1,6 @@
 use crate::{
     integration::spotify::{self, Job, Outcome, SpotifyLayer},
-    model::{Ids, Models, Song},
+    model::{ArtistLinks, Ids, Models, Song},
 };
 use chrono::{Local, NaiveDate};
 use crossbeam_channel::{Receiver, TryRecvError};
@@ -20,7 +20,7 @@ use string_core::{
     state::State,
     stats::{Listening, Track as CountedTrack},
 };
-use string_extras::spotify::{LibrarySong, Resolved};
+use string_extras::spotify::{LibrarySong, Resolved, artist_links};
 
 /// Queue controls used by both the live player and the in-memory playback tests.
 pub trait Transport {
@@ -116,6 +116,8 @@ pub struct Session {
     spotify_job: Option<Job>,
     /// How the last import or removal ended.
     pub spotify_outcome: Option<Outcome>,
+    /// The artist names the Spotify history links by hand: albums join across them.
+    album_links: ArtistLinks,
 }
 /// What the Stats panel says about the imported Spotify history.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -174,10 +176,21 @@ impl Session {
             spotify_home: None,
             spotify_job: None,
             spotify_outcome: None,
+            album_links: ArtistLinks::default(),
         }
     }
     pub fn rebuild(&mut self) {
-        self.models = Models::build(&self.library, &self.state);
+        self.rebuild_models();
+        self.cards_revision += 1;
+        if self.spotify.is_some() && self.spotify_matched != self.songs_fingerprint() {
+            let had = self.spotify_view.is_some();
+            self.resolve_spotify();
+            self.spotify_changed(had);
+        }
+    }
+    /// `rebuild` without replaying the card grids' rise: the pages still show what changed.
+    fn rebuild_models(&mut self) {
+        self.models = Models::build_linked(&self.library, &self.state, &self.album_links);
         for id in &self.failed {
             if let Some(s) = self.models.catalog.tracks.get_mut(id) {
                 s.unplayable = true;
@@ -185,12 +198,6 @@ impl Session {
         }
         self.invalidate_plan();
         self.generation += 1;
-        self.cards_revision += 1;
-        if self.spotify.is_some() && self.spotify_matched != self.songs_fingerprint() {
-            let had = self.spotify_view.is_some();
-            self.resolve_spotify();
-            self.spotify_changed(had);
-        }
     }
     /// The songs Spotify plays are matched to: the library's in library order, hidden ones too, under the names
     /// String's own plays record, so a matched Spotify play adds to the person's own plays of that song.
@@ -302,6 +309,17 @@ impl Session {
             self.spotify_view,
             self.spotify_matched,
         ) = layer.into_parts();
+        // The history comes in a moment after String opens: its artist links join albums quietly then.
+        let links = ArtistLinks::new(
+            self.spotify
+                .as_ref()
+                .map(|doc| artist_links(&doc.value.0))
+                .unwrap_or_default(),
+        );
+        if links != self.album_links {
+            self.album_links = links;
+            self.rebuild_models();
+        }
         // A scan can finish while a worker matches.
         if self.spotify.is_some() && self.spotify_matched != self.songs_fingerprint() {
             self.resolve_spotify();

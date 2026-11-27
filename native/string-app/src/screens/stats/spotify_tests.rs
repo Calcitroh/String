@@ -328,3 +328,45 @@ fn a_full_size_spotify_layer_opens_and_draws_quickly() {
     assert!(worker < Duration::from_secs(10), "{worker:?}");
     assert!(snapshot < Duration::from_secs(5), "{snapshot:?}");
 }
+
+#[test]
+fn artist_links_in_the_history_join_albums_without_replaying_the_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = storage::folder(dir.path(), true);
+    let mut library = Library::default();
+    for (path, artist, album_artist) in [
+        (r"C:\Music\A\1.mp3", "Ena", "Ena"),
+        (r"C:\Music\B\2.mp3", "江奈", ""),
+    ] {
+        let mut t = song(path, "Track", artist);
+        t.tags.album = "Moon Songs".into();
+        t.tags.album_artist = album_artist.into();
+        library.tracks.push(t);
+    }
+    let mut s = Session::new(Default::default(), Default::default(), library);
+    let albums = |s: &Session| s.models.catalog.albums.len();
+    assert_eq!(albums(&s), 2);
+    let mut layer = folder.read::<SpotifyHistory>().unwrap();
+    layer.value = history(Local::now().date_naive());
+    layer.value.0.set_top_field(
+        "sameAs",
+        serde_json::json!([{ "artist": "江奈", "as": { "artist": "Ena" } }]),
+    );
+    layer.save().unwrap();
+    let (generation, cards) = (s.generation, s.cards_revision);
+    s.set_spotify(SpotifyLayer::matched(layer, s.spotify_songs()));
+    assert_eq!(albums(&s), 1);
+    assert!(
+        s.generation > generation,
+        "album pages show the joined album"
+    );
+    assert_eq!(s.cards_revision, cards, "no card grid replays its rise");
+    s.rebuild();
+    assert_eq!(albums(&s), 1, "a rescan keeps the link");
+    s.set_spotify(SpotifyLayer::default());
+    assert_eq!(
+        albums(&s),
+        2,
+        "without the history, the names are apart again"
+    );
+}

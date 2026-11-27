@@ -344,6 +344,32 @@ fn links(history: &Listening) -> Links {
     links
 }
 
+/// The artist links in `sameAs` (`{ "artist", "as": { "artist" } }`), as written: (the name in the history, the
+/// library's name). Albums use them too: a name written in another script joins the library artist's albums. Links
+/// with other keys or an empty name are passed over, as for matching.
+pub fn artist_links(history: &Listening) -> Vec<(String, String)> {
+    let name = |v: &serde_json::Value| {
+        let o = v.as_object()?;
+        let s = o.get("artist")?.as_str()?;
+        (!spelling(s).is_empty()).then(|| s.to_owned())
+    };
+    let Some(list) = history.top_field(LINKS).and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|link| {
+            let to = link.get("as")?;
+            let only = |v: &serde_json::Value, keys: &[&str]| {
+                v.as_object()
+                    .is_some_and(|o| o.keys().all(|k| keys.contains(&k.as_str())))
+            };
+            (only(link, &["artist", "as"]) && only(to, &["artist"]))
+                .then(|| Some((name(link)?, name(to)?)))
+                .flatten()
+        })
+        .collect()
+}
+
 /// Marks that tell names apart when whole names are compared: they join or split credits ("River & Stone" is not
 /// "River Stone", "North+" is not "North Plus", "North-X-West" is not "North x West") or change a note ("C#" is not
 /// "C").
