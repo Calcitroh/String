@@ -507,14 +507,17 @@ impl Session {
         self.preview.is_some()
     }
     pub fn load_current(&mut self, p: &impl Transport, start: bool, pos: f64) {
-        // The queue's song takes the sound back (a media key, a pick, the recap closing): no preview to put back.
-        self.preview = None;
+        // The queue's song takes the sound back (a media key, a pick, the recap closing): no preview to put back. The
+        // song set aside coming back where it was is the same listen, counted as it was.
+        let resumed = self.preview.take().filter(|b| {
+            b.id.as_deref() == self.state.queue.current() && (b.position - pos).abs() < 0.5
+        });
         self.pending = None;
         self.superseded = None;
         self.active = self.key();
         self.active_failed = false;
         self.active_duration = None;
-        self.counted = false;
+        self.counted = resumed.is_some_and(|b| b.counted);
         self.was_playing = false;
         self.last_tick = Instant::now();
         if let Some(track) = self
@@ -1154,6 +1157,21 @@ mod player_tests {
         s.preview(&p, "b.wav", 60., true);
         s.end_preview(&p);
         assert!(s.counted, "closing the recap doesn't count the same play again");
+    }
+
+    #[test]
+    fn play_from_media_controls_during_a_preview_keeps_the_count() {
+        let mut s = session(&["a.wav", "b.wav"]);
+        select(&mut s, &["a.wav"], 0);
+        s.state.queue.seek(80.);
+        s.counted = true;
+        let p = Calls::default();
+        s.preview(&p, "b.wav", 60., false);
+        // Windows' Play button: the queue's song comes back where it was
+        s.resume(&p);
+        assert_eq!(p.take(), ["play b.wav 60", "play a.wav 80"]);
+        assert!(s.counted, "the same listen isn't counted again");
+        assert!(!s.previewing());
     }
 
     #[test]

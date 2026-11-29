@@ -488,29 +488,29 @@ fn join_albums(
         }
     }
     // A song with an album artist joins songs without one whose lead artist is its album artist or, when no album of
-    // that name is that artist's own, its own lead artist (a label's or a compilation's album). Copies that two
-    // releases with different album artists would both claim join neither, so they never make those releases one.
-    let mut claims: HashMap<(&str, &str), (Vec<usize>, Vec<usize>)> = HashMap::new();
+    // that name is that artist's own, its own lead artist (a label's or a compilation's album). Claims are weighed
+    // per group of songs without one (copies in one folder are one group already), and the group joins only when
+    // every claim it has comes from one release: copies two releases would both claim never make them one.
+    let mut claims: HashMap<usize, (Vec<usize>, Vec<usize>)> = HashMap::new();
     for (i, e) in entries.iter().enumerate() {
         let Some(album_artist) = &e.album_artist else {
             continue;
         };
-        let own = (e.name.as_str(), album_artist.as_str());
-        if by_lead.contains_key(&own) {
-            claims.entry(own).or_default().0.push(i);
+        if let Some(&j) = by_lead.get(&(e.name.as_str(), album_artist.as_str())) {
+            claims.entry(root(&mut up, j)).or_default().0.push(i);
         }
-        let by = (e.name.as_str(), e.lead.as_str());
-        if e.lead != *album_artist && by_lead.contains_key(&by) {
-            claims.entry(by).or_default().1.push(i);
+        if e.lead != *album_artist
+            && let Some(&j) = by_lead.get(&(e.name.as_str(), e.lead.as_str()))
+        {
+            claims.entry(root(&mut up, j)).or_default().1.push(i);
         }
     }
-    for (k, (own, by)) in &claims {
+    // the release each claim comes from, before any group joins one
+    let release: Vec<usize> = (0..entries.len()).map(|i| root(&mut up, i)).collect();
+    for (group, (own, by)) in &claims {
         let pick = if own.is_empty() { by } else { own };
-        let first = &entries[pick[0]].album_artist;
-        if pick.iter().all(|&i| entries[i].album_artist == *first) {
-            for &i in pick {
-                union(&mut up, i, by_lead[k]);
-            }
+        if pick.iter().all(|&i| release[i] == release[pick[0]]) {
+            union(&mut up, *group, pick[0]);
         }
     }
     let mut album_key: HashMap<usize, (KeyKind, &str)> = HashMap::new();

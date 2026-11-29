@@ -133,6 +133,41 @@ fn an_untagged_copy_does_not_join_an_album_and_a_compilation() {
 }
 
 #[test]
+fn loose_copies_by_both_releases_artists_do_not_join_them() {
+    let tracks = [
+        tagged("1", "Hit", "North", "Greatest Hits", "North"),
+        tagged("2", "Guest Spot", "North", "Greatest Hits", "Various Artists"),
+        tagged("3", "Other Act", "South", "Greatest Hits", "Various Artists"),
+        // two loose copies in one folder: one album there
+        flat("Loose Copy", "North", "Greatest Hits"),
+        flat("Loose South", "South", "Greatest Hits"),
+        flat("Other", "Someone", "Elsewhere"),
+    ];
+    let m = model(&tracks);
+    let found = albums(&m, "Greatest Hits");
+    assert!(
+        found.iter().all(|a| !(a.contains(&"Hit".to_owned()) && a.contains(&"Other Act".to_owned()))),
+        "the solo album and the compilation stay apart: {found:?}"
+    );
+}
+
+#[test]
+fn album_artists_with_one_lead_are_still_two_releases() {
+    let tracks = [
+        tagged("1", "Solo", "North", "Night Score", "North"),
+        tagged("2", "Together", "North", "Night Score", "North & West"),
+        flat("Loose Copy", "North", "Night Score"),
+        flat("Other", "Someone", "Elsewhere"),
+    ];
+    let m = model(&tracks);
+    let found = albums(&m, "Night Score");
+    assert!(
+        found.iter().all(|a| !(a.contains(&"Solo".to_owned()) && a.contains(&"Together".to_owned()))),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn an_untagged_copy_between_two_labels_joins_neither() {
     let tracks = [
         tagged("1", "Song A", "North", "Night Score", "Label One"),

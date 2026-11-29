@@ -241,7 +241,7 @@ fn run() -> Result<i32, Error> {
     // A window whose graphics can't start fails before the app is made, so the next try still has everything.
     let root = args.root.clone();
     let pending = Rc::new(RefCell::new(Some((args, platform, adds, exit))));
-    let open = |wgpu_options| {
+    let open = |t: graphics::Try, watch: Option<Arc<graphics::Watch>>, broken: bool| {
         let pending = pending.clone();
         eframe::run_native(
             "String",
@@ -250,7 +250,7 @@ fn run() -> Result<i32, Error> {
                 centered: false,
                 persist_window: false,
                 viewport: viewport.clone(),
-                wgpu_options,
+                wgpu_options: graphics::config(t, watch.clone(), broken),
                 ..Default::default()
             },
             Box::new(move |cc| {
@@ -258,24 +258,25 @@ fn run() -> Result<i32, Error> {
                     .borrow_mut()
                     .take()
                     .ok_or("String's window was made twice")?;
+                if let (Some(watch), Some(rs)) = (watch, cc.wgpu_render_state.as_ref()) {
+                    rs.device.set_device_lost_callback(move |reason, message| {
+                        watch.device_lost(reason, &message)
+                    });
+                }
                 Ok(Box::new(app::App::new(cc, args, platform, adds, exit)?))
             }),
         )
     };
     // WGPU_BACKEND, when set, decides alone. A self-test can make the first try fail to try the way back.
     let outcome = if let Some(chosen) = egui_wgpu::wgpu::Backends::from_env() {
-        let mut options = graphics::config(graphics::Try::Dx12Any, None, false);
-        if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
-            setup.instance_descriptor.backends = chosen;
-        }
-        open(options)
+        open(graphics::Try::Chosen(chosen), None, false)
     } else {
         let broken = auto && std::env::var_os("STRING_SMOKE_GRAPHICS").is_some_and(|v| v == "no-dx12");
         let tries = graphics::tries(graphics::marked(&root, std::time::SystemTime::now()));
         let mut outcome = Ok(());
         for (n, &t) in tries.iter().enumerate() {
             let watch = (t == graphics::Try::Dx12Card).then(|| graphics::Watch::new(&root, log.clone()));
-            outcome = open(graphics::config(t, watch, broken && n == 0));
+            outcome = open(t, watch, broken && n == 0);
             match &outcome {
                 Err(eframe::Error::Wgpu(why)) if pending.borrow().is_some() => {
                     if let Some(next) = tries.get(n + 1) {

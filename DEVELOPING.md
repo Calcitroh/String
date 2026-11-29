@@ -364,11 +364,12 @@ at a time.
   - **Graphics** (`graphics.rs`): the window asks wgpu for DirectX 12 on a real graphics card first. On Windows it
     opens sooner than Vulkan, which wgpu picks on its own, and the Vulkan and OpenGL drivers aren't loaded at all, so
     String reserves far less memory. The device favours memory over allocation speed (`MemoryHints::MemoryUsage`); the
-    card is still the fastest one, and DirectX 12's software renderer (WARP) never counts as one. A failure to start
-    graphics comes back from eframe before String's app is made, so the window opens again with Vulkan and OpenGL, then
-    with DirectX 12's software renderer (a virtual machine without a card), and `errors.log` says why. DirectX 12 can
-    also start and then fail most frames (a broken driver): 120 failed frames within 10 s (not counting resizing or a
-    hidden window) leave `<data>\graphics-fallback.txt`, and for 30 days from it String starts on Vulkan and OpenGL.
+    card is still the fastest one (the integrated one with `WGPU_POWER_PREF=low`), and DirectX 12's software renderer
+    (WARP) never counts as one. A failure to start graphics comes back from eframe before String's app is made, so the
+    window opens again with Vulkan and OpenGL, then with DirectX 12's software renderer picked by name (a virtual
+    machine without a card), and `errors.log` says why. DirectX 12 can also start and then fail (a broken driver): 120
+    failed frames within 10 s (not counting resizing or a hidden window), or its device lost for any reason but String
+    letting go of it, leave `<data>\graphics-fallback.txt`, and for 30 days from it String starts on Vulkan and OpenGL.
     `WGPU_BACKEND` decides alone when it's set. In a self-test, `STRING_SMOKE_GRAPHICS=no-dx12` makes the first try
     fail, to check the way back.
   - The allocator is mimalloc: scanning, loading and drawing make many small, short-lived allocations.
