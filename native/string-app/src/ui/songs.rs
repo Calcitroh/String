@@ -234,7 +234,14 @@ fn row_link(
         p.hline(hit_rect.x_range(), baseline + 3., (1., tint.ink(0.5)));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    paint_placed(p, r, 0., at, galley, if hovered { TEXT } else { MUTED });
+    paint_placed(
+        p,
+        r,
+        0.,
+        at,
+        galley,
+        if hovered { pal().text } else { pal().muted },
+    );
     response.is_some_and(|r| r.clicked())
 }
 
@@ -312,9 +319,9 @@ pub fn show(
             "Mono",
             10.,
             if sort.is_some_and(|(key, _)| key == k) {
-                TEXT
+                pal().text
             } else {
-                MUTED
+                pal().muted
             },
         );
         if sort.is_some() && !k.is_empty() && hit(ui, r, ("sort", k), title).clicked() {
@@ -322,7 +329,7 @@ pub fn show(
         }
     }
     ui.painter()
-        .hline(header.x_range(), header.bottom(), (1., HAIR2));
+        .hline(header.x_range(), header.bottom(), (1., pal().hair2));
     ui.spacing_mut().item_spacing.y = 0.;
     if ids.is_empty() {
         return action;
@@ -360,7 +367,7 @@ pub fn show(
                 );
             }
             if playlist {
-                p.hline(r.x_range(), r.bottom() - 0.5, (1., HAIR));
+                p.hline(r.x_range(), r.bottom() - 0.5, (1., pal().hair));
             }
             let line =
                 |a: usize, b: usize| area(r.left() + cols[a], r.top(), cols[b] - cols[a] - 6., ROW);
@@ -372,7 +379,7 @@ pub fn show(
                     ui.painter(),
                     Rect::from_center_size(num.center(), Vec2::splat(17.)),
                     if active && playing { "pausef" } else { "playf" },
-                    TEXT,
+                    pal().text,
                 );
                 if res.clicked() {
                     action = Some(if active {
@@ -399,7 +406,7 @@ pub fn show(
                     Align2::CENTER_CENTER,
                     n.to_string(),
                     font("Mono", 11.),
-                    FAINT,
+                    pal().faint,
                 );
             }
             let p = ui.painter().clone();
@@ -417,7 +424,7 @@ pub fn show(
                 &song.title,
                 "Strong",
                 14.,
-                TEXT,
+                pal().text,
             );
             if row_link(
                 ui,
@@ -472,7 +479,7 @@ pub fn show(
                     &value,
                     "Mono",
                     11.,
-                    FAINT,
+                    pal().faint,
                 );
             }
             let is_liked =
@@ -483,7 +490,7 @@ pub fn show(
                 if is_liked {
                     crate::screens::cards::lit_heart(&p, icon, tint);
                 } else {
-                    glyph::draw(&p, icon, "heart", MUTED);
+                    glyph::draw(&p, icon, "heart", pal().muted);
                 }
                 if hit(ui, hr, ("row like", i), "Toggle liked").clicked() {
                     action = Some(Action::LikeOne(i));
@@ -494,7 +501,7 @@ pub fn show(
                 Align2::RIGHT_CENTER,
                 time(song.duration),
                 font("Mono", 12.),
-                MUTED,
+                pal().muted,
             );
             if response.clicked() {
                 let m = ui.input(|s| s.modifiers);

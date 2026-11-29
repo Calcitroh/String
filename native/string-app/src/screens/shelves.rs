@@ -327,14 +327,20 @@ fn chip(ui: &mut Ui, r: Rect, salt: (&str, &str), label: &str, on: bool) -> bool
     let hover = on && resp.hovered();
     let p = ui.painter();
     if hover {
-        p.rect(r, 0, RAISED, (1., HAIR3), StrokeKind::Inside);
+        p.rect(
+            r,
+            0,
+            pal().raised,
+            (1., edge_or(pal().hair3)),
+            StrokeKind::Inside,
+        );
     } else {
-        p.rect_stroke(r, 0, (1., HAIR2), StrokeKind::Inside);
+        p.rect_stroke(r, 0, (1., pal().hair2), StrokeKind::Inside);
     }
     let color = match (on, hover) {
-        (false, _) => FAINT,
-        (true, true) => TEXT,
-        (true, false) => MUTED,
+        (false, _) => pal().faint,
+        (true, true) => pal().text,
+        (true, false) => pal().muted,
     };
     match label {
         "Back" | "Next" => {
@@ -372,14 +378,14 @@ fn heading(ui: &mut Ui, row: Row, total: usize, back: bool, next: bool) -> Optio
         ui.label(
             mono(row.about(), 10.5)
                 .extra_letter_spacing(0.3)
-                .color(FAINT),
+                .color(pal().faint),
         );
     });
     let mut act = None;
     let all = format!("SEE ALL {}", library::thousands(total));
     let w = ui
         .painter()
-        .layout_no_wrap(all.clone(), font("HUD", 10.5), TEXT)
+        .layout_no_wrap(all.clone(), font("HUD", 10.5), pal().text)
         .size()
         .x
         + 22.;

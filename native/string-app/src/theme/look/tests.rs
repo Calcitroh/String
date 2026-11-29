@@ -430,3 +430,76 @@ fn a_saved_change_is_read_again_and_no_file_is_held() {
     drop(tx);
     w.join().unwrap();
 }
+
+// ------------------------------------------------------------------------------------------- a theme's built-in look
+
+fn forest() -> Spec {
+    spec(
+        crate::theme::themes::FOREST
+            .look
+            .expect("Forest's look")
+            .css,
+    )
+}
+
+#[test]
+fn forest_look_reads_like_his_css() {
+    let s = forest();
+    let b = &s.brand;
+    let logo = b.picture.as_ref().expect("the logo");
+    assert_eq!(logo.url, "forest-logo.png");
+    assert_eq!(logo.fit, Fit::Contain);
+    assert!(logo.content);
+    assert_eq!(b.height, Some(100.));
+    assert_eq!(b.padding, [Some(5.), Some(8.), Some(5.), Some(8.)]);
+    assert!(b.hide_wire && b.hide_name && !b.hidden);
+    let main = s.main.as_ref().expect("the photo");
+    assert_eq!(main.url, "forest-background.webp");
+    assert_eq!(main.fit, Fit::Cover);
+    // the tint is the theme's own, not the look's
+    assert!(s.hi.is_empty());
+}
+
+#[test]
+fn forest_pictures_decode() {
+    let l = load_builtin(crate::theme::themes::FOREST.look.unwrap());
+    assert_eq!(l.logo.as_ref().expect("the logo").natural, [364, 176]);
+    assert_eq!(l.main.as_ref().expect("the photo").natural, [1694, 1171]);
+}
+
+#[test]
+fn own_look_wins_part_by_part() {
+    let f = forest();
+    assert_eq!(pick_brand(None, Some(&f)), Some(Source::Theme));
+    assert_eq!(pick_main(None, Some(&f)), Some(Source::Theme));
+    assert_eq!(pick_brand(None, None), None);
+    let only_hi = spec(":root { --hi: 1 2 3 !important }");
+    assert_eq!(pick_brand(Some(&only_hi), Some(&f)), Some(Source::Theme));
+    assert_eq!(pick_main(Some(&only_hi), Some(&f)), Some(Source::Theme));
+    let logo = spec(".brand { background: url(mine.png) }");
+    assert_eq!(pick_brand(Some(&logo), Some(&f)), Some(Source::Look));
+    assert_eq!(pick_main(Some(&logo), Some(&f)), Some(Source::Theme));
+    let back = spec("#main { background: url(mine.jpg) }");
+    assert_eq!(pick_main(Some(&back), Some(&f)), Some(Source::Look));
+    assert_eq!(pick_brand(Some(&back), Some(&f)), Some(Source::Theme));
+    let gone = spec(".brand { display: none }");
+    assert_eq!(pick_brand(Some(&gone), Some(&f)), Some(Source::Look));
+    // String's own theme has no look: the person's look or nothing
+    assert_eq!(pick_brand(Some(&logo), None), Some(Source::Look));
+    assert_eq!(pick_main(Some(&only_hi), None), None);
+}
+
+#[test]
+fn plain_hi_loses_to_a_theme_tint() {
+    let theme = Tint::Theme([91, 170, 231]);
+    assert_eq!(spec(":root { --hi: 1 2 3 }").tint_over(theme), None);
+    assert_eq!(
+        spec(":root { --hi: 1 2 3 !important }").tint_over(theme),
+        Some([1, 2, 3])
+    );
+    assert_eq!(spec("* { --hi: 1 2 3 }").tint_over(theme), Some([1, 2, 3]));
+    assert_eq!(
+        spec(":root.tint-arc { --hi: 1 2 3 !important }").tint_over(theme),
+        None
+    );
+}

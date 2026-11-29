@@ -266,7 +266,9 @@ impl App {
 }
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        [0.0196, 0.0196, 0.0235, 1.]
+        // the theme's page colour, so a resize never shows anything brighter
+        let [r, g, b, _] = theme::themes::current().pal.bg.to_array();
+        [r as f32 / 255., g as f32 / 255., b as f32 / 255., 1.]
     }
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         if self.closing {
@@ -331,7 +333,9 @@ impl eframe::App for App {
         }
         let recycling = crate::screens::dupes::recycling();
         if recycling {
-            let tint = Tint::parse(s.setting("tint").as_str());
+            let theme = crate::theme::themes::by_id(s.setting("theme").as_str());
+            crate::theme::themes::set_current(&ctx, theme);
+            let tint = Tint::parse(s.setting("tint").as_str(), theme);
             let mono = s.setting("artMono").as_bool().unwrap_or(true);
             let mut v = View {
                 adds: &self.adds.input,
@@ -485,7 +489,9 @@ impl eframe::App for App {
         });
         let mut s = rt.session.lock().unwrap();
         let st = rt.player.status();
-        let tint = Tint::parse(s.setting("tint").as_str());
+        let theme = crate::theme::themes::by_id(s.setting("theme").as_str());
+        crate::theme::themes::set_current(&ctx, theme);
+        let tint = Tint::parse(s.setting("tint").as_str(), theme);
         let mono = s.setting("artMono").as_bool().unwrap_or(true);
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f32().min(0.1);

@@ -2,7 +2,7 @@ use crate::{
     player_bar,
     route::Route,
     screens,
-    theme::{look, *},
+    theme::{look, themes, *},
     ui::{self, area, child},
     view::{Overlay, View},
 };
@@ -115,6 +115,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     crate::screens::settings::flush_pending(v);
     // the person's own look.css: "Use my look.css" is on unless turned off, as in 1.x
     look::frame(ui.ctx(), v.s.setting("look").as_bool().unwrap_or(true));
+    // the theme's own logo and picture, under the person's look
+    look::set_theme(themes::current());
     ui::set_tint(ui.ctx(), v.tint);
     screens::dupes::settle(v);
     let r = ui.max_rect();
@@ -170,16 +172,26 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
     let r = ui.max_rect();
     let p = ui.painter().clone();
     let t = v.tint;
-    // rgb(4 4 5) with a faint light from the top, as the web version's sidebar
-    p.rect_filled(r, 0, DEEP);
-    ui::gradient(
-        &p,
-        r.with_max_y(r.top() + 220.),
-        white(0.02),
-        egui::Color32::TRANSPARENT,
-        false,
+    let theme = themes::current();
+    match theme.side {
+        // rgb(4 4 5) with a faint light from the top, as the web version's sidebar
+        themes::Fill::Own => {
+            p.rect_filled(r, 0, pal().deep);
+            ui::gradient(
+                &p,
+                r.with_max_y(r.top() + 220.),
+                white(0.02),
+                egui::Color32::TRANSPARENT,
+                false,
+            );
+        }
+        themes::Fill::Stops(stops) => ui::stops(&p, r, stops),
+    }
+    p.vline(
+        r.right() - 1.,
+        r.y_range(),
+        (1., theme.side_line.unwrap_or(pal().hair)),
     );
-    p.vline(r.right() - 1., r.y_range(), (1., HAIR));
     // the logo box (1.x's .brand): the person's own picture from their look, if any, then String's logo unless the
     // look hides it: the logo as a small record that turns while music plays, then S T R I N G with a soft halo
     let brand = look::brand();
@@ -213,7 +225,7 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
             "HUD",
             15.,
             5.7,
-            TEXT,
+            pal().text,
             egui::Align2::LEFT_CENTER,
             (20., 0.4, t),
         );
@@ -242,33 +254,55 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
         (Route::Liked, "heart", v.s.models.liked.len().to_string()),
         (Route::Stats, "chart", short_time(today)),
     ];
-    // rows 38 px tall, 1 px apart; the one open lit by a tint fading to the right and a glowing edge
+    // rows 38 px tall, 1 px apart; in String's own theme the one open is lit by a tint fading to the right and a
+    // glowing edge; a theme with boxed buttons draws a box in each row, 5 px apart, the open one lighter
+    let boxed = matches!(theme.nav, themes::Nav::Boxed { .. });
     for (idx, (route, icon, count)) in nav.into_iter().enumerate() {
-        let row = area(
-            r.left() + 10.,
-            top + idx as f32 * 39.,
-            r.width() - 21.,
-            38.,
-        );
+        let row = area(r.left() + 10., top + idx as f32 * 39., r.width() - 21., 38.);
         let res = ui::hit(ui, row, route.path(), route.title());
         let on = v.views.history.current == route;
-        if on {
-            ui::gradient(&p, row, t.ink(0.12), egui::Color32::TRANSPARENT, true);
-            let edge = Rect::from_min_max(
-                pos2(row.left(), row.top() + 9.),
-                pos2(row.left() + 2., row.bottom() - 9.),
-            );
-            ui::glow(&p, edge, 1., 10., t.ink(0.5));
-            p.rect_filled(edge, 0, t.ink(1.));
-        } else if res.hovered() {
-            p.rect_filled(row, 0, white(0.035));
+        match theme.nav {
+            themes::Nav::Glow => {
+                if on {
+                    ui::gradient(&p, row, t.ink(0.12), egui::Color32::TRANSPARENT, true);
+                    let edge = Rect::from_min_max(
+                        pos2(row.left(), row.top() + 9.),
+                        pos2(row.left() + 2., row.bottom() - 9.),
+                    );
+                    ui::glow(&p, edge, 1., 10., t.ink(0.5));
+                    p.rect_filled(edge, 0, t.ink(1.));
+                } else if res.hovered() {
+                    p.rect_filled(row, 0, white(0.035));
+                }
+            }
+            themes::Nav::Boxed {
+                fill,
+                open,
+                edge,
+                radius,
+            } => {
+                let fill = if on {
+                    open
+                } else if res.hovered() {
+                    fill.lerp_to_gamma(open, 0.5)
+                } else {
+                    fill
+                };
+                p.rect(
+                    row.shrink2(vec2(0., 2.)),
+                    radius,
+                    fill,
+                    (1., edge),
+                    egui::StrokeKind::Inside,
+                );
+            }
         }
         let color = if on {
             t.ink(1.)
-        } else if res.hovered() {
-            TEXT
+        } else if res.hovered() || boxed {
+            pal().text
         } else {
-            MUTED
+            pal().muted
         };
         ui::glyph::draw(
             &p,
@@ -293,7 +327,7 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
             "Mono",
             10.5,
             0.,
-            FAINT,
+            if boxed { pal().muted } else { pal().faint },
             egui::Align2::RIGHT_CENTER,
         );
         if res.clicked() {
@@ -308,7 +342,7 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
             pos2(r.right(), r.bottom() - 40.),
         ),
     );
-    p.hline(r.x_range(), r.bottom() - 40., (1., HAIR));
+    p.hline(r.x_range(), r.bottom() - 40., (1., pal().hair));
     ui::label(
         &p,
         area(x, r.bottom() - 32., r.width() - 40., 18.),
@@ -319,7 +353,7 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
         ),
         "Mono",
         10.5,
-        FAINT,
+        pal().faint,
     );
 }
 /// Today's listening for the sidebar, as the web version writes it: "1H 30M", "45M", "<1M".
@@ -352,7 +386,7 @@ fn topbar(ui: &mut Ui, v: &mut View<'_>) {
             ui.painter().circle_filled(
                 b.center(),
                 16.,
-                egui::Color32::from_rgba_premultiplied(4, 4, 5, 170),
+                tone(egui::Color32::from_rgba_premultiplied(4, 4, 5, 170)),
             );
         }
         if res.clicked() && on {
@@ -370,18 +404,17 @@ fn topbar(ui: &mut Ui, v: &mut View<'_>) {
         (r.width() - 86. - 22. - 120.).clamp(175., 380.),
         38.,
     );
-    ui.painter().rect(
-        rect,
-        19,
-        egui::Color32::from_rgb(2, 2, 3),
-        (1., HAIR2),
-        egui::StrokeKind::Inside,
-    );
+    // nearly black with a hairline, unless the theme has its own
+    let (fill, line) = themes::current()
+        .search
+        .unwrap_or((egui::Color32::from_rgb(2, 2, 3), pal().hair2));
+    ui.painter()
+        .rect(rect, 19, fill, (1., line), egui::StrokeKind::Inside);
     ui::glyph::draw(
         ui.painter(),
         area(rect.left() + 11., y - 8., 16., 16.),
         "search",
-        MUTED,
+        pal().muted,
     );
     let edit = ui.put(
         rect.shrink2(vec2(12., 4.)).with_min_x(rect.left() + 35.),
@@ -425,7 +458,7 @@ fn topbar(ui: &mut Ui, v: &mut View<'_>) {
             &status,
             "Mono",
             11.,
-            MUTED,
+            pal().muted,
         );
     }
     if ui::round_btn(

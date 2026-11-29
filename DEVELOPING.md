@@ -347,6 +347,20 @@ at a time.
     sound, music collection, サウンドトラック, サントラ), Just added, Singles (one-song albums, smaller cards). Each row
     shows the cards that fit, paged with ‹ ›; See all opens `Route::Shelf` (`shelf/<row>`), the row as a grid with the
     sort bar. Listening totals are made once per library rebuild, Spotify history change and day, never per tick.
+  - **Themes** (`theme\themes.rs`, Settings → Themes): String's own look and Forest (by awepollyon), saved as
+    `set.theme` (`"string"`, the default for anything else, or `"forest"`). A theme is a `Palette` every screen
+    draws with through `pal()` (surfaces, hairlines and the four text greys; String's holds the colours the screens
+    used before themes, exactly), frame styles the shell draws differently (`Fill::Own` / `Stops` for the sidebar and
+    the player bar, `Nav::Glow` / `Boxed` for the page buttons, the search box, `edge` for the 1 px edge of panels,
+    cards, fields and popups through `edge_or`), its own tint (`Tint::Theme`, so the Tint row hides), `tone` for
+    near-black surfaces drawn with colours of their own (menus, popups, the queue drawer, Stats panels), and a built-in
+    look (`BuiltIn`: a look.css and the pictures it names, embedded from `assets\themes\`). The theme is picked once a
+    frame where the tint is read (`set_current`, which also restyles egui's own widgets); `look::set_theme` reads its
+    built-in look when it changes and drops the last one's pictures. The person's look.css stays on top part by part
+    (`pick_brand`, `pick_main`); a plain `--hi` loses to a theme's tint, an important one wins. A card per theme
+    (`ui\theme_card.rs`) draws the theme from its own colours and a 300×192 copy of its picture (`look::thumb`).
+    The self-test's `60-themes` … `67-theme-again` show Forest across the app and come back to the profile's theme.
+    `assets\themes\CREDITS.txt` goes into a release's `licenses\Artwork.txt`.
   - **Graphics** (`graphics` in `main.rs`): the window asks wgpu for DirectX 12 first. On Windows it opens sooner than
     Vulkan, which wgpu picks on its own, and the Vulkan and OpenGL drivers aren't loaded at all, so String reserves far
     less memory. The device favours memory over allocation speed (`MemoryHints::MemoryUsage`); the card is still the
@@ -427,8 +441,9 @@ Your own look in 2.0 (`string-app\src\theme\look.rs`) uses the same `<data>\look
 `set.look` as 1.x. egui can't run CSS, so it reads what it can draw, with 1.x's meaning: `--hi` (a custom `Tint`;
 without `!important` it wins over Mono only, as Arc and Ember's own rules are more specific), `.brand`'s picture,
 height and padding and its hidden parts (`.brand > *`, `svg`, `b`), and `#main`'s picture (size, position, repeat,
-`content-box`). The surfaces, text colours and fonts are left out: the colours are constants every screen draws
-with, and egui panics on a font it can't parse. Files are read whole, only inside the folder and never through a
+`content-box`), on top of the theme in use (a theme's own logo and picture show where the look.css sets none). The
+surfaces, text colours and fonts are left out: the colours come from the theme's palette, and egui panics on a font
+it can't parse. Files are read whole, only inside the folder and never through a
 link. A worker looks at the files the look uses (four times a second, once a second without a look.css) and reads
 them again once a change has held still for one look, so nothing is held open.
 

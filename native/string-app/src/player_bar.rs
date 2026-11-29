@@ -1,5 +1,5 @@
 use crate::{
-    theme::*,
+    theme::{themes, *},
     ui::{self, area, covers::Size},
     view::{Overlay, View},
 };
@@ -55,15 +55,25 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     let r = ui.max_rect();
     let p = ui.painter().clone();
     let t = v.tint;
-    p.rect_filled(r, 0, DEEP);
-    ui::gradient(
-        &p,
-        r.with_max_y(r.top() + r.height() * 0.6),
-        white(0.035),
-        Color32::TRANSPARENT,
-        false,
+    let theme = themes::current();
+    match theme.bar {
+        themes::Fill::Own => {
+            p.rect_filled(r, 0, pal().deep);
+            ui::gradient(
+                &p,
+                r.with_max_y(r.top() + r.height() * 0.6),
+                white(0.035),
+                Color32::TRANSPARENT,
+                false,
+            );
+        }
+        themes::Fill::Stops(stops) => ui::stops(&p, r, stops),
+    }
+    p.hline(
+        r.x_range(),
+        r.top(),
+        (1., theme.bar_line.unwrap_or(pal().hair2)),
     );
-    p.hline(r.x_range(), r.top(), (1., HAIR2));
     let layout = BarLayout::new(r);
     let (c1, c2) = (layout.song_width, layout.controls_width);
     let x0 = r.left() + 18.;
@@ -115,7 +125,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         "Medium",
         13.5,
         0.,
-        TEXT,
+        pal().text,
         Align2::LEFT_CENTER,
     );
     let sub = ui::spaced(
@@ -131,7 +141,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         "UI",
         12.,
         0.,
-        FAINT,
+        pal().faint,
         Align2::LEFT_CENTER,
     );
     let text_end = title.right().max(sub.right()).max(text_x);
@@ -221,7 +231,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         "Mono",
         11.,
         0.,
-        FAINT,
+        pal().faint,
         Align2::CENTER_CENTER,
     );
     let remain = v.s.setting("timeLeft") == true;
@@ -238,7 +248,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         "Mono",
         11.,
         0.,
-        FAINT,
+        pal().faint,
         Align2::CENTER_CENTER,
     );
     if ui::hit(ui, total, "duration", "Toggle time remaining").clicked() {
@@ -389,7 +399,7 @@ fn loop_controls(ui: &mut Ui, v: &mut View<'_>, response: &egui::Response, durat
             area(left, seek.top() - 56., width, 14.)
         };
         let hit = ui::hit(ui, chip, "loop chip", "Stop looping");
-        p.rect_filled(chip, 2, RAISED);
+        p.rect_filled(chip, 2, pal().raised);
         p.rect_stroke(
             chip,
             2,
@@ -566,7 +576,11 @@ mod player_tests {
                 pos2(egui::lerp(rail.x_range(), 0.25), rail.center().y - 5.5),
                 pos2(egui::lerp(rail.x_range(), 0.75), rail.center().y + 5.5),
             );
-            assert!(shapes.iter().any(|s| matches!(s, Shape::Rect(r) if r.rect == band)));
+            assert!(
+                shapes
+                    .iter()
+                    .any(|s| matches!(s, Shape::Rect(r) if r.rect == band))
+            );
             let chip = centre(&shapes, "0:50–2:30");
             assert!(chip.y < rail.top());
             click(v, chip, PointerButton::Primary);

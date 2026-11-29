@@ -504,7 +504,7 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
         .show(ctx, |ui| {
             let (rect, bg) = ui.allocate_exact_size(screen.size(), Sense::click());
             let p = ui.painter().clone();
-            p.rect_filled(rect, 0, BG);
+            p.rect_filled(rect, 0, pal().bg);
             let k = (rect.width() / 1040.)
                 .min(rect.height() / 680.)
                 .clamp(0.5, 1.8);
@@ -517,7 +517,7 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
             let w = (x1 - x0 - 8. * (count - 1) as f32) / count as f32;
             for i in 0..count {
                 let r = stage.rect(x0 + i as f32 * (w + 8.), 22., w, 2.);
-                p.rect_filled(r, 0, HAIR2);
+                p.rect_filled(r, 0, pal().hair2);
                 let fill = if i < slide || (i == slide && step == Step::Summary) {
                     1.
                 } else if i == slide {
@@ -526,7 +526,7 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
                     0.
                 };
                 if fill > 0. {
-                    let c = if i == slide { TEXT } else { MUTED };
+                    let c = if i == slide { pal().text } else { pal().muted };
                     p.rect_filled(r.with_max_x(r.left() + r.width() * fill), 0, c);
                 }
             }
@@ -558,7 +558,7 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
                 "click or → for the next  ·  ← back  ·  Esc closes",
                 "Mono",
                 10.5 * k,
-                GHOST,
+                pal().ghost,
             );
             if bg.clicked() && drawn.song.is_none() {
                 advance = true;
@@ -664,13 +664,16 @@ fn tonearm(p: &Painter, c: Pos2, r: f32, radius: f32, k: f32, swing: f32) {
     let pivot = c + vec2(1.06 * r, -1.0 * r);
     let target = c + Vec2::angled(-0.55) * radius - pivot;
     let stylus = pivot + egui::emath::Rot2::from_angle(-0.62 * (1. - swing)) * target;
-    p.circle_filled(pivot, 13. * k, PANEL2);
-    p.circle_stroke(pivot, 13. * k, (1., HAIR3));
+    p.circle_filled(pivot, 13. * k, pal().panel2);
+    p.circle_stroke(pivot, 13. * k, (1., pal().hair3));
     let dir = (stylus - pivot).normalized();
-    p.line_segment([pivot, stylus - dir * 8. * k], Stroke::new(2.2 * k, MUTED));
+    p.line_segment(
+        [pivot, stylus - dir * 8. * k],
+        Stroke::new(2.2 * k, pal().muted),
+    );
     p.line_segment(
         [stylus - dir * 12. * k, stylus + dir * 2. * k],
-        Stroke::new(7. * k, SECONDARY),
+        Stroke::new(7. * k, pal().secondary),
     );
 }
 
@@ -710,7 +713,7 @@ fn hours(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, first_wee
         &format!("{shown:.1}"),
         "HUD",
         96. * s.k,
-        TEXT,
+        pal().text,
     );
     let a = appear(t, 0.4);
     caps(
@@ -720,7 +723,7 @@ fn hours(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, first_wee
         Align2::LEFT_CENTER,
         "hours of music",
         13. * s.k,
-        MUTED,
+        pal().muted,
     );
     let a = appear(t, 0.5);
     text(
@@ -730,7 +733,7 @@ fn hours(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, first_wee
         &format!("{} · {}", week_words(r), compared(r, first_week)),
         "Mono",
         11.5 * s.k,
-        FAINT,
+        pal().faint,
     );
     let max = r.days.iter().cloned().fold(1., f64::max);
     for (i, secs) in r.days.iter().enumerate() {
@@ -739,7 +742,7 @@ fn hours(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, first_wee
         let q = faded(p, a);
         let y = 250. + i as f32 * 27. + rise(a) * 0.5;
         let lit = i == r.busiest_day;
-        let ink = if lit { TEXT } else { MUTED };
+        let ink = if lit { pal().text } else { pal().muted };
         text(
             &q,
             s.at(552., y),
@@ -749,12 +752,12 @@ fn hours(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, first_wee
             12. * s.k,
             ink,
         );
-        q.rect_filled(s.rect(604., y - 0.5, 190., 1.), 0, HAIR2);
+        q.rect_filled(s.rect(604., y - 0.5, 190., 1.), 0, pal().hair2);
         let wbar = 190. * (secs / max) as f32 * ease((t - start) / 0.9);
         q.rect_filled(
             s.rect(604., y - 2.5, wbar, 5.),
             0,
-            if lit { TEXT } else { FAINT },
+            if lit { pal().text } else { pal().faint },
         );
         text(
             &q,
@@ -777,7 +780,7 @@ fn hours(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, first_wee
         ),
         "UI",
         13. * s.k,
-        MUTED,
+        pal().muted,
     );
     let a = appear(t, 1.85);
     text(
@@ -787,7 +790,7 @@ fn hours(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, first_wee
         &format!("You listened most around {}.", hour_words(r.busiest_hour)),
         "UI",
         13. * s.k,
-        MUTED,
+        pal().muted,
     );
 }
 
@@ -816,7 +819,7 @@ fn artist(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, t: f32) 
         Align2::LEFT_CENTER,
         "the artist of your week",
         12. * s.k,
-        FAINT,
+        pal().faint,
     );
     let a = appear(t, 0.45);
     let h = wrapped(
@@ -825,7 +828,7 @@ fn artist(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, t: f32) 
         &name.to_uppercase(),
         "HUD",
         46. * s.k,
-        TEXT,
+        pal().text,
         360. * s.k,
     );
     let y = 176. + h / s.k + 22.;
@@ -846,7 +849,7 @@ fn artist(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, t: f32) 
         &format!("{}{five}", duration(*secs)),
         "UI",
         15. * s.k,
-        SECONDARY,
+        pal().secondary,
     );
     for (i, (who, secs)) in r.artists.iter().skip(1).take(2).enumerate() {
         let a = appear(t, 0.95 + i as f32 * 0.14);
@@ -858,7 +861,7 @@ fn artist(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, t: f32) 
             &format!("{word} {who}  {}", duration(*secs)),
             "Mono",
             12. * s.k,
-            MUTED,
+            pal().muted,
         );
     }
 }
@@ -932,7 +935,7 @@ fn five(
         let q = faded(p, a);
         let x = 40. + i as f32 * (cw + 14.);
         let y = rise(a);
-        q.rect_filled(s.rect(x, 438. + y, cw * a, 1.), 0, HAIR2);
+        q.rect_filled(s.rect(x, 438. + y, cw * a, 1.), 0, pal().hair2);
         text(
             &q,
             s.at(x, 456. + y),
@@ -940,7 +943,7 @@ fn five(
             &format!("A{}", i + 1),
             "Mono",
             10.5 * s.k,
-            FAINT,
+            pal().faint,
         );
         let face = if i == 0 { "HUD" } else { "UI" };
         line_to(
@@ -949,7 +952,7 @@ fn five(
             &track.1,
             face,
             14. * s.k,
-            TEXT,
+            pal().text,
             cw * s.k,
         );
         line_to(
@@ -958,7 +961,7 @@ fn five(
             &track.2,
             "UI",
             12. * s.k,
-            MUTED,
+            pal().muted,
             cw * s.k,
         );
         text(
@@ -968,7 +971,7 @@ fn five(
             &duration(*secs),
             "Mono",
             11.5 * s.k,
-            SECONDARY,
+            pal().secondary,
         );
         if live
             && visible_cover(v.s, &track.0).is_some()
@@ -995,7 +998,7 @@ fn when(ui: &Ui, p: &Painter, s: &Stage, r: &Recap, t: f32) {
         Align2::CENTER_CENTER,
         "when you listened",
         13. * s.k,
-        FAINT,
+        pal().faint,
     );
     let max = r.days.iter().cloned().fold(1., f64::max);
     let bw = (720. - 6. * 24.) / 7.;
@@ -1008,7 +1011,11 @@ fn when(ui: &Ui, p: &Painter, s: &Stage, r: &Recap, t: f32) {
         // a meter of fine rungs, so its height reads as an amount
         let mut y = 400.;
         while y > 400. - h {
-            p.rect_filled(s.rect(x, y - 3., bw, 3.), 0, if lit { TEXT } else { GHOST });
+            p.rect_filled(
+                s.rect(x, y - 3., bw, 3.),
+                0,
+                if lit { pal().text } else { pal().ghost },
+            );
             y -= 5.;
         }
         if *secs > 0. {
@@ -1020,7 +1027,7 @@ fn when(ui: &Ui, p: &Painter, s: &Stage, r: &Recap, t: f32) {
                 &format!("{:.1} h", secs / 3600.),
                 "Mono",
                 11.5 * s.k,
-                if lit { TEXT } else { FAINT },
+                if lit { pal().text } else { pal().faint },
             );
         }
         text(
@@ -1030,10 +1037,10 @@ fn when(ui: &Ui, p: &Painter, s: &Stage, r: &Recap, t: f32) {
             &DAYS[i][..3],
             "Mono",
             12. * s.k,
-            if lit { TEXT } else { MUTED },
+            if lit { pal().text } else { pal().muted },
         );
     }
-    p.rect_filled(s.rect(120., 402., 720. * ease(t / 0.6), 1.), 0, HAIR2);
+    p.rect_filled(s.rect(120., 402., 720. * ease(t / 0.6), 1.), 0, pal().hair2);
     // the hours of the day light up across the strip, darker to brighter by time
     let hmax = r.hours.iter().cloned().fold(1., f64::max);
     let cw = 720. / 24.;
@@ -1053,7 +1060,7 @@ fn when(ui: &Ui, p: &Painter, s: &Stage, r: &Recap, t: f32) {
             faded(p, appear(t, 1.9)).rect_stroke(
                 cell.expand(1.5),
                 0,
-                (1., TEXT),
+                (1., pal().text),
                 StrokeKind::Outside,
             );
         }
@@ -1067,7 +1074,7 @@ fn when(ui: &Ui, p: &Painter, s: &Stage, r: &Recap, t: f32) {
             word,
             "Mono",
             10.5 * s.k,
-            FAINT,
+            pal().faint,
         );
     }
     let a = appear(t, 2.0);
@@ -1082,7 +1089,7 @@ fn when(ui: &Ui, p: &Painter, s: &Stage, r: &Recap, t: f32) {
         ),
         "UI",
         14. * s.k,
-        SECONDARY,
+        pal().secondary,
     );
 }
 
@@ -1118,7 +1125,7 @@ fn find(
         Align2::LEFT_CENTER,
         "your new find",
         12. * s.k,
-        FAINT,
+        pal().faint,
     );
     let a = appear(t, 0.7);
     let h = wrapped(
@@ -1127,7 +1134,7 @@ fn find(
         &track.1,
         "HUD",
         36. * s.k,
-        TEXT,
+        pal().text,
         360. * s.k,
     );
     let y = 196. + h / s.k + 12.;
@@ -1139,7 +1146,7 @@ fn find(
         &track.2,
         "UI",
         16. * s.k,
-        MUTED,
+        pal().muted,
     );
     let a = appear(t, 1.05);
     text(
@@ -1149,7 +1156,7 @@ fn find(
         &format!("{} in its first week with you", duration(*secs)),
         "Mono",
         12. * s.k,
-        SECONDARY,
+        pal().secondary,
     );
     let index = r.songs.iter().position(|(t, _)| t.0 == track.0);
     let hot = Rect::from_center_size(c, Vec2::splat(280. * s.k));
@@ -1191,8 +1198,8 @@ fn summary(
     let lift = rise(a) * 1.5;
     let card = s.rect(120., 64. + lift, 720., 460.);
     let q = faded(p, a);
-    q.rect_filled(card, 0, PANEL);
-    q.rect_stroke(card, 0, (1., HAIR2), StrokeKind::Inside);
+    q.rect_filled(card, 0, pal().panel);
+    q.rect_stroke(card, 0, (1., pal().hair2), StrokeKind::Inside);
     let top = r.songs.first().and_then(|(tr, _)| cover_of(v, tr));
     let tex = texture(v, top.as_ref(), Size::Small);
     record::paint_week_pressed(
@@ -1217,7 +1224,7 @@ fn summary(
         Align2::LEFT_CENTER,
         "your week",
         12. * s.k,
-        FAINT,
+        pal().faint,
     );
     text(
         &q1,
@@ -1226,7 +1233,7 @@ fn summary(
         &week_words(r),
         "Mono",
         11.5 * s.k,
-        MUTED,
+        pal().muted,
     );
     let (q2, y) = row(0.35);
     text(
@@ -1236,7 +1243,7 @@ fn summary(
         &format!("{:.1} h", r.total / 3600.),
         "HUD",
         52. * s.k,
-        TEXT,
+        pal().text,
     );
     text(
         &q2,
@@ -1245,7 +1252,7 @@ fn summary(
         &compared(r, first_week),
         "Mono",
         11. * s.k,
-        FAINT,
+        pal().faint,
     );
     if let Some((name, secs)) = r.artists.first().filter(|(n, _)| !n.trim().is_empty()) {
         let (q3, y) = row(0.5);
@@ -1256,7 +1263,7 @@ fn summary(
             Align2::LEFT_CENTER,
             "top artist",
             11. * s.k,
-            FAINT,
+            pal().faint,
         );
         line_to(
             &q3,
@@ -1264,7 +1271,7 @@ fn summary(
             name,
             "UI",
             17. * s.k,
-            TEXT,
+            pal().text,
             290. * s.k,
         );
         text(
@@ -1274,7 +1281,7 @@ fn summary(
             &duration(*secs),
             "Mono",
             11. * s.k,
-            MUTED,
+            pal().muted,
         );
     }
     let (q4, y) = row(0.62);
@@ -1285,7 +1292,7 @@ fn summary(
         Align2::LEFT_CENTER,
         "top songs",
         11. * s.k,
-        FAINT,
+        pal().faint,
     );
     for (i, (track, secs)) in r.songs.iter().take(3).enumerate() {
         let (qi, y) = row(0.72 + i as f32 * 0.1);
@@ -1306,7 +1313,7 @@ fn summary(
                 );
             }
             None => {
-                qi.rect_filled(sq, 0, PANEL2);
+                qi.rect_filled(sq, 0, pal().panel2);
             }
         }
         line_to(
@@ -1315,7 +1322,7 @@ fn summary(
             &track.1,
             "UI",
             13.5 * s.k,
-            TEXT,
+            pal().text,
             200. * s.k,
         );
         text(
@@ -1325,7 +1332,7 @@ fn summary(
             &duration(*secs),
             "Mono",
             10.5 * s.k,
-            MUTED,
+            pal().muted,
         );
     }
     let (q5, _) = row(1.0);
@@ -1336,7 +1343,7 @@ fn summary(
         Align2::RIGHT_CENTER,
         "string",
         10. * s.k,
-        GHOST,
+        pal().ghost,
     );
     let mut close_it = false;
     if live {

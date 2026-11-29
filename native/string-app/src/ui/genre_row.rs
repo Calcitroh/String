@@ -43,7 +43,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         if index.genres.len() > SHOWN {
             let label = if more { "Fewer genres" } else { "More genres" };
             if ui
-                .link(mono(label, 11.).color(FAINT))
+                .link(mono(label, 11.).color(pal().faint))
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .clicked()
             {
@@ -60,8 +60,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
 /// A dark button: the genre, and its song count fainter beside it.
 fn chip(ui: &mut Ui, name: &str, count: &str, tint: Tint) -> egui::Response {
     let painter = ui.painter();
-    let name_g = painter.layout_no_wrap(name.to_string(), font("UI", 13.), TEXT);
-    let count_g = painter.layout_no_wrap(count.to_string(), font("Mono", 10.5), FAINT);
+    let name_g = painter.layout_no_wrap(name.to_string(), font("UI", 13.), pal().text);
+    let count_g = painter.layout_no_wrap(count.to_string(), font("Mono", 10.5), pal().faint);
     let size = vec2(14. + name_g.size().x + 8. + count_g.size().x + 14., 32.);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
@@ -70,22 +70,22 @@ fn chip(ui: &mut Ui, name: &str, count: &str, tint: Tint) -> egui::Response {
     p.rect(
         rect,
         3,
-        if hot { tint.ink(0.07) } else { PANEL2 },
-        Stroke::new(1., if hot { tint.ink(0.35) } else { HAIR2 }),
+        if hot { tint.ink(0.07) } else { pal().panel2 },
+        Stroke::new(1., if hot { tint.ink(0.35) } else { pal().hair2 }),
         StrokeKind::Inside,
     );
     let y = rect.center().y;
     p.galley(
         egui::pos2(rect.left() + 14., y - name_g.size().y / 2.),
         name_g.clone(),
-        TEXT,
+        pal().text,
     );
     p.text(
         egui::pos2(rect.right() - 14., y),
         Align2::RIGHT_CENTER,
         count,
         font("Mono", 10.5),
-        FAINT,
+        pal().faint,
     );
     response
 }

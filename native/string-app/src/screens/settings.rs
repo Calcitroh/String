@@ -393,13 +393,13 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             }
         }
     }
-    let panels: [fn(&mut Ui, &mut View<'_>, &mut State); 6] =
-        [folders, playback, discord, genres, updates, numbers];
+    let panels: [fn(&mut Ui, &mut View<'_>, &mut State); 7] =
+        [folders, playback, themes, discord, genres, updates, numbers];
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.;
-            super::library::heading(ui, "Library", "Folders, playback and look");
+            super::library::heading(ui, "Library", "Folders, playback and themes");
             ui.add_space(18.);
             let w = ui.available_width() - 9.;
             let cols = (((w + 18.) / 338.) as usize).clamp(1, panels.len());
@@ -460,7 +460,7 @@ fn folders(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
         ui.push_id(i, |ui| {
             Frame::new()
                 .fill(panel::black(0.3))
-                .stroke((1., HAIR))
+                .stroke((1., pal().hair))
                 .inner_margin(Margin::symmetric(10, 9))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -484,11 +484,11 @@ fn folders(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                             ui.add_space(4.);
                             ui.label(
                                 mono(&plural(counts.get(i).copied().unwrap_or(0), "song"), 10.5)
-                                    .color(FAINT),
+                                    .color(pal().faint),
                             );
                             ui.add_space(4.);
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                ui.add(Label::new(mono(root, 12.).color(SECONDARY)).wrap());
+                                ui.add(Label::new(mono(root, 12.).color(pal().secondary)).wrap());
                             });
                         });
                     });
@@ -558,11 +558,11 @@ fn folders(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     });
     if let Some(status) = v.scan.status() {
         ui.add_space(2.);
-        ui.label(mono(&status, 10.5).color(FAINT));
+        ui.label(mono(&status, 10.5).color(pal().faint));
     }
     if !svc.pickers() {
         ui.add_space(2.);
-        ui.label(mono("Or drop folders and songs into the window.", 10.5).color(FAINT));
+        ui.label(mono("Or drop folders and songs into the window.", 10.5).color(pal().faint));
     }
     if let Some(root) = remove {
         let left: Vec<_> = roots.into_iter().filter(|r| *r != root).collect();
@@ -607,7 +607,7 @@ fn folders(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
         }
     });
     if !svc.pickers() && files == 0 {
-        ui.label(mono("A song's path goes in the box above too.", 10.5).color(FAINT));
+        ui.label(mono("A song's path goes in the box above too.", 10.5).color(pal().faint));
     }
     // Native helpers occupy the library extension slot between Single songs and Duplicates.
     let mut launch = None;
@@ -665,7 +665,7 @@ fn playback(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
         } else {
             format!("{fade} s")
         };
-        ui.label(mono(&text, 12.).color(MUTED));
+        ui.label(mono(&text, 12.).color(pal().muted));
         let width = (ui.available_width() - 110.).clamp(60., 160.);
         let slider = ui
             .scope(|ui| {
@@ -686,7 +686,7 @@ fn playback(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
             rail,
             4,
             egui::Color32::from_gray(61),
-            (1., MUTED),
+            (1., pal().muted),
             egui::StrokeKind::Inside,
         );
         let range = rect.x_range().shrink(rect.height() / 2.5);
@@ -787,12 +787,28 @@ fn playback(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
         ui,
         "For songs without lyrics of their own: sends the title, artist, album and length to lrclib.net, a free open lyrics library.",
     );
-    ui.add_space(6.); // The preceding paragraph already supplies 12 of the heading's 18 points.
+}
+/// Settings → Themes: the themes as cards, the tint (for a theme without its own), cover art, the spectrum, and the
+/// person's own look.css on top.
+fn themes(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
+    let tint = v.tint;
     if st.reveal_look > 0 {
         st.reveal_look -= 1;
         ui.scroll_to_cursor(Some(Align::Min));
     }
-    panel::panel_h(ui, "Look", "", tint);
+    panel::panel_h(ui, "Themes", "how String looks", tint);
+    // a card for each theme: click one to use it
+    let current = themes::current();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(12., 12.);
+        for t in themes::ALL {
+            let on = t.id == current.id;
+            if crate::ui::theme_card::card(ui, t, on, tint).clicked() && !on {
+                pick_theme(v, t.id);
+            }
+        }
+    });
+    ui.add_space(16.);
     let now = v.s.setting("tint").as_str().unwrap_or("mono").to_owned();
     // the person's look.css can set its own tint: shown beside String's three while it's the one drawn
     let custom = matches!(tint, Tint::Custom(_));
@@ -806,29 +822,31 @@ fn playback(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     } else {
         &[("mono", "Mono"), ("arc", "Arc"), ("ember", "Ember")]
     };
-    let picked = panel::segment_row(
-        ui,
-        "Tint",
-        tints,
-        if custom {
-            "look"
-        } else if matches!(now.as_str(), "arc" | "ember") {
-            &now
-        } else {
-            "mono"
-        },
-        tint,
-    );
-    if let Some(k) = picked
-        && k != "look"
-    {
-        v.s.set_setting("tint", k.into());
-    }
-    if custom {
-        panel::note(
+    if current.tint.is_none() {
+        let picked = panel::segment_row(
             ui,
-            "Your look.css sets the tint while “Use my look.css” is on.",
+            "Tint",
+            tints,
+            if custom {
+                "look"
+            } else if matches!(now.as_str(), "arc" | "ember") {
+                &now
+            } else {
+                "mono"
+            },
+            tint,
         );
+        if let Some(k) = picked
+            && k != "look"
+        {
+            v.s.set_setting("tint", k.into());
+        }
+        if custom {
+            panel::note(
+                ui,
+                "Your look.css sets the tint while “Use my look.css” is on.",
+            );
+        }
     }
     let picked = panel::segment_row(
         ui,
@@ -867,8 +885,12 @@ fn playback(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     }
     panel::note(
         ui,
-        "A look.css in your look folder, with pictures beside it, can change the tint, the logo and the picture behind the pages. Updates never touch it, and String shows each saved change straight away. The first time, the folder gets a look.css full of examples. Its colours and fonts work in String 1.x only, for now.",
+        "A look.css in your look folder, with pictures beside it, can change the tint, the logo and the picture behind the pages, on top of the theme. Updates never touch it, and String shows each saved change straight away. The first time, the folder gets a look.css full of examples. Its colours and fonts work in String 1.x only, for now.",
     );
+}
+/// Use the theme saved as `id` (see `theme::themes`): the next frame draws with it.
+pub fn pick_theme(v: &mut View<'_>, id: &str) {
+    set(v, "theme", id.into());
 }
 fn valid_id(id: &str) -> bool {
     (15..=22).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
@@ -937,7 +959,9 @@ fn discord(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                 bottom: 12,
             })
             .show(ui, |ui| {
-                ui.add(Label::new(mono(text, 11.).line_height(Some(17.)).color(FAINT)).wrap());
+                ui.add(
+                    Label::new(mono(text, 11.).line_height(Some(17.)).color(pal().faint)).wrap(),
+                );
             });
     };
     fine(
@@ -985,7 +1009,7 @@ fn discord(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
         .outer_margin(Margin::symmetric(10, 2))
         .inner_margin(Margin::symmetric(12, 10))
         .fill(panel::black(0.35))
-        .stroke((1., HAIR2))
+        .stroke((1., pal().hair2))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -993,15 +1017,15 @@ fn discord(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                 let dot = match d.status {
                     DiscordStatus::Connected => tint.ink(1.),
                     DiscordStatus::Waiting | DiscordStatus::Starting => tint.ink(0.45),
-                    _ => GHOST,
+                    _ => pal().ghost,
                 };
                 ui.painter().circle_filled(r.center(), 3.5, dot);
-                ui.add(Label::new(mono(&text, 12.).color(SECONDARY)).wrap());
+                ui.add(Label::new(mono(&text, 12.).color(pal().secondary)).wrap());
             });
             if !d.error.is_empty()
                 && !matches!(d.status, DiscordStatus::Error | DiscordStatus::Refused)
             {
-                ui.add(Label::new(mono(&d.error, 11.).color(FAINT)).wrap());
+                ui.add(Label::new(mono(&d.error, 11.).color(pal().faint)).wrap());
             }
         });
     ui.add_space(6.);
@@ -1020,7 +1044,11 @@ fn discord(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     ui.painter().galley(
         egui::pos2(r.left() + 10., r.center().y - head.size().y * 0.5),
         head,
-        if resp.hovered() { TEXT } else { MUTED },
+        if resp.hovered() {
+            pal().text
+        } else {
+            pal().muted
+        },
     );
     if resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1035,13 +1063,13 @@ fn discord(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
         RichText::new(s)
             .font(font("UI", 12.5))
             .line_height(Some(20.))
-            .color(SECONDARY)
+            .color(pal().secondary)
     };
     let bold = |s: &str| {
         RichText::new(s)
             .font(font("Strong", 12.5))
             .line_height(Some(20.))
-            .color(TEXT)
+            .color(pal().text)
     };
     let step = |ui: &mut Ui, n: usize, parts: &mut dyn FnMut(&mut Ui)| {
         ui.horizontal_top(|ui| {
@@ -1121,7 +1149,7 @@ fn updates(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                 .outer_margin(Margin::symmetric(0, 4))
                 .inner_margin(Margin::symmetric(14, 12))
                 .fill(panel::white(0.02))
-                .stroke((1., HAIR2))
+                .stroke((1., pal().hair2))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let head = panel::line(
@@ -1132,7 +1160,7 @@ fn updates(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                         0.12,
                     );
                     let (r, _) = ui.allocate_exact_size(head.size(), Sense::hover());
-                    ui.painter().galley(r.min, head, TEXT);
+                    ui.painter().galley(r.min, head, pal().text);
                     if !info.notes.is_empty() {
                         ui.add_space(4.);
                         egui::ScrollArea::vertical()
@@ -1143,7 +1171,7 @@ fn updates(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                                     Label::new(
                                         RichText::new(&info.notes)
                                             .font(font("UI", 12.))
-                                            .color(MUTED),
+                                            .color(pal().muted),
                                     )
                                     .wrap(),
                                 );
@@ -1180,7 +1208,7 @@ fn updates(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                 u.check(ui.ctx());
             }
             if !info.latest.is_empty() && !info.newer {
-                ui.label(mono("UP TO DATE", 10.5).color(FAINT));
+                ui.label(mono("UP TO DATE", 10.5).color(pal().faint));
             }
         });
         ui.add_space(4.);
@@ -1258,7 +1286,7 @@ fn numbers(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                 "Keys: Space play/pause · Ctrl+←/→ previous/next · ←/→ seek · Ctrl+↑/↓ volume · M mute · S shuffle · R repeat · L like · Q queue · F now playing · Y lyrics · [ ] loop start/end · \\ stop the loop · / search",
                 10.5,
             )
-            .line_height(Some(16.8)).color(FAINT),
+            .line_height(Some(16.8)).color(pal().faint),
         )
         .wrap(),
     );
@@ -1276,7 +1304,8 @@ fn genres(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
             ui.add_space(7.);
             let w = ui.available_width();
             let text = st.lfm_key.get_or_insert_with(|| saved.clone());
-            if panel::secret_field(ui, text, "from last.fm/api/account/create", "Mono", w).changed() {
+            if panel::secret_field(ui, text, "from last.fm/api/account/create", "Mono", w).changed()
+            {
                 st.lfm_due = Some(Instant::now() + Duration::from_millis(600));
                 ui.ctx().request_repaint_after(Duration::from_millis(620));
             }
@@ -1299,7 +1328,7 @@ fn genres(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
         Frame::new()
             .inner_margin(Margin::symmetric(10, 2))
             .show(ui, |ui| {
-                ui.add(Label::new(mono(&line, 11.).color(SECONDARY)).wrap());
+                ui.add(Label::new(mono(&line, 11.).color(pal().secondary)).wrap());
             });
     }
     Frame::new()
@@ -1317,7 +1346,7 @@ fn genres(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                         11.,
                     )
                     .line_height(Some(17.))
-                    .color(FAINT),
+                    .color(pal().faint),
                 )
                 .wrap(),
             );
@@ -1428,7 +1457,7 @@ fn own_cover_server(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
             });
             if let Some(line) = line {
                 ui.add_space(6.);
-                ui.add(Label::new(mono(line, 11.).color(SECONDARY)).wrap());
+                ui.add(Label::new(mono(line, 11.).color(pal().secondary)).wrap());
             }
         });
 }
@@ -1563,7 +1592,7 @@ pub mod smoke {
         });
         st.how_open = Some(false);
         st.smoke_language_menu = Some(false);
-        st.reveal_panel = Some(4);
+        st.reveal_panel = Some(5);
     }
     pub fn updates_ready(_: &mut View<'_>) -> bool {
         state().reveal_panel.is_none()
@@ -1578,7 +1607,7 @@ pub mod smoke {
         st.cover_address = None;
         st.cover_key = None;
         st.how_open = Some(false);
-        st.reveal_panel = Some(2);
+        st.reveal_panel = Some(3);
     }
     pub fn cover_server_ready(v: &mut View<'_>) -> bool {
         let saved = string_extras::cover_server::load(v.platform.root());

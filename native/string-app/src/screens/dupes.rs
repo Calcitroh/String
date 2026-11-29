@@ -861,13 +861,13 @@ fn summary(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                 r.bottom() - words.size().y - 7.,
             ),
             words,
-            SECONDARY,
+            pal().secondary,
         );
-        p.galley(r.min, big, TEXT);
+        p.galley(r.min, big, pal().text);
         ui.add_space(6.);
         let mut job = LayoutJob::default();
         job.wrap.max_width = ui.available_width().min(760.);
-        let plain = egui::TextFormat::simple(font("UI", 13.), MUTED);
+        let plain = egui::TextFormat::simple(font("UI", 13.), pal().muted);
         job.append(
             "For each song, String picks the copy to keep: the best sound, then the one in the folder with most of your songs. Copies that are surely the same song are ticked.",
             0.,
@@ -887,8 +887,8 @@ fn summary(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                 "maybe",
                 0.,
                 egui::TextFormat {
-                    color: TEXT,
-                    underline: Stroke::new(1., HAIR3),
+                    color: pal().text,
+                    underline: Stroke::new(1., pal().hair3),
                     ..plain.clone()
                 },
             );
@@ -901,7 +901,7 @@ fn summary(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
         ui.allocate_ui(vec2(job.wrap.max_width, 0.), |ui| ui.label(job));
         ui.add_space(12.);
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.), Sense::hover());
-        ui.painter().rect_filled(line, 0, HAIR);
+        ui.painter().rect_filled(line, 0, pal().hair);
         ui.add_space(10.);
         ui.horizontal(|ui| {
             let note = if ticked > 0 {
@@ -909,7 +909,7 @@ fn summary(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
             } else {
                 "nothing ticked".into()
             };
-            ui.label(mono(&note, 10.5).color(FAINT));
+            ui.label(mono(&note, 10.5).color(pal().faint));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.;
                 if Btn::new("Move to the Recycle Bin", tint)
@@ -939,7 +939,7 @@ fn summary(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                 "Either way, the copy you keep takes over their likes, plays, loops, listening time and playlist places.",
                 11.,
             )
-            .color(FAINT),
+            .color(pal().faint),
         );
     });
 }
@@ -980,7 +980,7 @@ fn group(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize) -> bool {
         let g = &st.groups[gi];
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
         let p = ui.painter().clone();
-        p.line_segment([head.left_bottom(), head.right_bottom()], (1., HAIR2));
+        p.line_segment([head.left_bottom(), head.right_bottom()], (1., pal().hair2));
         let inner = head.shrink2(vec2(12., 0.));
         let mut right = inner.right();
         if sure {
@@ -992,7 +992,11 @@ fn group(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize) -> bool {
                 0.08,
             );
             right -= n.size().x;
-            p.galley(pos2(right, inner.center().y - n.size().y * 0.5), n, FAINT);
+            p.galley(
+                pos2(right, inner.center().y - n.size().y * 0.5),
+                n,
+                pal().faint,
+            );
         } else {
             let mut cell = ui::child(
                 ui,
@@ -1020,8 +1024,8 @@ fn group(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize) -> bool {
                 boxed.left_bottom(),
                 boxed.left_top(),
             ];
-            p.extend(egui::Shape::dashed_line(&c, (1., HAIR3), 3., 2.));
-            p.galley(boxed.min + vec2(7., 4.), tag, SECONDARY);
+            p.extend(egui::Shape::dashed_line(&c, (1., pal().hair3), 3., 2.));
+            p.galley(boxed.min + vec2(7., 4.), tag, pal().secondary);
             right = boxed.left();
         }
         let names = Rect::from_min_max(inner.left_top(), pos2(right - 12., inner.bottom()));
@@ -1031,14 +1035,14 @@ fn group(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize) -> bool {
         clip.galley(
             pos2(names.left(), names.center().y - title.size().y * 0.5),
             title,
-            TEXT,
+            pal().text,
         );
         clip.text(
             pos2(names.left() + w + 12., names.center().y + 1.),
             egui::Align2::LEFT_CENTER,
             &g.artists,
             font("UI", 13.),
-            MUTED,
+            pal().muted,
         );
         for ci in 0..st.groups[gi].copies.len() {
             row(ui, v, st, gi, ci);
@@ -1056,7 +1060,7 @@ fn row(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize, ci: usize) {
     if hover.hovered() {
         p.rect_filled(r, 0, panel::white(0.025));
     }
-    p.line_segment([r.left_bottom(), r.right_bottom()], (1., HAIR));
+    p.line_segment([r.left_bottom(), r.right_bottom()], (1., pal().hair));
     if keep {
         p.rect_filled(
             Rect::from_min_max(
@@ -1086,7 +1090,7 @@ fn row(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize, ci: usize) {
             p.circle_stroke(
                 play.center(),
                 15.5,
-                (1., if current { tint.ink(0.4) } else { HAIR2 }),
+                (1., if current { tint.ink(0.4) } else { pal().hair2 }),
             );
         }
         ui::glyph::draw(
@@ -1097,7 +1101,7 @@ fn row(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize, ci: usize) {
             } else {
                 "playf"
             },
-            if current { tint.ink(1.) } else { MUTED },
+            if current { tint.ink(1.) } else { pal().muted },
         );
         if resp.on_hover_text("Play this copy").clicked() {
             action = Some(0);
@@ -1113,14 +1117,14 @@ fn row(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize, ci: usize) {
                 (1., panel::white(0.35)),
             );
         }
-        text.galley(at, name, TEXT.gamma_multiply(fade));
+        text.galley(at, name, pal().text.gamma_multiply(fade));
         ui::label(
             &p,
             ui::area(names.left(), y + 2., names.width(), 16.),
             &c.dir,
             "Mono",
             11.,
-            FAINT.gamma_multiply(fade),
+            pal().faint.gamma_multiply(fade),
         );
         ui.interact(names, ui.scope_id().with("path"), Sense::hover())
             .on_hover_text(native_path(&c.path).display().to_string());
@@ -1132,7 +1136,7 @@ fn row(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize, ci: usize) {
                 &c.sound,
                 "Mono",
                 11.5,
-                MUTED.gamma_multiply(fade),
+                pal().muted.gamma_multiply(fade),
             );
             let mut bits = vec![];
             if !st.groups[gi].found.sure {
@@ -1152,17 +1156,17 @@ fn row(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize, ci: usize) {
                 &bits.join(" · "),
                 "UI",
                 11.5,
-                FAINT.gamma_multiply(fade),
+                pal().faint.gamma_multiply(fade),
             );
         }
         let resp = ui::hit(ui, keeping, "keep", "Keep this copy");
-        let ink = if keep { tint.ink(1.) } else { MUTED };
+        let ink = if keep { tint.ink(1.) } else { pal().muted };
         let dot = pos2(keeping.left() + 7., y);
-        p.circle_stroke(dot, 6.5, (1., if keep { ink } else { FAINT }));
+        p.circle_stroke(dot, 6.5, (1., if keep { ink } else { pal().faint }));
         if keep {
             p.circle_filled(dot, 3.5, ink);
         } else {
-            p.circle_filled(dot, 6., GHOST);
+            p.circle_filled(dot, 6., pal().ghost);
         }
         let word = panel::line(ui, if keep { "KEEPING" } else { "KEEP" }, "HUD", 10.5, 0.12);
         p.galley(
@@ -1185,9 +1189,9 @@ fn row(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize, ci: usize) {
             if drop {
                 tint.ink(1.)
             } else {
-                GHOST.gamma_multiply(off)
+                pal().ghost.gamma_multiply(off)
             },
-            (1., FAINT.gamma_multiply(off)),
+            (1., pal().faint.gamma_multiply(off)),
             StrokeKind::Inside,
         );
         if drop {
@@ -1201,7 +1205,7 @@ fn row(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize, ci: usize) {
         p.galley(
             pos2(remove.left() + 21., y - word.size().y * 0.5),
             word,
-            MUTED.gamma_multiply(off),
+            pal().muted.gamma_multiply(off),
         );
         if !keep
             && ui::hit(ui, remove, "remove", "Remove this copy")

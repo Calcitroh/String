@@ -435,7 +435,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             periods(ui, v, &s);
             your_week(ui, v);
             if !s.has_history {
-                ui.label(egui::RichText::new("Play something: the time you spend listening adds up here, with your top artists and songs").color(MUTED));
+                ui.label(egui::RichText::new("Play something: the time you spend listening adds up here, with your top artists and songs").color(pal().muted));
                 ui.add_space(18.);
                 spotify_panel::show(ui, v);
                 ui.add_space(18.);
@@ -544,9 +544,9 @@ fn periods(ui: &mut Ui, v: &mut View<'_>, snapshot: &Snapshot) {
             let border = if selected {
                 v.tint.ink(0.60)
             } else if resp.hovered() {
-                HAIR3
+                pal().hair3
             } else {
-                HAIR2
+                pal().hair2
             };
             p.rect(
                 r,
@@ -554,21 +554,28 @@ fn periods(ui: &mut Ui, v: &mut View<'_>, snapshot: &Snapshot) {
                 if selected {
                     v.tint.ink(0.06)
                 } else {
-                    STATS_PANEL
+                    stats_panel()
                 },
                 (1., border),
                 StrokeKind::Inside,
             );
             let inner = r.shrink2(vec2(16., 0.));
             let band = |lo, hi| inner.with_min_y(r.top() + lo).with_max_y(r.top() + hi);
-            ui::label(p, band(0., 42.), &title.to_uppercase(), "HUD", 11., MUTED);
+            ui::label(
+                p,
+                band(0., 42.),
+                &title.to_uppercase(),
+                "HUD",
+                11.,
+                pal().muted,
+            );
             ui::label(
                 p,
                 band(31., 78.),
                 &snapshot.tiles[row + col].0,
                 "Strong",
                 24.,
-                TEXT,
+                pal().text,
             );
             ui::label(
                 p,
@@ -576,7 +583,7 @@ fn periods(ui: &mut Ui, v: &mut View<'_>, snapshot: &Snapshot) {
                 &snapshot.tiles[row + col].1,
                 "Mono",
                 11.,
-                FAINT,
+                pal().faint,
             );
             if resp.clicked() {
                 v.s.set_field("statsKind", key.into());
@@ -589,7 +596,7 @@ fn periods(ui: &mut Ui, v: &mut View<'_>, snapshot: &Snapshot) {
     ui.add_space(22.);
     egui::Frame::new()
         .inner_margin(2)
-        .stroke((1., HAIR2))
+        .stroke((1., pal().hair2))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.;
@@ -597,13 +604,13 @@ fn periods(ui: &mut Ui, v: &mut View<'_>, snapshot: &Snapshot) {
                     let selected = k == snapshot.kind;
                     let button =
                         egui::Button::new(hud(&title.to_uppercase(), 10.5).color(if selected {
-                            TEXT
+                            pal().text
                         } else {
-                            MUTED
+                            pal().muted
                         }))
                         .min_size(vec2(64., 24.))
                         .corner_radius(0)
-                        .fill(if selected { v.tint.ink(0.14) } else { BG })
+                        .fill(if selected { v.tint.ink(0.14) } else { pal().bg })
                         .stroke(if selected {
                             egui::Stroke::new(1., v.tint.ink(0.35))
                         } else {
@@ -618,11 +625,14 @@ fn periods(ui: &mut Ui, v: &mut View<'_>, snapshot: &Snapshot) {
     ui.add_space(14.);
 }
 /// Stats' panels and tiles sit a shade darker than the other pages' panels, so the white bars carry the page.
-const STATS_PANEL: egui::Color32 = egui::Color32::from_rgb(8, 8, 10);
+/// The Stats panels' fill: near-black, in the theme's tone.
+fn stats_panel() -> egui::Color32 {
+    tone(egui::Color32::from_rgb(8, 8, 10))
+}
 fn panel() -> egui::Frame {
     egui::Frame::new()
-        .fill(STATS_PANEL)
-        .stroke((1., HAIR2))
+        .fill(stats_panel())
+        .stroke((1., pal().hair2))
         .inner_margin(egui::Margin::symmetric(21, 19))
 }
 fn panel_header(ui: &mut Ui, title: &str, note: &str, button: Option<&str>) -> bool {
@@ -632,13 +642,13 @@ fn panel_header(ui: &mut Ui, title: &str, note: &str, button: Option<&str>) -> b
         Align2::LEFT_CENTER,
         title.to_uppercase(),
         font("HUD", 12.),
-        TEXT,
+        pal().text,
     );
     // Wide enough for its label: "Collapse" is longer than "Table".
     let width = button.map_or(0., |b| {
-        let label = ui
-            .painter()
-            .layout_no_wrap(b.to_uppercase(), font("HUD", 11.), SECONDARY);
+        let label =
+            ui.painter()
+                .layout_no_wrap(b.to_uppercase(), font("HUD", 11.), pal().secondary);
         (label.size().x + 20.).max(57.)
     });
     let end = r.right() - if button.is_some() { width + 10. } else { 0. };
@@ -647,11 +657,14 @@ fn panel_header(ui: &mut Ui, title: &str, note: &str, button: Option<&str>) -> b
         Align2::RIGHT_CENTER,
         note,
         font("Mono", 10.5),
-        FAINT,
+        pal().faint,
     );
     if n.left() > t.right() + 25. {
-        ui.painter()
-            .hline(t.right() + 12. ..=n.left() - 10., r.center().y, (1., HAIR));
+        ui.painter().hline(
+            t.right() + 12. ..=n.left() - 10.,
+            r.center().y,
+            (1., pal().hair),
+        );
     }
     ui.add_space(13.);
     button.is_some_and(|b| {
@@ -659,14 +672,14 @@ fn panel_header(ui: &mut Ui, title: &str, note: &str, button: Option<&str>) -> b
         // Keyed by the panel too: both top lists have an Expand.
         let re = ui::hit(ui, rect, (title, b), b);
         if re.hovered() {
-            ui.painter().rect_filled(rect, 0, RAISED);
+            ui.painter().rect_filled(rect, 0, pal().raised);
         }
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
             b.to_uppercase(),
             font("HUD", 11.),
-            SECONDARY,
+            pal().secondary,
         );
         re.clicked()
     })
@@ -686,14 +699,14 @@ fn rank_row(ui: &mut Ui, v: &mut View<'_>, which: usize, i: usize, item: &Rank, 
     }
     let p = ui.painter();
     if response.hovered() && item.key.is_some() {
-        p.rect_filled(r, 0, RAISED);
+        p.rect_filled(r, 0, pal().raised);
     }
     p.text(
         pos2(r.left() + 25., r.center().y),
         Align2::RIGHT_CENTER,
         (i + 1).to_string(),
         font("Mono", 12.),
-        FAINT,
+        pal().faint,
     );
     let art = area(r.left() + 38., r.top() + 7., 40., 40.);
     let round = if item.artist.is_none() {
@@ -701,7 +714,7 @@ fn rank_row(ui: &mut Ui, v: &mut View<'_>, which: usize, i: usize, item: &Rank, 
     } else {
         CornerRadius::ZERO
     };
-    p.rect_filled(art, round, RAISED);
+    p.rect_filled(art, round, pal().raised);
     if let Some(cover) = v
         .covers
         .get_row(&item.cover, art.width(), v.mono.then_some(v.tint))
@@ -716,7 +729,7 @@ fn rank_row(ui: &mut Ui, v: &mut View<'_>, which: usize, i: usize, item: &Rank, 
         Align2::RIGHT_CENTER,
         duration(item.seconds, true),
         font("Mono", 12.),
-        if text { SECONDARY } else { FAINT },
+        if text { pal().secondary } else { pal().faint },
     );
     let x = art.right() + 12.;
     let w = (end.left() - x - 12.).max(1.);
@@ -731,10 +744,17 @@ fn rank_row(ui: &mut Ui, v: &mut View<'_>, which: usize, i: usize, item: &Rank, 
         &item.title,
         "Strong",
         13.5,
-        if text { TEXT } else { MUTED },
+        if text { pal().text } else { pal().muted },
     );
     if let Some(artist) = &item.artist {
-        ui::label(p, area(x, y + 20., w, 15.), artist, "Mono", 10.5, FAINT);
+        ui::label(
+            p,
+            area(x, y + 20., w, 15.),
+            artist,
+            "Mono",
+            10.5,
+            pal().faint,
+        );
     }
     let bar = area(
         x,
@@ -746,7 +766,7 @@ fn rank_row(ui: &mut Ui, v: &mut View<'_>, which: usize, i: usize, item: &Rank, 
         w,
         4.,
     );
-    p.rect_filled(bar, 2, PANEL2);
+    p.rect_filled(bar, 2, pal().panel2);
     let fill = bar.with_max_x(x + w * (item.seconds / max.max(0.1)) as f32);
     ui::glow(p, fill, 2., 8., v.tint.ink(if text { 0.3 } else { 0.12 }));
     p.rect_filled(fill, 2, v.tint.ink(if text { 0.75 } else { 0.35 }));
@@ -815,7 +835,7 @@ fn phone(ui: &mut Ui, v: &mut View<'_>, summary: &PhoneSummary) {
     let group = ui.vertical(|ui| {
         if picker {
             ui.horizontal(|ui| {
-                ui.label(mono("Count phone listening for",11.).color(FAINT));
+                ui.label(mono("Count phone listening for",11.).color(pal().faint));
                 let name = selected.map_or("Choose your Navidrome account", |(_,name)|name.as_str());
                 egui::ComboBox::from_id_salt("phone listener").selected_text(name).show_ui(ui, |ui| {
                     for (id,name) in &summary.users {
@@ -831,8 +851,8 @@ fn phone(ui: &mut Ui, v: &mut View<'_>, summary: &PhoneSummary) {
         }
         let (note, action) = if enabled { (summary.note.as_str(), "stop counting") } else { ("Phone listening isn't counted ·", "count it") };
         ui.horizontal_wrapped(|ui| {
-            ui.label(mono(note,11.).color(FAINT)).on_hover_text("Navidrome reports a song after it has played about halfway, so a phone play counts as the whole song.");
-            if ui.link(mono(action,11.).color(MUTED)).clicked() {
+            ui.label(mono(note,11.).color(pal().faint)).on_hover_text("Navidrome reports a song after it has played about halfway, so a phone play counts as the whole song.");
+            if ui.link(mono(action,11.).color(pal().muted)).clicked() {
                 v.s.set_setting("phoneStats", (!enabled).into());
                 v.views.stats.phone_sync_requested = !enabled;
             }
@@ -887,7 +907,11 @@ fn your_week(ui: &mut Ui, v: &mut View<'_>) {
     ui.add_space(12.);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.;
-        if crate::ui::panel::Btn::new("Your week", v.tint).sm().show(ui).clicked() {
+        if crate::ui::panel::Btn::new("Your week", v.tint)
+            .sm()
+            .show(ui)
+            .clicked()
+        {
             crate::screens::recap::open(v, monday);
         }
         ui.label(
@@ -897,7 +921,7 @@ fn your_week(ui: &mut Ui, v: &mut View<'_>) {
                 sunday.format("%a %-d %b")
             ))
             .font(font("Mono", 11.))
-            .color(FAINT),
+            .color(pal().faint),
         );
     });
     ui.add_space(6.);

@@ -259,7 +259,7 @@ fn seg(ui: &mut Ui, at: Pos2, recent: bool, hi: Tint) -> Option<bool> {
     let mut cells = vec![];
     for (name, value) in [("Queue", false), ("Recent", true)] {
         let w = p
-            .layout_no_wrap(name.to_uppercase(), font("HUD", 10.5), TEXT)
+            .layout_no_wrap(name.to_uppercase(), font("HUD", 10.5), pal().text)
             .size()
             .x
             + name.len() as f32 * 1.26
@@ -271,7 +271,7 @@ fn seg(ui: &mut Ui, at: Pos2, recent: bool, hi: Tint) -> Option<bool> {
         Rect::from_min_max(at, pos2(x + 2., at.y + 28.)),
         0,
         Color32::from_black_alpha(90),
-        (1., HAIR2),
+        (1., pal().hair2),
         StrokeKind::Inside,
     );
     for (name, value, r) in cells {
@@ -291,9 +291,9 @@ fn seg(ui: &mut Ui, at: Pos2, recent: bool, hi: Tint) -> Option<bool> {
             if on {
                 hi.ink(1.)
             } else if res.hovered() {
-                TEXT
+                pal().text
             } else {
-                MUTED
+                pal().muted
             },
         );
         if res.clicked() && !on {
@@ -343,8 +343,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                 }
                 .as_shape(r, 0),
             );
-            p.rect_filled(r, 0, Color32::from_rgba_unmultiplied(5, 5, 7, 250));
-            p.vline(r.left(), r.y_range(), (1., HAIR2));
+            p.rect_filled(r, 0, tone(Color32::from_rgba_unmultiplied(5, 5, 7, 250)));
+            p.vline(r.left(), r.y_range(), (1., pal().hair2));
             if let Some(tab) = seg(ui, r.min + vec2(20., 18.), recent, hi) {
                 recent = tab;
                 drag = None;
@@ -362,7 +362,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                         b,
                         0,
                         Color32::from_white_alpha(10),
-                        (1., HAIR2),
+                        (1., pal().hair2),
                         StrokeKind::Inside,
                     );
                 }
@@ -374,7 +374,11 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                     "HUD",
                     10.5,
                     0.12,
-                    if res.hovered() { TEXT } else { MUTED },
+                    if res.hovered() {
+                        pal().text
+                    } else {
+                        pal().muted
+                    },
                 );
                 clear = res.clicked();
             }
@@ -417,7 +421,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                                     "HUD",
                                     10.5,
                                     0.2,
-                                    FAINT,
+                                    pal().faint,
                                 );
                                 let Some((route, name, focus)) = link else {
                                     continue;
@@ -432,7 +436,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                                     "HUD",
                                     10.5,
                                     0.2,
-                                    MUTED,
+                                    pal().muted,
                                 )
                                 .intersect(r);
                                 if focus.is_empty() {
@@ -448,7 +452,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                                         "HUD",
                                         10.5,
                                         0.2,
-                                        TEXT,
+                                        pal().text,
                                     );
                                     clip.hline(nr.x_range(), nr.bottom() + 2., (1., hi.ink(0.5)));
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -499,7 +503,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                                     &song.title,
                                     "Strong",
                                     13.5,
-                                    if *cur { hi.ink(1.) } else { TEXT },
+                                    if *cur { hi.ink(1.) } else { pal().text },
                                 );
                                 ui::label(
                                     &p,
@@ -507,7 +511,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                                     song.artist_name(),
                                     "UI",
                                     12.,
-                                    FAINT,
+                                    pal().faint,
                                 );
                                 let side = area(r.right() - 38., r.center().y - 14., 28., 28.);
                                 if *cur {
@@ -524,7 +528,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                                             side,
                                             0,
                                             Color32::from_white_alpha(13),
-                                            (1., HAIR),
+                                            (1., pal().hair),
                                             StrokeKind::Inside,
                                         );
                                     }
@@ -532,7 +536,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                                         &p,
                                         Rect::from_center_size(side.center(), Vec2::splat(15.)),
                                         "x",
-                                        if x.hovered() { TEXT } else { MUTED },
+                                        if x.hovered() { pal().text } else { pal().muted },
                                     );
                                     if x.on_hover_text("Remove").clicked() {
                                         act = Some(Act::Remove(i));

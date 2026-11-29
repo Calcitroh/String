@@ -164,11 +164,11 @@ impl Follow {
                     let mut color = if sung {
                         Color32::WHITE
                     } else if !lyrics.synced {
-                        theme::SECONDARY
+                        theme::pal().secondary
                     } else if active.is_some_and(|k| i < k) {
                         Color32::from_gray(96)
                     } else {
-                        theme::FAINT
+                        theme::pal().faint
                     };
                     if lyrics.synced {
                         let res = ui
@@ -182,7 +182,7 @@ impl Follow {
                             )
                         });
                         if !sung && res.hovered() {
-                            color = theme::MUTED;
+                            color = theme::pal().muted;
                         }
                         if res.clicked() {
                             seek = lyrics.lines[i].t;
@@ -218,7 +218,11 @@ impl Follow {
                     }
                     faded(ui.painter(), view, pos, &row.words, color);
                     if let Some(g) = row.translation {
-                        let ink = if sung { theme::SECONDARY } else { theme::FAINT };
+                        let ink = if sung {
+                            theme::pal().secondary
+                        } else {
+                            theme::pal().faint
+                        };
                         faded(
                             ui.painter(),
                             view,

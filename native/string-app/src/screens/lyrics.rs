@@ -220,9 +220,9 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             let toggle = ui::hit(ui, toggle_rect, "translate", "Translate on this PC (T)")
                 .on_hover_text("Translate on this PC (T)");
             let ink = if enabled || toggle.hovered() {
-                TEXT
+                pal().text
             } else {
-                MUTED
+                pal().muted
             };
             let p = ui.painter();
             p.rect(
@@ -233,7 +233,14 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                 } else {
                     egui::Color32::TRANSPARENT
                 },
-                (1., if enabled { v.tint.ink(0.6) } else { HAIR2 }),
+                (
+                    1.,
+                    if enabled {
+                        v.tint.ink(0.6)
+                    } else {
+                        pal().hair2
+                    },
+                ),
                 egui::StrokeKind::Inside,
             );
             ui::glyph::draw(
@@ -253,13 +260,13 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             p.vline(
                 menu_rect.left(),
                 menu_rect.y_range().shrink(5.),
-                (1., HAIR2),
+                (1., pal().hair2),
             );
             ui::glyph::draw(
                 p,
                 egui::Rect::from_center_size(menu_rect.center(), vec2(11., 11.)),
                 "down",
-                MUTED,
+                pal().muted,
             );
             if toggle.clicked()
                 || (!ui.ctx().text_edit_focused()
@@ -270,9 +277,9 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         }
         let src = source(&song, found);
         if found.is_some_and(|r| r.source == Source::Lrclib) {
-            ui.hyperlink_to(mono(&src, 10.5).color(FAINT), "https://lrclib.net");
+            ui.hyperlink_to(mono(&src, 10.5).color(pal().faint), "https://lrclib.net");
         } else if !src.is_empty() {
-            ui.label(mono(&src, 10.5).color(FAINT));
+            ui.label(mono(&src, 10.5).color(pal().faint));
         }
         label_end = ui.cursor().right() - 10.;
     });
@@ -285,7 +292,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         &song.title,
         "Strong",
         15.,
-        TEXT,
+        pal().text,
     );
     ui::label(
         p,
@@ -293,9 +300,9 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         song.artist_name(),
         "Mono",
         12.,
-        FAINT,
+        pal().faint,
     );
-    p.hline(header.x_range(), header.bottom(), (1., HAIR));
+    p.hline(header.x_range(), header.bottom(), (1., pal().hair));
     let is_on = v.s.setting("translate").as_bool() == Some(true);
     if let Some(found) = found.filter(|_| has && is_on) {
         state.translator.update(ui.ctx(), &song, found, options);
@@ -306,7 +313,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     let status_height = if has { 27. } else { 0. };
     if !status.is_empty() {
         let rect = ui::area(left, header.bottom() + 3., r.width() - 12., 22.);
-        ui::label(ui.painter(), rect, status, "Mono", 11., FAINT);
+        ui::label(ui.painter(), rect, status, "Mono", 11., pal().faint);
         ui.interact(
             rect,
             ui.scope_id().with("translation status"),
@@ -333,7 +340,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                 vec2(body.available_width() * fraction, 22.),
                 egui::Sense::hover(),
             );
-            body.painter().rect_filled(row, 2, HAIR);
+            body.painter().rect_filled(row, 2, pal().hair);
             body.add_space(16.);
         }
     } else if let Some(result) = found {
@@ -393,7 +400,11 @@ fn empty(ui: &mut Ui, allow: Option<bool>, result: &LyricsResult) -> Option<Acti
     ui.add_space(((ui.available_height() - if ask { 174. } else { 134. }) * 0.5).max(0.));
     ui.set_max_width(ui.available_width().min(540.));
     ui.label(RichText::new(title).font(font("Strong", 26.)));
-    ui.label(RichText::new(text).font(font("UI", 13.5)).color(MUTED));
+    ui.label(
+        RichText::new(text)
+            .font(font("UI", 13.5))
+            .color(pal().muted),
+    );
     if result.instrumental {
         return None;
     }
@@ -403,8 +414,8 @@ fn empty(ui: &mut Ui, allow: Option<bool>, result: &LyricsResult) -> Option<Acti
             .horizontal_wrapped(|ui| {
                 if ui
                     .add(
-                        egui::Button::new(hud("LOOK THEM UP", 11.).color(BG))
-                            .fill(TEXT)
+                        egui::Button::new(hud("LOOK THEM UP", 11.).color(pal().bg))
+                            .fill(pal().text)
                             .corner_radius(1)
                             .min_size(vec2(110., 29.)),
                     )
@@ -413,7 +424,7 @@ fn empty(ui: &mut Ui, allow: Option<bool>, result: &LyricsResult) -> Option<Acti
                     return Some(Action::Allow);
                 }
                 ui.add(
-                    egui::Button::new(hud("ONLY SONGS' OWN LYRICS", 11.).color(MUTED))
+                    egui::Button::new(hud("ONLY SONGS' OWN LYRICS", 11.).color(pal().muted))
                         .frame(false)
                         .min_size(vec2(158., 29.)),
                 )
@@ -421,7 +432,7 @@ fn empty(ui: &mut Ui, allow: Option<bool>, result: &LyricsResult) -> Option<Acti
                 .then_some(Action::Deny)
             })
             .inner;
-        ui.label(mono("You can change this in Library → Playback.", 11.5).color(FAINT));
+        ui.label(mono("You can change this in Library → Playback.", 11.5).color(pal().faint));
         action
     } else {
         ui.label(
@@ -429,7 +440,7 @@ fn empty(ui: &mut Ui, allow: Option<bool>, result: &LyricsResult) -> Option<Acti
                 "Lyrics of your own: put a .lrc file named like the song next to it.",
                 11.5,
             )
-            .color(FAINT),
+            .color(pal().faint),
         );
         ui.button(hud("LOOK AGAIN", 11.))
             .clicked()

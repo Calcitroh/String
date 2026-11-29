@@ -156,9 +156,9 @@ pub fn art(
     let Sleeve { round, size, zoom } = sleeve_style;
     let mut sleeve = |r: Rect, c: &Arc<CoverSource>, size, round| {
         if round {
-            p.circle_filled(r.center(), r.width() / 2., PANEL);
+            p.circle_filled(r.center(), r.width() / 2., pal().panel);
         } else {
-            p.rect_filled(r, 1, PANEL2);
+            p.rect_filled(r, 1, pal().panel2);
         }
         if let Some(img) = v.covers.get(c, size, v.mono.then_some(v.tint)) {
             let opacity = if c.file.is_empty() && c.embedded.is_empty() && c.fallback.is_empty() {
@@ -181,9 +181,9 @@ pub fn art(
             }
         }
         if round {
-            p.circle_stroke(r.center(), r.width() / 2., (1., HAIR));
+            p.circle_stroke(r.center(), r.width() / 2., (1., pal().hair));
         } else {
-            p.rect_stroke(r, 1, (1., HAIR), StrokeKind::Inside);
+            p.rect_stroke(r, 1, (1., pal().hair), StrokeKind::Inside);
         }
     };
     match art {
@@ -209,7 +209,7 @@ pub fn art(
             );
         }
         Art::Shuffle => {
-            p.rect_filled(r, 0, PANEL);
+            p.rect_filled(r, 0, pal().panel);
             for i in 0..15 {
                 let y = r.top() + r.height() * i as f32 / 15.;
                 let points = (0..=20)
@@ -222,13 +222,13 @@ pub fn art(
                     })
                     .collect();
                 p.with_clip_rect(r.intersect(p.clip_rect()))
-                    .add(Shape::line(points, (0.75, MUTED)));
+                    .add(Shape::line(points, (0.75, pal().muted)));
             }
             ui::glyph::draw(
                 p,
                 Rect::from_center_size(r.center(), Vec2::splat(25.)),
                 "shuffle",
-                TEXT,
+                pal().text,
             );
         }
     }
@@ -344,12 +344,12 @@ fn draw(
     let (fill, line) = if tile {
         (
             white(0.03).lerp_to_gamma(v.tint.ink(0.07), highlight),
-            HAIR.lerp_to_gamma(v.tint.ink(0.25), highlight),
+            pal().hair.lerp_to_gamma(v.tint.ink(0.25), highlight),
         )
     } else {
         (
             white(egui::lerp(0.018..=0.05, highlight)),
-            Color32::TRANSPARENT.lerp_to_gamma(HAIR2, highlight),
+            Color32::TRANSPARENT.lerp_to_gamma(pal().hair2, highlight),
         )
     };
     p.rect(
@@ -423,7 +423,7 @@ fn draw(
             &card.title,
             "Strong",
             13.,
-            if now { v.tint.ink(1.) } else { TEXT },
+            if now { v.tint.ink(1.) } else { pal().text },
         );
         Rect::from_center_size(pos2(r.right() - 31., r.center().y), Vec2::splat(38.))
     } else {
@@ -433,7 +433,7 @@ fn draw(
             &card.title,
             "Strong",
             13.5,
-            if now { v.tint.ink(1.) } else { TEXT },
+            if now { v.tint.ink(1.) } else { pal().text },
         );
         clip_label(
             &u,
@@ -441,7 +441,7 @@ fn draw(
             &card.subtitle,
             "Mono",
             11.5,
-            FAINT,
+            pal().faint,
         );
         Rect::from_min_size(cover.right_bottom() - Vec2::splat(52.), Vec2::splat(44.))
     };

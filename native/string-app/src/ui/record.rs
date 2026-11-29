@@ -248,7 +248,7 @@ fn label(p: &Painter, c: Pos2, lr: f32, texture: Option<TextureId>, angle: f32) 
             p.add(Shape::mesh(label_mesh(c, lr, t, angle)));
         }
         None => {
-            p.circle_filled(c, lr, PANEL2);
+            p.circle_filled(c, lr, pal().panel2);
         }
     }
     p.circle_stroke(c, lr, (1.4, Color32::from_black_alpha(150)));
@@ -256,7 +256,7 @@ fn label(p: &Painter, c: Pos2, lr: f32, texture: Option<TextureId>, angle: f32) 
     let hole = (lr * 0.08).max(2.5);
     p.circle_filled(c, hole * 1.9, Color32::from_black_alpha(70));
     p.circle_stroke(c, hole * 1.9, (1., Color32::from_white_alpha(40)));
-    p.circle_filled(c, hole, BG);
+    p.circle_filled(c, hole, pal().bg);
 }
 
 /// The vinyl picture's size for a disc of radius `r` points: about one texel per screen pixel (as the sidebar's logo

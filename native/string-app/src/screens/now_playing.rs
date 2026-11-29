@@ -12,7 +12,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         .as_ref()
         .and_then(|s| v.covers.get(&s.cover, Size::Large, v.mono.then_some(t)));
     let p = ui.painter().clone();
-    p.rect_filled(r, 0, BG);
+    p.rect_filled(r, 0, pal().bg);
     if let Some(bg) = art.as_ref().and_then(|a| a.ambient.as_ref()) {
         ui::image(&p, r, bg);
     }
@@ -42,8 +42,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     if let Some(tex) = art.as_ref().and_then(|a| a.record.as_ref()) {
         v.viz.paint(&p, c, radius, tex.id());
     } else {
-        p.circle(c, radius, PANEL2, (1., HAIR2));
-        p.circle_filled(c, radius * 0.12, BG);
+        p.circle(c, radius, pal().panel2, (1., pal().hair2));
+        p.circle_filled(c, radius * 0.12, pal().bg);
     }
     let mut controls = child(
         ui,
@@ -54,7 +54,12 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         ui.spacing_mut().item_spacing.x = 2.;
         // the same dark segmented switch as the Library page's, its chosen side lit with a soft glow
         let current = if lyrics { "lyrics" } else { "record" };
-        match crate::ui::panel::seg(ui, &[("record", "Record"), ("lyrics", "Lyrics")], current, t) {
+        match crate::ui::panel::seg(
+            ui,
+            &[("record", "Record"), ("lyrics", "Lyrics")],
+            current,
+            t,
+        ) {
             Some("record") => v.views.overlay = Some(Overlay::Record),
             Some("lyrics") => v.views.overlay = Some(Overlay::Lyrics),
             _ => {}
@@ -103,7 +108,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     info.label(
         RichText::new(song.artist_name())
             .font(font("UI", 18.))
-            .color(SECONDARY),
+            .color(pal().secondary),
     );
     info.add_space(2.);
     let mut meta = vec![];
@@ -121,7 +126,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     if !song.format.is_empty() {
         meta.push(song.format.clone());
     }
-    info.label(mono(&meta.join(" · "), 12.).color(MUTED));
+    info.label(mono(&meta.join(" · "), 12.).color(pal().muted));
     info.add_space(13.);
     info.horizontal(|ui| {
         for (icon, help, on) in [
@@ -195,7 +200,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                 &next.title,
                 "Strong",
                 14.,
-                TEXT,
+                pal().text,
             );
             ui::label(
                 info.painter(),
@@ -203,7 +208,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                 next.artist_name(),
                 "UI",
                 12.,
-                MUTED,
+                pal().muted,
             );
             if resp.clicked() {
                 jump = Some(first + i);
@@ -215,7 +220,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     }
     if v.s.state.queue.upcoming().is_empty() {
         info.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            ui.label(RichText::new("Queue is empty").color(MUTED))
+            ui.label(RichText::new("Queue is empty").color(pal().muted))
         });
     }
 }

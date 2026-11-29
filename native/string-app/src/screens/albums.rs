@@ -40,7 +40,7 @@ fn segment(
     selected: &str,
 ) -> Option<&'static str> {
     ui.painter()
-        .rect_stroke(bar, 0, (1., HAIR2), egui::StrokeKind::Inside);
+        .rect_stroke(bar, 0, (1., pal().hair2), egui::StrokeKind::Inside);
     let mut x = bar.left() + 4.;
     let mut clicked = None;
     for &(key, name, width) in items {
@@ -48,15 +48,20 @@ fn segment(
         let resp = ui::hit(ui, rect, (salt, key), name);
         let on = selected == key;
         if on || resp.hovered() {
-            ui.painter()
-                .rect(rect, 0, RAISED, (1., HAIR3), egui::StrokeKind::Inside);
+            ui.painter().rect(
+                rect,
+                0,
+                pal().raised,
+                (1., edge_or(pal().hair3)),
+                egui::StrokeKind::Inside,
+            );
         }
         ui.painter().text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
             name,
             font("HUD", 11.),
-            if on { TEXT } else { MUTED },
+            if on { pal().text } else { pal().muted },
         );
         if resp.clicked() {
             clicked = Some(key);

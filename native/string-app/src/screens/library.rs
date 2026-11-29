@@ -48,7 +48,7 @@ pub fn heading(ui: &mut Ui, title: &str, detail: &str) {
         let (at, galley, _) = egui::Label::new(
             hud(&title.to_uppercase(), 22.)
                 .extra_letter_spacing(6.6)
-                .color(TEXT),
+                .color(pal().text),
         )
         .layout_in_ui(ui);
         let ink = galley.mesh_bounds.translate(at.to_vec2());
@@ -60,11 +60,11 @@ pub fn heading(ui: &mut Ui, title: &str, detail: &str) {
         let mut halo = ui.painter().clone();
         halo.set_clip_rect(room);
         halo.add(ui::text_glow(ink, 22., 0.35, ui::tint(ui.ctx())));
-        ui.painter().galley(at, galley, TEXT);
+        ui.painter().galley(at, galley, pal().text);
         ui.label(
             mono(&detail.to_uppercase(), 11.)
                 .extra_letter_spacing(0.88)
-                .color(FAINT),
+                .color(pal().faint),
         );
     });
 }
@@ -78,7 +78,7 @@ pub fn section(ui: &mut Ui, title: &str, link: Option<Route>, v: &mut View<'_>) 
                 .link(
                     mono("Show all", 10.5)
                         .extra_letter_spacing(0.63)
-                        .color(FAINT),
+                        .color(pal().faint),
                 )
                 .clicked()
         {
@@ -90,7 +90,7 @@ pub fn section(ui: &mut Ui, title: &str, link: Option<Route>, v: &mut View<'_>) 
         ui::gradient(
             ui.painter(),
             egui::Rect::from_min_max(egui::pos2(r.left(), y), egui::pos2(r.right(), y + 1.)),
-            HAIR2,
+            pal().hair2,
             Color32::TRANSPARENT,
             true,
         );
@@ -99,7 +99,7 @@ pub fn section(ui: &mut Ui, title: &str, link: Option<Route>, v: &mut View<'_>) 
 }
 pub fn note(ui: &mut Ui, text: &str) {
     ui.add_space(10.);
-    ui.label(mono(text, 12.).color(MUTED));
+    ui.label(mono(text, 12.).color(pal().muted));
 }
 
 // Keep a single derived result per widget, including while a search changes.

@@ -119,7 +119,7 @@ fn cols(left: f32, w: f32) -> Cols {
 fn header(p: &Painter, r: Rect, c: &Cols) {
     let y = r.top() + 18.;
     let word = |x: f32, anchor: Align2, text: &str| {
-        caps(p, pos2(x, y), anchor, text, "HUD", 10., 0.16, FAINT);
+        caps(p, pos2(x, y), anchor, text, "HUD", 10., 0.16, pal().faint);
     };
     word(c.num.center(), Align2::CENTER_CENTER, "#");
     word(c.title.min, Align2::LEFT_CENTER, "Title");
@@ -130,7 +130,7 @@ fn header(p: &Painter, r: Rect, c: &Cols) {
         word(e.min, Align2::LEFT_CENTER, "Added");
     }
     word(c.dur.max, Align2::RIGHT_CENTER, "Time");
-    p.hline(r.x_range(), r.top() + 36., (1., HAIR2));
+    p.hline(r.x_range(), r.top() + 36., (1., pal().hair2));
 }
 /// A filled heart: the outline drawn again and again, smaller each time.
 fn heart(p: &Painter, r: Rect, color: Color32) {
@@ -170,7 +170,7 @@ fn link(
     );
     let res = ui.interact(hit, ui.scope_id().with(id), Sense::click());
     let hot = res.hovered();
-    ui::label(&p, r, text, face, size, if hot { TEXT } else { c });
+    ui::label(&p, r, text, face, size, if hot { pal().text } else { c });
     if hot {
         p.hline(
             hit.x_range(),
@@ -351,7 +351,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             &meta,
             "Mono",
             12.5,
-            SECONDARY,
+            pal().secondary,
         );
 
         /* ---- play, shuffle, more, filter ---- */
@@ -396,14 +396,14 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                 field,
                 16,
                 Color32::from_black_alpha(115),
-                (1., if focused { hi.ink(0.6) } else { HAIR2 }),
+                (1., if focused { hi.ink(0.6) } else { pal().hair2 }),
                 StrokeKind::Inside,
             );
             glyph::draw(
                 &p,
                 area(field.left() + 11., cy - 7., 14., 14.),
                 "search",
-                FAINT,
+                pal().faint,
             );
             // In a child, so placing the field leaves this page's own layout where it is.
             let edit = ui::child(ui, field, "filter field").put(
@@ -430,7 +430,11 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                     &p,
                     Rect::from_center_size(x.center(), Vec2::splat(13.)),
                     "x",
-                    if clear.hovered() { TEXT } else { MUTED },
+                    if clear.hovered() {
+                        pal().text
+                    } else {
+                        pal().muted
+                    },
                 );
                 if clear.clicked() {
                     v.views.filter.clear();
@@ -495,7 +499,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                     } else {
                         "playf"
                     },
-                    TEXT,
+                    pal().text,
                 );
                 if go.clicked() {
                     act = Some(Act::Play(i));
@@ -508,7 +512,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                     Align2::CENTER_CENTER,
                     (i + 1).to_string(),
                     font("Mono", 12.5),
-                    FAINT,
+                    pal().faint,
                 );
             }
             let cover = area(c.title.min, cy - 19., 38., 38.);
@@ -526,12 +530,12 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                 &song.title,
                 "Strong",
                 13.5,
-                if is_now { hi.ink(1.) } else { TEXT },
+                if is_now { hi.ink(1.) } else { pal().text },
             );
             let sub = area(x, r.top() + 27., room, 17.);
             if song.artist.is_empty() {
-                ui::label(&p, sub, "Unknown artist", "UI", 12., FAINT);
-            } else if link(ui, ("artist", i), sub, &song.artist, "UI", 12., FAINT) {
+                ui::label(&p, sub, "Unknown artist", "UI", 12., pal().faint);
+            } else if link(ui, ("artist", i), sub, &song.artist, "UI", 12., pal().faint) {
                 act = Some(Act::Go(Route::Artist(song.artist_key.clone())));
             }
             if let Some(a) = c.album
@@ -543,7 +547,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                     &song.album,
                     "UI",
                     12.5,
-                    MUTED,
+                    pal().muted,
                 )
             {
                 act = Some(Act::Go(Route::Album(song.album_key.clone())));
@@ -555,7 +559,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                     &menus::when(entry.added),
                     "Mono",
                     11.5,
-                    MUTED,
+                    pal().muted,
                 );
             }
             let liked = menus::is_liked(v.s, &entry.id);
@@ -576,7 +580,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                         b,
                         0,
                         Color32::from_white_alpha(13),
-                        (1., HAIR),
+                        (1., pal().hair),
                         StrokeKind::Inside,
                     );
                 }
@@ -587,7 +591,11 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                         &p,
                         Rect::from_center_size(b.center(), Vec2::splat(16.)),
                         "heart",
-                        if like.hovered() { TEXT } else { MUTED },
+                        if like.hovered() {
+                            pal().text
+                        } else {
+                            pal().muted
+                        },
                     );
                 }
                 if like.clicked() {
@@ -603,7 +611,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                     "–".into()
                 },
                 font("Mono", 12.),
-                FAINT,
+                pal().faint,
             );
             if over || selected {
                 let b = Rect::from_center_size(pos2(c.more.center(), cy), Vec2::splat(30.));
@@ -613,7 +621,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                         b,
                         0,
                         Color32::from_white_alpha(13),
-                        (1., HAIR),
+                        (1., pal().hair),
                         StrokeKind::Inside,
                     );
                 }
@@ -621,7 +629,11 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                     &p,
                     Rect::from_center_size(b.center(), Vec2::splat(16.)),
                     "more",
-                    if more.hovered() { TEXT } else { MUTED },
+                    if more.hovered() {
+                        pal().text
+                    } else {
+                        pal().muted
+                    },
                 );
                 if more.clicked() {
                     act = Some(Act::Menu(i, b.right_bottom()));
@@ -666,7 +678,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         let pin = area(outer.left(), outer.top(), w, 37.);
         ui.interact(pin, ui.scope_id().with("pinned head"), Sense::click());
         ui.painter()
-            .rect_filled(pin, 0, Color32::from_rgba_unmultiplied(5, 5, 6, 235));
+            .rect_filled(pin, 0, tone(Color32::from_rgba_unmultiplied(5, 5, 6, 235)));
         header(ui.painter(), pin, &c);
     }
 

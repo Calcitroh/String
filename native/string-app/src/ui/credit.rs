@@ -1,7 +1,9 @@
 //! A thank-you to the icon's maker: the first time String opens a library with this icon, a small card above the player
 //! bar says who made it, until it's closed (then never again for that library: `set.iconCreditSeen`).
 use crate::{theme::*, ui, view::View};
-use egui::{Align2, Color32, Context, Id, Rect, RichText, Sense, TextureHandle, TextureOptions, Vec2, vec2};
+use egui::{
+    Align2, Color32, Context, Id, Rect, RichText, Sense, TextureHandle, TextureOptions, Vec2, vec2,
+};
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
@@ -54,8 +56,8 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             egui::Frame::NONE
-                .fill(PANEL)
-                .stroke((1., HAIR2))
+                .fill(pal().panel)
+                .stroke((1., edge_or(pal().hair2)))
                 .inner_margin(egui::Margin::symmetric(12, 10))
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 10],
@@ -72,8 +74,12 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
                         ui.scope(|ui| {
                             ui.set_max_width(text_width);
                             ui.add(
-                                egui::Label::new(RichText::new(TEXT_CREDIT).font(font("UI", 13.5)).color(TEXT))
-                                    .wrap(),
+                                egui::Label::new(
+                                    RichText::new(TEXT_CREDIT)
+                                        .font(font("UI", 13.5))
+                                        .color(pal().text),
+                                )
+                                .wrap(),
                             );
                         });
                         // Close is clicked, never focused: Space and Enter keep doing exactly what they do without the
@@ -81,13 +87,23 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
                         let (r, _) = ui.allocate_exact_size(vec2(28., 28.), Sense::hover());
                         let close = ui.interact(r, Id::unique("icon credit close"), Sense::CLICK);
                         if close.hovered() {
-                            ui.painter().rect(r, 0, white(0.05), (1., HAIR), egui::StrokeKind::Inside);
+                            ui.painter().rect(
+                                r,
+                                0,
+                                white(0.05),
+                                (1., pal().hair),
+                                egui::StrokeKind::Inside,
+                            );
                         }
                         ui::glyph::draw(
                             ui.painter(),
                             Rect::from_center_size(r.center(), Vec2::splat(16.)),
                             "x",
-                            if close.hovered() { TEXT } else { MUTED },
+                            if close.hovered() {
+                                pal().text
+                            } else {
+                                pal().muted
+                            },
                         );
                         closed |= close.on_hover_text("Close").clicked();
                     });

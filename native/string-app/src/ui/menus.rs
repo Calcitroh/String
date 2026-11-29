@@ -892,7 +892,8 @@ fn show_menu(ctx: &Context, v: &mut View<'_>) {
     menu.fresh = false;
     let list = entries(v, &menu);
     let measure = ctx.layer_painter(egui::LayerId::background());
-    let text_w = |t: &str, f: egui::FontId| measure.layout_no_wrap(t.into(), f, TEXT).size().x;
+    let text_w =
+        |t: &str, f: egui::FontId| measure.layout_no_wrap(t.into(), f, pal().text).size().x;
     let wide = list
         .iter()
         .map(|e| match e {
@@ -922,8 +923,8 @@ fn show_menu(ctx: &Context, v: &mut View<'_>) {
         .fixed_pos(min)
         .show(ctx, |ui| {
             Frame::new()
-                .fill(Color32::from_rgb(8, 8, 10))
-                .stroke((1., HAIR3))
+                .fill(tone(Color32::from_rgb(8, 8, 10)))
+                .stroke((1., edge_or(pal().hair3)))
                 .inner_margin(6)
                 .shadow(Shadow {
                     offset: [0, 18],
@@ -952,11 +953,15 @@ fn show_menu(ctx: &Context, v: &mut View<'_>) {
                                             "HUD",
                                             10.,
                                             0.18,
-                                            FAINT,
+                                            pal().faint,
                                         );
                                     }
                                     Entry::Sep => {
-                                        p.hline(r.x_range().shrink(6.), r.center().y, (1., HAIR2));
+                                        p.hline(
+                                            r.x_range().shrink(6.),
+                                            r.center().y,
+                                            (1., pal().hair2),
+                                        );
                                     }
                                     Entry::Item {
                                         label, icon, key, ..
@@ -969,7 +974,7 @@ fn show_menu(ctx: &Context, v: &mut View<'_>) {
                                             p,
                                             area(r.left() + 12., r.center().y - 7.5, 15., 15.),
                                             icon,
-                                            MUTED,
+                                            pal().muted,
                                         );
                                         let end =
                                             r.right() - if key.is_empty() { 12. } else { 40. };
@@ -982,7 +987,7 @@ fn show_menu(ctx: &Context, v: &mut View<'_>) {
                                             label,
                                             "UI",
                                             13.,
-                                            if hot { TEXT } else { SECONDARY },
+                                            if hot { pal().text } else { pal().secondary },
                                         );
                                         if !key.is_empty() {
                                             p.text(
@@ -990,7 +995,7 @@ fn show_menu(ctx: &Context, v: &mut View<'_>) {
                                                 Align2::RIGHT_CENTER,
                                                 key,
                                                 font("Mono", if *key == "›" { 13. } else { 10.5 }),
-                                                FAINT,
+                                                pal().faint,
                                             );
                                         }
                                         if res.clicked() {
@@ -1031,7 +1036,7 @@ enum Look {
 }
 fn dialog_btn(ui: &mut Ui, text: &str, look: Look, hi: Tint) -> Response {
     let ink = Color32::from_rgb(5, 5, 6);
-    let mut job = LayoutJob::simple_singleline(text.to_uppercase(), font("HUD", 11.5), TEXT);
+    let mut job = LayoutJob::simple_singleline(text.to_uppercase(), font("HUD", 11.5), pal().text);
     job.sections[0].format.extra_letter_spacing = 1.6;
     let galley = ui.painter().layout_job(job);
     let (r, res) = ui.allocate_exact_size(vec2(galley.size().x + 34., 36.), Sense::click());
@@ -1044,11 +1049,11 @@ fn dialog_btn(ui: &mut Ui, text: &str, look: Look, hi: Tint) -> Response {
                     r,
                     0,
                     Color32::from_white_alpha(10),
-                    (1., HAIR2),
+                    (1., pal().hair2),
                     StrokeKind::Inside,
                 );
             }
-            if hot { TEXT } else { MUTED }
+            if hot { pal().text } else { pal().muted }
         }
         Look::Primary => {
             let (a, b) = (r.min, r.max);
@@ -1086,7 +1091,7 @@ fn dialog_btn(ui: &mut Ui, text: &str, look: Look, hi: Tint) -> Response {
                     (1., Color32::from_white_alpha(128)),
                     StrokeKind::Inside,
                 );
-                TEXT
+                pal().text
             }
         }
     };
@@ -1110,8 +1115,8 @@ fn show_dialog(ctx: &Context, v: &mut View<'_>) {
         .backdrop_color(Color32::from_black_alpha(158))
         .frame(
             Frame::new()
-                .fill(Color32::from_rgb(8, 8, 10))
-                .stroke((1., HAIR3))
+                .fill(tone(Color32::from_rgb(8, 8, 10)))
+                .stroke((1., edge_or(pal().hair3)))
                 .inner_margin(egui::Margin::symmetric(24, 22))
                 .shadow(Shadow {
                     offset: [0, 24],
@@ -1143,7 +1148,7 @@ fn show_dialog(ctx: &Context, v: &mut View<'_>) {
                     r,
                     0,
                     Color32::from_black_alpha(128),
-                    (1., if focused { hi.ink(0.6) } else { HAIR2 }),
+                    (1., if focused { hi.ink(0.6) } else { pal().hair2 }),
                     StrokeKind::Inside,
                 );
                 let field = ui.put(
@@ -1173,7 +1178,7 @@ fn show_dialog(ctx: &Context, v: &mut View<'_>) {
                     egui::Label::new(
                         egui::RichText::new(&d.text)
                             .font(font("UI", 13.5))
-                            .color(SECONDARY),
+                            .color(pal().secondary),
                     )
                     .wrap(),
                 );
@@ -1266,7 +1271,7 @@ pub fn empty_note(ui: &mut Ui, text: &str) -> f32 {
     let mut job = LayoutJob::simple(
         text.to_uppercase(),
         font("Mono", 11.),
-        FAINT,
+        pal().faint,
         (w - 36.).max(40.),
     );
     job.halign = Align::Center;
@@ -1283,8 +1288,8 @@ pub fn empty_note(ui: &mut Ui, text: &str) -> f32 {
         r.left_bottom(),
         r.left_top(),
     ];
-    p.extend(Shape::dashed_line(&c, (1., HAIR2), 4., 3.));
-    p.galley(pos2(r.center().x, r.top() + 18.), galley, FAINT);
+    p.extend(Shape::dashed_line(&c, (1., pal().hair2), 4., 3.));
+    p.galley(pos2(r.center().x, r.top() + 18.), galley, pal().faint);
     h
 }
 /// The four little level bars beside the song that plays.

@@ -152,7 +152,7 @@ fn track_row(ui: &mut Ui, v: &mut View<'_>, name: &str, key: &str, ids: &Ids, li
 fn welcome_button(ui: &mut Ui, r: Rect, title: &str, icon: &str, primary: bool) -> bool {
     let response = ui::hit(ui, r, title, title);
     let p = ui.painter();
-    let ink = if primary { BG } else { TEXT };
+    let ink = if primary { pal().bg } else { pal().text };
     if primary {
         let cut = 8.;
         p.add(Shape::convex_polygon(
@@ -164,15 +164,19 @@ fn welcome_button(ui: &mut Ui, r: Rect, title: &str, icon: &str, primary: bool) 
                 r.left_bottom(),
                 r.left_top() + vec2(0., cut),
             ],
-            TEXT,
+            pal().text,
             Stroke::NONE,
         ));
     } else {
         p.rect(
             r,
             0,
-            if response.hovered() { RAISED } else { PANEL },
-            (1., HAIR3),
+            if response.hovered() {
+                pal().raised
+            } else {
+                pal().panel
+            },
+            (1., edge_or(pal().hair3)),
             egui::StrokeKind::Inside,
         );
     }
@@ -211,7 +215,7 @@ pub fn empty(ui: &mut Ui, v: &mut View<'_>) -> bool {
             v.tint.light(0.008 * (1. - i as f32 / 30.)),
         );
     }
-    p.circle_filled(pos, side / 2., BG);
+    p.circle_filled(pos, side / 2., pal().bg);
     for i in 0..80 {
         let a = i as f32 / 80. * std::f32::consts::TAU;
         let b = (i + 1) as f32 / 80. * std::f32::consts::TAU;
@@ -232,7 +236,7 @@ pub fn empty(ui: &mut Ui, v: &mut View<'_>) -> bool {
     p.circle_stroke(pos, side / 2., (1., v.tint.ink(0.32)));
     p.circle_filled(pos, side * 0.19, v.tint.ink(0.14));
     p.circle_filled(pos, side * 0.077, Color32::BLACK);
-    p.circle_filled(pos, side * 0.026, TEXT);
+    p.circle_filled(pos, side * 0.026, pal().text);
     let y = top + side + if compact { 10. } else { 27. };
     let title = if first {
         "YOUR RECORDS GO HERE"
@@ -246,7 +250,7 @@ pub fn empty(ui: &mut Ui, v: &mut View<'_>) -> bool {
         ui.label(hud(title,20.).extra_letter_spacing(5.4).strong());
         ui.add_space(5.);
         let desc=if first{"Pick the folders your songs are in. String plays them where they are: nothing is moved, copied or changed. Add more folders any time."}else if scanning{"Looking through your folders…"}else{"String found no songs in the folders you picked. It plays MP3, FLAC, M4A, OGG, Opus and WAV."};
-        ui.set_max_width(460.);ui.label(egui::RichText::new(desc).font(font("UI",13.5)).color(MUTED));
+        ui.set_max_width(460.);ui.label(egui::RichText::new(desc).font(font("UI",13.5)).color(pal().muted));
     });
     if !scanning {
         let by = y + if compact { 73. } else { 101. };
@@ -278,7 +282,7 @@ pub fn empty(ui: &mut Ui, v: &mut View<'_>) -> bool {
                 Align2::CENTER_CENTER,
                 "Or drop folders and songs anywhere on this window",
                 font("UI", 13.5),
-                MUTED,
+                pal().muted,
             );
         }
     }
@@ -302,33 +306,56 @@ fn recap_card(ui: &mut Ui, v: &mut View<'_>) {
         crate::screens::recap::week_key(&v.s.listening, monday),
     ));
     let offer = library::cached(ui, "home recap offer", key, || {
-        crate::screens::recap::recap_for(v, monday)
-            .map(|(r, _)| (r.total, r.days, r.busiest_day, crate::screens::recap::week_words(&r)))
+        crate::screens::recap::recap_for(v, monday).map(|(r, _)| {
+            (
+                r.total,
+                r.days,
+                r.busiest_day,
+                crate::screens::recap::week_words(&r),
+            )
+        })
     });
     let Some((total, days, busiest, words)) = offer.as_ref().clone() else {
         return;
     };
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 76.), egui::Sense::hover());
     let p = ui.painter();
-    p.rect(r, 0, PANEL, Stroke::new(1., HAIR2), egui::StrokeKind::Inside);
+    p.rect(
+        r,
+        0,
+        pal().panel,
+        Stroke::new(1., edge_or(pal().hair2)),
+        egui::StrokeKind::Inside,
+    );
     let c = egui::pos2(r.left() + 46., r.center().y);
     crate::ui::record::paint_week(p, c, 28., &days, busiest, None, 0.);
     let title = crate::ui::panel::line(ui, "YOUR WEEK IS READY", "HUD", 12.5, 0.24);
-    p.galley(egui::pos2(r.left() + 92., r.top() + 18.), title, TEXT);
+    p.galley(egui::pos2(r.left() + 92., r.top() + 18.), title, pal().text);
     p.text(
         egui::pos2(r.left() + 92., r.top() + 50.),
         Align2::LEFT_CENTER,
         format!("{words} · {:.1} hours", total / 3600.),
         font("Mono", 11.5),
-        MUTED,
+        pal().muted,
     );
-    let mut b = crate::ui::child(ui, area(r.right() - 186., r.top() + 21., 176., 34.), "recap card buttons");
+    let mut b = crate::ui::child(
+        ui,
+        area(r.right() - 186., r.top() + 21., 176., 34.),
+        "recap card buttons",
+    );
     b.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.;
-        if crate::ui::panel::Btn::new("Open", v.tint).show(ui).clicked() {
+        if crate::ui::panel::Btn::new("Open", v.tint)
+            .show(ui)
+            .clicked()
+        {
             crate::screens::recap::open(v, monday);
         }
-        if crate::ui::panel::Btn::new("Not now", v.tint).sm().show(ui).clicked() {
+        if crate::ui::panel::Btn::new("Not now", v.tint)
+            .sm()
+            .show(ui)
+            .clicked()
+        {
             dismiss_recap(v);
         }
     });

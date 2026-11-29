@@ -1,0 +1,5 @@
+Forest theme
+
+The Forest theme (its colours, logo and background) is by awepollyon, used with permission.
+- forest-logo.png: by awepollyon.
+- forest-background.webp: a photo free to use, supplied by awepollyon.

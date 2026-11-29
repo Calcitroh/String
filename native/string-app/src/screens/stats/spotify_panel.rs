@@ -1,5 +1,5 @@
 //! The "Spotify history" panel on Stats: drop or choose an export, see what came in, take it out again.
-use super::{STATS_PANEL, panel_header};
+use super::{panel_header, stats_panel};
 use crate::{
     integration::{
         files::LibraryPicker,
@@ -21,8 +21,8 @@ pub(super) fn show(ui: &mut Ui, v: &mut View<'_>) {
     let lit = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
     let summary = v.s.spotify_summary();
     egui::Frame::new()
-        .fill(STATS_PANEL)
-        .stroke((1., if lit { v.tint.ink(0.42) } else { HAIR2 }))
+        .fill(stats_panel())
+        .stroke((1., if lit { v.tint.ink(0.42) } else { pal().hair2 }))
         .inner_margin(egui::Margin::symmetric(21, 19))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -59,10 +59,10 @@ fn body(ui: &mut Ui, v: &mut View<'_>, summary: Option<SpotifySummary>, lit: boo
             (JobKind::Import, None) => "Reading your Spotify history".into(),
             (JobKind::Remove, _) => "Taking your Spotify history out of Stats".into(),
         };
-        ui.label(mono(&text, 11.5).color(SECONDARY));
+        ui.label(mono(&text, 11.5).color(pal().secondary));
         ui.add_space(10.);
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.), Sense::hover());
-        ui.painter().rect_filled(r, 1, PANEL2);
+        ui.painter().rect_filled(r, 1, pal().panel2);
         if let Some((done, total)) = progress.filter(|&(_, total)| total > 0) {
             let part = r.width() * done as f32 / total as f32;
             ui.painter()
@@ -71,7 +71,7 @@ fn body(ui: &mut Ui, v: &mut View<'_>, summary: Option<SpotifySummary>, lit: boo
         return;
     }
     if v.s.spotify_loading() {
-        ui.label(mono("Reading your Spotify history", 11.5).color(MUTED));
+        ui.label(mono("Reading your Spotify history", 11.5).color(pal().muted));
         return;
     }
     if v.s.spotify.is_some() {
@@ -79,14 +79,14 @@ fn body(ui: &mut Ui, v: &mut View<'_>, summary: Option<SpotifySummary>, lit: boo
             || "Your Spotify history holds no song plays".into(),
             |s| summary_line(&s),
         );
-        if with_link(ui, &line, SECONDARY, " · ", "Remove") {
+        if with_link(ui, &line, pal().secondary, " · ", "Remove") {
             v.views.stats.confirm_remove = true;
         }
         ui.add_space(6.);
         if with_link(
             ui,
             "A newer export adds only its new plays: drop it on this page, or",
-            FAINT,
+            pal().faint,
             " ",
             "choose it",
         ) {
@@ -96,7 +96,7 @@ fn body(ui: &mut Ui, v: &mut View<'_>, summary: Option<SpotifySummary>, lit: boo
     }
     if let Some(error) = v.s.spotify_error.clone() {
         // The file is there but can't be read: an import would be refused until it's set aside.
-        if with_link(ui, &error, SECONDARY, " · ", "Remove") {
+        if with_link(ui, &error, pal().secondary, " · ", "Remove") {
             v.views.stats.confirm_remove = true;
         }
         return;
@@ -106,14 +106,14 @@ fn body(ui: &mut Ui, v: &mut View<'_>, summary: Option<SpotifySummary>, lit: boo
     }
     ui.add_space(10.);
     if ui
-        .link(mono("Or choose the unzipped folder", 11.).color(FAINT))
+        .link(mono("Or choose the unzipped folder", 11.).color(pal().faint))
         .clicked()
     {
         v.platform.picker = Some(LibraryPicker::SpotifyFolder);
     }
     if let Some(outcome) = v.s.spotify_outcome.as_ref().filter(|o| o.failed) {
         ui.add_space(8.);
-        ui.label(mono(&outcome.message, 11.).color(MUTED));
+        ui.label(mono(&outcome.message, 11.).color(pal().muted));
     }
 }
 
@@ -139,8 +139,8 @@ fn with_link(ui: &mut Ui, text: &str, color: Color32, gap: &str, link: &str) -> 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.;
         ui.label(mono(text, 11.5).color(color));
-        ui.label(mono(gap, 11.5).color(FAINT));
-        ui.link(mono(link, 11.5).color(MUTED)).clicked()
+        ui.label(mono(gap, 11.5).color(pal().faint));
+        ui.link(mono(link, 11.5).color(pal().muted)).clicked()
     })
     .inner
 }
@@ -160,11 +160,11 @@ fn drop_area(ui: &mut Ui, tint: Tint, lit: bool) -> egui::Response {
     let response = ui::hit(ui, r, "spotify drop", "Choose your Spotify export")
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let (dash, text) = if lit {
-        (tint.ink(0.55), TEXT)
+        (tint.ink(0.55), pal().text)
     } else if response.hovered() {
-        (tint.ink(0.3), SECONDARY)
+        (tint.ink(0.3), pal().secondary)
     } else {
-        (HAIR3, MUTED)
+        (pal().hair3, pal().muted)
     };
     let p = ui.painter();
     if lit {

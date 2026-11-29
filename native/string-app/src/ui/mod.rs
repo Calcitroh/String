@@ -10,6 +10,7 @@ pub mod queue_drawer;
 pub mod record;
 pub mod side_playlists;
 pub mod songs;
+pub mod theme_card;
 use crate::theme::*;
 use egui::{
     Align2, Color32, Context, Id, Painter, Pos2, Rect, Response, Role, Sense, StrokeKind, Ui, Vec2,
@@ -68,7 +69,12 @@ pub fn glowing(
 ) -> Rect {
     match place(p, r, text, face, size, spacing, color, align) {
         Some((at, g)) => {
-            p.add(text_glow(g.mesh_bounds.translate(at.min.to_vec2()), blur, alpha, t));
+            p.add(text_glow(
+                g.mesh_bounds.translate(at.min.to_vec2()),
+                blur,
+                alpha,
+                t,
+            ));
             paint_placed(p, r, spacing, at, g, color);
             at
         }
@@ -170,6 +176,18 @@ pub fn gradient(p: &Painter, r: Rect, a: Color32, b: Color32, across: bool) {
     m.add_triangle(0, 2, 3);
     p.add(m);
 }
+/// A rectangle filled top to bottom through `stops` (place 0–1, colour): a CSS linear-gradient with several stops,
+/// one `gradient` band between each two.
+pub fn stops(p: &Painter, r: Rect, stops: &[(f32, Color32)]) {
+    for w in stops.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let band = Rect::from_min_max(
+            egui::pos2(r.left(), r.top() + r.height() * a.0),
+            egui::pos2(r.right(), r.top() + r.height() * b.0),
+        );
+        gradient(p, band, a.1, b.1, false);
+    }
+}
 /// A disc filled from `inner` at `focus` out to `outer` at its edge (a CSS radial-gradient), as one triangle fan.
 pub fn radial(p: &Painter, center: Pos2, radius: f32, focus: Pos2, inner: Color32, outer: Color32) {
     let mut m = egui::Mesh::default();
@@ -237,7 +255,7 @@ fn styled_btn(
     let (fill, line) = if on {
         (t.ink(0.08), t.ink(0.25))
     } else if hot {
-        (white(0.05), HAIR)
+        (white(0.05), pal().hair)
     } else {
         (Color32::TRANSPARENT, Color32::TRANSPARENT)
     };
@@ -255,14 +273,20 @@ fn styled_btn(
         if on {
             t.ink(1.)
         } else if hot {
-            TEXT
+            pal().text
         } else {
-            MUTED
+            pal().muted
         },
     );
     if on && mode {
         let dot = r.center_bottom() - vec2(0., 3.);
-        glow(p, Rect::from_center_size(dot, Vec2::splat(4.)), 2., 6., t.ink(0.5));
+        glow(
+            p,
+            Rect::from_center_size(dot, Vec2::splat(4.)),
+            2.,
+            6.,
+            t.ink(0.5),
+        );
         p.circle_filled(dot, 2., t.ink(1.));
     }
     resp.on_hover_text(title)
@@ -312,12 +336,7 @@ pub fn play_big(ui: &mut Ui, r: Rect, playing: bool, t: Tint) -> Response {
     p.circle_stroke(c, radius - 0.5, (1., t.ink(0.7)));
     let icon = Rect::from_center_size(c, Vec2::splat(radius));
     glow(p, icon.shrink(radius * 0.2), radius * 0.2, 6., t.ink(0.3));
-    glyph::draw(
-        p,
-        icon,
-        if playing { "pausef" } else { "playf" },
-        t.ink(1.),
-    );
+    glyph::draw(p, icon, if playing { "pausef" } else { "playf" }, t.ink(1.));
     res.on_hover_text(name)
 }
 pub fn btn(ui: &mut Ui, text: &str) -> Response {
@@ -376,11 +395,11 @@ pub fn rail(ui: &mut Ui, r: Rect, name: &str, frac: f32, t: Tint) -> (Response, 
     (resp, value)
 }
 pub fn sleeve(p: &Painter, r: Rect, art: Option<covers::Art>) {
-    p.rect_filled(r, 1, PANEL2);
+    p.rect_filled(r, 1, pal().panel2);
     if let Some(art) = art {
         image(p, r, &art.cover)
     }
-    p.rect_stroke(r, 1, (1., HAIR), StrokeKind::Inside);
+    p.rect_stroke(r, 1, (1., pal().hair), StrokeKind::Inside);
 }
 pub fn image(p: &Painter, r: Rect, tex: &egui::TextureHandle) {
     p.image(
@@ -445,8 +464,8 @@ impl Toast {
                 .show(ctx, |ui| {
                     ui.set_opacity(if exiting { 1. - fade } else { fade });
                     egui::Frame::new()
-                        .fill(Color32::from_rgba_unmultiplied(8, 8, 10, 245))
-                        .stroke((1., HAIR3))
+                        .fill(tone(Color32::from_rgba_unmultiplied(8, 8, 10, 245)))
+                        .stroke((1., edge_or(pal().hair3)))
                         .inner_margin(egui::Margin::symmetric(16, 10))
                         .shadow(egui::epaint::Shadow {
                             offset: [0, 24],
@@ -462,7 +481,7 @@ impl Toast {
                                 egui::TextFormat {
                                     font_id: font("Mono", 12.),
                                     line_height: Some(16.8),
-                                    color: SECONDARY,
+                                    color: pal().secondary,
                                     ..Default::default()
                                 },
                             );
@@ -492,11 +511,15 @@ impl Toast {
                                 tint.ink(1.),
                                 egui::Stroke::NONE,
                             ));
-                            p.galley(pos2(r.left() + 16., c.y - name.size().y / 2.), name, TEXT);
+                            p.galley(
+                                pos2(r.left() + 16., c.y - name.size().y / 2.),
+                                name,
+                                pal().text,
+                            );
                             p.galley(
                                 pos2(r.left() + message_x, c.y - text.size().y / 2.),
                                 text,
-                                SECONDARY,
+                                pal().secondary,
                             );
                         });
                 });

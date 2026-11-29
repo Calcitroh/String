@@ -188,7 +188,7 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    ui.label(mono(&name, 11.).color(FAINT));
+                    ui.label(mono(&name, 11.).color(pal().faint));
                 } else {
                     panel::field(
                         ui,
@@ -207,7 +207,7 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
                     &format!("{} Leave a box empty to use the song's own tag.", form.note),
                     11.,
                 )
-                .color(FAINT),
+                .color(pal().faint),
             )
             .wrap(),
         );

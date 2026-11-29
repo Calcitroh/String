@@ -123,15 +123,21 @@ pub fn library_table(ui: &mut Ui, v: &mut View<'_>) {
     );
     title_ui.horizontal_centered(|ui| {
         ui.label(hud(&title.to_uppercase(), 22.).strong());
-        ui.label(mono(&format!("{} SONGS", ids.len()), 11.).color(FAINT));
+        ui.label(mono(&format!("{} SONGS", ids.len()), 11.).color(pal().faint));
     });
     let field = ui::area(bar.right() - controls, dy - 16., controls - 116., 32.);
-    p.rect(field, 16, BG, (1., HAIR2), egui::StrokeKind::Inside);
+    p.rect(
+        field,
+        16,
+        pal().bg,
+        (1., edge_or(pal().hair2)),
+        egui::StrokeKind::Inside,
+    );
     ui::glyph::draw(
         &p,
         ui::area(field.left() + 10., dy - 7., 14., 14.),
         "search",
-        FAINT,
+        pal().faint,
     );
     if ui
         .put(
@@ -180,7 +186,7 @@ pub fn library_table(ui: &mut Ui, v: &mut View<'_>) {
     }
     ui.add_space(36.);
     if ids.is_empty() {
-        ui.label(RichText::new("No songs here yet.").color(MUTED));
+        ui.label(RichText::new("No songs here yet.").color(pal().muted));
         return;
     }
     track_rows(ui, v, &ids, context, ui::songs::Columns::Added);

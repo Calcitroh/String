@@ -240,6 +240,46 @@ pub const CASES: &[Case] = &[
         ready: crate::screens::settings::smoke::look_ready,
     },
     Case {
+        name: "60-themes",
+        prepare: crate::screens::settings::smoke::look,
+        ready: crate::screens::settings::smoke::look_ready,
+    },
+    Case {
+        name: "61-forest-settings",
+        prepare: themes::settings,
+        ready: themes::settings_ready,
+    },
+    Case {
+        name: "62-forest-home",
+        prepare: themes::home,
+        ready: themes::home_ready,
+    },
+    Case {
+        name: "63-forest-songs",
+        prepare: themes::songs,
+        ready: themes::songs_ready,
+    },
+    Case {
+        name: "64-forest-album",
+        prepare: themes::album,
+        ready: themes::album_ready,
+    },
+    Case {
+        name: "65-forest-queue",
+        prepare: themes::queue,
+        ready: themes::queue_ready,
+    },
+    Case {
+        name: "66-forest-now-playing",
+        prepare: themes::now_playing,
+        ready: themes::now_playing_ready,
+    },
+    Case {
+        name: "67-theme-again",
+        prepare: themes::again,
+        ready: themes::again_ready,
+    },
+    Case {
         name: "queue-drawer",
         prepare: lists::queue,
         ready: lists::queue_ready,
@@ -542,5 +582,117 @@ impl Smoke {
                 &json!({"passed":error.is_none(),"error":error,"checks":self.checks,"skipped":self.skipped,"performance":self.perf}),
             )?,
         )
+    }
+}
+
+/// Forest across the app (Settings, Home, Songs, an album, the queue, Now Playing), then the theme the profile had,
+/// with Forest's pictures let go when that theme has none.
+mod themes {
+    use super::{lib, lists, record, record_ready};
+    use crate::{
+        screens::settings,
+        theme::{look, themes},
+        view::View,
+    };
+    use std::{
+        sync::Mutex,
+        time::{Duration, Instant},
+    };
+
+    /// The theme the profile had before the first Forest case.
+    static BEFORE: Mutex<Option<String>> = Mutex::new(None);
+    /// When the case's view was prepared, so pages have risen and pictures faded in before the screenshot.
+    static AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+    fn forest(v: &mut View<'_>) {
+        BEFORE
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| v.s.setting("theme").as_str().unwrap_or("string").to_owned());
+        settings::pick_theme(v, "forest");
+        *AT.lock().unwrap() = Some(Instant::now());
+    }
+    /// Forest is drawn: its colours, and its logo and photo on screen unless the person's look draws those.
+    fn forest_on(v: &mut View<'_>) -> bool {
+        let look_on = v.s.setting("look").as_bool().unwrap_or(true);
+        themes::current().id == "forest"
+            && look::theme_pictures() == 2
+            && look::settled(look_on)
+            && AT
+                .lock()
+                .unwrap()
+                .is_some_and(|t| t.elapsed() > Duration::from_millis(900))
+    }
+
+    pub fn settings(v: &mut View<'_>) {
+        forest(v);
+        settings::smoke::look(v);
+    }
+    pub fn settings_ready(v: &mut View<'_>) -> bool {
+        forest_on(v) && settings::smoke::look_ready(v)
+    }
+    pub fn home(v: &mut View<'_>) {
+        forest(v);
+        (lib::HOME.prepare)(v);
+    }
+    pub fn home_ready(v: &mut View<'_>) -> bool {
+        forest_on(v) && (lib::HOME.ready)(v)
+    }
+    pub fn songs(v: &mut View<'_>) {
+        forest(v);
+        super::library(v);
+    }
+    pub fn songs_ready(v: &mut View<'_>) -> bool {
+        forest_on(v) && super::library_ready(v)
+    }
+    pub fn album(v: &mut View<'_>) {
+        forest(v);
+        (lib::ALBUM.prepare)(v);
+    }
+    pub fn album_ready(v: &mut View<'_>) -> bool {
+        forest_on(v) && (lib::ALBUM.ready)(v)
+    }
+    pub fn queue(v: &mut View<'_>) {
+        forest(v);
+        lists::queue(v);
+    }
+    pub fn queue_ready(v: &mut View<'_>) -> bool {
+        forest_on(v) && lists::queue_ready(v)
+    }
+    pub fn now_playing(v: &mut View<'_>) {
+        forest(v);
+        lists::reset(v);
+        record(v);
+    }
+    pub fn now_playing_ready(v: &mut View<'_>) -> bool {
+        forest_on(v) && record_ready(v)
+    }
+    /// Back to the profile's theme, on Songs with a song's menu open.
+    pub fn again(v: &mut View<'_>) {
+        let before = BEFORE
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| "string".into());
+        settings::pick_theme(v, &before);
+        v.views.overlay = None;
+        lists::menu(v);
+        *AT.lock().unwrap() = Some(Instant::now());
+    }
+    pub fn again_ready(v: &mut View<'_>) -> bool {
+        let before = BEFORE
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| "string".into());
+        let theme = themes::by_id(Some(&before));
+        let pictures = if theme.look.is_some() { 2 } else { 0 };
+        themes::current().id == theme.id
+            && look::theme_pictures() == pictures
+            && AT
+                .lock()
+                .unwrap()
+                .is_some_and(|t| t.elapsed() > Duration::from_millis(900))
+            && lists::menu_ready(v)
     }
 }

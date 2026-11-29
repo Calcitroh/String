@@ -17,7 +17,10 @@
 //! missing or broken look.css is no look; a missing or broken picture is no picture. While the look is on, a worker
 //! looks at the files it uses four times a second (once a second while there's no look.css) and reads them again once
 //! a change has held still for one look.
-use super::Tint;
+use super::{
+    Tint,
+    themes::{BuiltIn, Theme},
+};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use egui::{
     Color32, ColorImage, Context, Painter, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2,
@@ -588,8 +591,18 @@ impl Spec {
     /// The look's tint while String's own is `base`, if a `--hi` of the look's wins over String's own, as the
     /// cascade decides in 1.x: important beats normal, then the more specific selector, then the later one (the
     /// look loads after String's styles, so it wins a tie).
+    ///
+    /// Over a theme's own tint (`Tint::Theme`), a `--hi` for the whole page wins only when it's important or set on
+    /// the body or every element, as over Arc and Ember; one for a tint (`:root.tint-arc`) never applies.
     pub fn tint_over(&self, base: Tint) -> Option<[u8; 3]> {
-        let applies = |h: &&Hi| h.when.is_none_or(|w| w == base);
+        let themed = matches!(base, Tint::Theme(_));
+        let applies = |h: &&Hi| {
+            if themed {
+                h.when.is_none()
+            } else {
+                h.when.is_none_or(|w| w == base)
+            }
+        };
         let rank = |h: &&Hi| (h.important, h.spec);
         if let Some(h) = self
             .hi
@@ -611,7 +624,7 @@ impl Spec {
             .filter(applies)
             .filter(|h| !h.body)
             .max_by_key(rank)?;
-        (h.important || h.spec >= own).then_some(h.rgb)
+        (h.important || (!themed && h.spec >= own)).then_some(h.rgb)
     }
 }
 
@@ -1176,6 +1189,56 @@ pub(crate) fn load(dir: &Path) -> Loaded {
     }
 }
 
+/// A theme's built-in look, read the way a look folder is, its pictures from the files built in with it.
+pub(crate) fn load_builtin(b: &BuiltIn) -> Loaded {
+    let spec = read(&parse(b.css));
+    let picture = |l: &Option<Layer>| {
+        let url = &l.as_ref()?.url;
+        let (_, bytes) = b.files.iter().find(|(name, _)| *name == url.as_str())?;
+        decode(bytes)
+    };
+    let logo = if spec.brand.hidden {
+        None
+    } else {
+        picture(&spec.brand.picture)
+    };
+    let main = picture(&spec.main);
+    Loaded {
+        spec,
+        logo,
+        main,
+        watch: Vec::new(),
+    }
+}
+/// Which look draws a part: the person's own when it says anything about that part, else the theme's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    Look,
+    Theme,
+}
+/// Who draws the logo box: the person's look when it sets anything on `.brand`, else the theme's when it does.
+pub(crate) fn pick_brand(look: Option<&Spec>, theme: Option<&Spec>) -> Option<Source> {
+    let says = |s: Option<&Spec>| s.is_some_and(|s| s.brand != Brand::default());
+    if says(look) {
+        Some(Source::Look)
+    } else if says(theme) {
+        Some(Source::Theme)
+    } else {
+        None
+    }
+}
+/// Who draws the picture behind the pages: the person's look when it has one, else the theme's.
+pub(crate) fn pick_main(look: Option<&Spec>, theme: Option<&Spec>) -> Option<Source> {
+    let has = |s: Option<&Spec>| s.is_some_and(|s| s.main.is_some());
+    if has(look) {
+        Some(Source::Look)
+    } else if has(theme) {
+        Some(Source::Theme)
+    } else {
+        None
+    }
+}
+
 /// Makes the look folder with the starter look.css the first time (never over anything already there), and says
 /// where look.css is and whether it was just made.
 pub(crate) fn make_folder(dir: &Path) -> io::Result<(PathBuf, bool)> {
@@ -1272,10 +1335,12 @@ struct Runtime {
     on: bool,
     waited: bool,
     shown: Option<Shown>,
+    /// The theme's built-in look, with the theme's id, while the theme in use has one.
+    theme: Option<(&'static str, Shown)>,
 }
 static RT: LazyLock<Mutex<Runtime>> = LazyLock::new(Default::default);
-/// The look's tint over Mono, Arc and Ember, for `Tint::parse`.
-static OVER: Mutex<[Option<[u8; 3]>; 3]> = Mutex::new([None; 3]);
+/// The look's tint over Mono, Arc, Ember and a theme's own, for `Tint::parse`.
+static OVER: Mutex<[Option<[u8; 3]>; 4]> = Mutex::new([None; 4]);
 
 /// The look folder: `<data>\look`. The data folder is read from the command line the way `main` reads it.
 pub fn folder() -> Option<PathBuf> {
@@ -1289,6 +1354,7 @@ pub fn tint(base: Tint) -> Option<[u8; 3]> {
         Tint::Mono => 0,
         Tint::Arc => 1,
         Tint::Ember => 2,
+        Tint::Theme(_) => 3,
         Tint::Custom(_) => return None,
     };
     OVER.lock().ok()?[i]
@@ -1321,7 +1387,7 @@ pub fn frame(ctx: &Context, on: bool) {
         }
         if !on {
             rt.shown = None;
-            *OVER.lock().unwrap() = [None; 3];
+            *OVER.lock().unwrap() = [None; 4];
             ctx.request_repaint();
         } else if !rt.waited {
             // the first look of the session: wait a moment for it, so String doesn't open in its own look and swap
@@ -1343,8 +1409,8 @@ pub fn frame(ctx: &Context, on: bool) {
 }
 impl Runtime {
     fn show(&mut self, ctx: &Context, look: Arc<Loaded>) {
-        *OVER.lock().unwrap() =
-            [Tint::Mono, Tint::Arc, Tint::Ember].map(|t| look.spec.tint_over(t));
+        *OVER.lock().unwrap() = [Tint::Mono, Tint::Arc, Tint::Ember, Tint::Theme([0; 3])]
+            .map(|t| look.spec.tint_over(t));
         // the pictures go to the screen when they're first drawn, at the size they're drawn
         self.shown = Some(Shown {
             look,
@@ -1353,6 +1419,86 @@ impl Runtime {
         });
         ctx.request_repaint();
     }
+    /// The look that draws the logo box, the person's or the theme's.
+    fn brand_shown(&mut self) -> Option<&mut Shown> {
+        let source = pick_brand(
+            self.shown.as_ref().map(|s| &s.look.spec),
+            self.theme.as_ref().map(|(_, s)| &s.look.spec),
+        )?;
+        match source {
+            Source::Look => self.shown.as_mut(),
+            Source::Theme => self.theme.as_mut().map(|(_, s)| s),
+        }
+    }
+    /// The look that draws the picture behind the pages, the person's or the theme's.
+    fn main_shown(&mut self) -> Option<&mut Shown> {
+        let source = pick_main(
+            self.shown.as_ref().map(|s| &s.look.spec),
+            self.theme.as_ref().map(|(_, s)| &s.look.spec),
+        )?;
+        match source {
+            Source::Look => self.shown.as_mut(),
+            Source::Theme => self.theme.as_mut().map(|(_, s)| s),
+        }
+    }
+}
+/// Once a frame, after `frame`: the theme in use. A change of theme drops the last one's pictures and reads the new
+/// one's built-in look, if it has one (decoded here, once per change).
+pub fn set_theme(t: &'static Theme) {
+    let mut rt = RT.lock().unwrap();
+    if rt.theme.as_ref().map(|(id, _)| *id) == t.look.map(|_| t.id) {
+        return;
+    }
+    rt.theme = t.look.map(|b| {
+        (
+            t.id,
+            Shown {
+                look: Arc::new(load_builtin(b)),
+                logo: None,
+                main: None,
+            },
+        )
+    });
+}
+/// How many of the theme's full-size pictures are held: none while the theme in use has no look of its own.
+pub fn theme_pictures() -> usize {
+    RT.lock().unwrap().theme.as_ref().map_or(0, |(_, s)| {
+        usize::from(s.look.logo.is_some()) + usize::from(s.look.main.is_some())
+    })
+}
+/// A theme's picture behind the pages, cut to its Settings card's shape and made small once, then kept: a few
+/// kilobytes, so a card can show it while another theme is in use.
+pub fn thumb(ctx: &Context, t: &'static Theme) -> Option<egui::TextureId> {
+    static THUMBS: LazyLock<Mutex<HashMap<&'static str, Option<TextureHandle>>>> =
+        LazyLock::new(Default::default);
+    const SIZE: [u32; 2] = [300, 192];
+    let b = t.look?;
+    let mut thumbs = THUMBS.lock().unwrap();
+    let made = thumbs.entry(t.id).or_insert_with(|| {
+        let url = read(&parse(b.css)).main?.url;
+        let (_, bytes) = b.files.iter().find(|(name, _)| *name == url.as_str())?;
+        let pic = decode(bytes)?;
+        let (w, h) = pic.rgba.dimensions();
+        // the middle of the picture at the card's shape, as `cover` lays it out
+        let k = (w as f32 / SIZE[0] as f32).min(h as f32 / SIZE[1] as f32);
+        let (cw, ch) = (
+            ((SIZE[0] as f32 * k) as u32).clamp(1, w),
+            ((SIZE[1] as f32 * k) as u32).clamp(1, h),
+        );
+        let cut =
+            image::imageops::crop_imm(&pic.rgba, (w - cw) / 2, (h - ch) / 2, cw, ch).to_image();
+        let small = scale(&cut, SIZE)?;
+        let image = ColorImage::from_rgba_unmultiplied(
+            [SIZE[0] as usize, SIZE[1] as usize],
+            small.as_raw(),
+        );
+        Some(ctx.load_texture(
+            format!("{} theme card", t.id),
+            image,
+            TextureOptions::LINEAR,
+        ))
+    });
+    made.as_ref().map(TextureHandle::id)
 }
 /// Read the look again now (after the folder was made).
 pub fn reload() {
@@ -1370,7 +1516,7 @@ pub fn open_folder() -> io::Result<(PathBuf, bool)> {
 /// True once the look matches the switch: read and its pictures on screen when on, gone when off.
 pub fn settled(on: bool) -> bool {
     let rt = RT.lock().unwrap();
-    match (&rt.shown, on && rt.tx.is_some()) {
+    let own = match (&rt.shown, on && rt.tx.is_some()) {
         (None, want) => !want,
         (Some(s), true) => {
             let b = &s.look.spec.brand;
@@ -1378,7 +1524,18 @@ pub fn settled(on: bool) -> bool {
                 && (s.look.main.is_none() || s.main.is_some())
         }
         (Some(_), false) => false,
-    }
+    };
+    // the theme's pictures that are drawn (the person's own look may draw those parts instead) are on screen
+    let theme = rt.theme.as_ref().is_none_or(|(_, s)| {
+        let (look, theme) = (rt.shown.as_ref().map(|x| &x.look.spec), Some(&s.look.spec));
+        (pick_brand(look, theme) != Some(Source::Theme)
+            || s.look.logo.is_none()
+            || s.logo.is_some())
+            && (pick_main(look, theme) != Some(Source::Theme)
+                || s.look.main.is_none()
+                || s.main.is_some())
+    });
+    own && theme
 }
 
 /// The sidebar's logo box this frame: its height, its padding (top, right, bottom, left), and which of String's own
@@ -1396,8 +1553,8 @@ pub fn brand() -> BrandBox {
         wire: true,
         name: true,
     };
-    let rt = RT.lock().unwrap();
-    let Some(s) = &rt.shown else {
+    let mut rt = RT.lock().unwrap();
+    let Some(s) = rt.brand_shown() else {
         return own;
     };
     let b = &s.look.spec.brand;
@@ -1425,7 +1582,7 @@ pub fn brand() -> BrandBox {
 /// The look's logo picture in the logo box `r` (from `brand`).
 pub fn paint_brand(p: &Painter, r: Rect, pad: [f32; 4]) {
     let mut rt = RT.lock().unwrap();
-    let Some(s) = &mut rt.shown else {
+    let Some(s) = rt.brand_shown() else {
         return;
     };
     let (Some(layer), Some(pic)) = (&s.look.spec.brand.picture, &s.look.logo) else {
@@ -1436,7 +1593,7 @@ pub fn paint_brand(p: &Painter, r: Rect, pad: [f32; 4]) {
 /// The look's picture behind the pages, in `r` (`#main`: right of the sidebar, above the player bar).
 pub fn paint_main(p: &Painter, r: Rect) {
     let mut rt = RT.lock().unwrap();
-    let Some(s) = &mut rt.shown else {
+    let Some(s) = rt.main_shown() else {
         return;
     };
     let (Some(layer), Some(pic)) = (&s.look.spec.main, &s.look.main) else {
