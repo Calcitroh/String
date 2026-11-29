@@ -149,3 +149,87 @@ fn injected_proxy_carries_request_and_redirect_bypasses_it() {
     assert_eq!(res.body_mut().read_to_string().unwrap(), "okay");
     worker.join().unwrap();
 }
+
+/// One request read from a loopback socket: (request line and headers lower-cased, body), answered with `answer`.
+fn serve_once(answer: &'static str) -> (String, thread::JoinHandle<(String, Vec<u8>)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let worker = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            if reader.read_line(&mut head).unwrap() == 0 {
+                break;
+            }
+        }
+        let length = head
+            .lines()
+            .find_map(|l| {
+                l.to_ascii_lowercase()
+                    .strip_prefix("content-length:")
+                    .map(|v| v.trim().parse::<usize>().unwrap())
+            })
+            .unwrap_or(0);
+        let mut body = vec![0; length];
+        std::io::Read::read_exact(&mut reader, &mut body).unwrap();
+        reader.get_mut().write_all(answer.as_bytes()).unwrap();
+        (head.to_ascii_lowercase(), body)
+    });
+    (base, worker)
+}
+
+#[test]
+fn put_sends_the_body_and_headers() {
+    let (base, worker) = serve_once("HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n");
+    let client = Client::new(ProxySettings::default());
+    let response = client
+        .put(
+            &format!("{base}/x/abc.jpg"),
+            Duration::from_secs(5),
+            b"\xFF\xD8\xFFdata",
+            |r| {
+                r.header("Authorization", "Bearer k")
+                    .header("Content-Type", "image/jpeg")
+            },
+        )
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 201);
+    let (head, body) = worker.join().unwrap();
+    assert!(head.starts_with("put /x/abc.jpg "), "{head}");
+    assert!(head.contains("authorization: bearer k\r\n"), "{head}");
+    assert!(head.contains("content-type: image/jpeg\r\n"), "{head}");
+    assert_eq!(body, b"\xFF\xD8\xFFdata");
+}
+
+#[test]
+fn put_reports_refusal() {
+    let (base, worker) = serve_once("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+    let client = Client::new(ProxySettings::default());
+    let result = client.put(
+        &format!("{base}/x/abc.jpg"),
+        Duration::from_secs(5),
+        b"x",
+        |r| r,
+    );
+    assert!(matches!(result, Err(Error::StatusCode(401))), "{result:?}");
+    worker.join().unwrap();
+}
+
+#[test]
+fn put_sends_a_picture_sized_body() {
+    let (base, worker) = serve_once("HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n");
+    let client = Client::new(ProxySettings::default());
+    let body: Vec<u8> = (0..60_000u32).map(|i| (i % 251) as u8).collect();
+    let response = client
+        .put(
+            &format!("{base}/x/big.jpg"),
+            Duration::from_secs(5),
+            &body,
+            |r| r,
+        )
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 201);
+    let (_, got) = worker.join().unwrap();
+    assert_eq!(got, body);
+}

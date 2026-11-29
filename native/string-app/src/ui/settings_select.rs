@@ -2,6 +2,8 @@
 use super::*;
 use egui::{Popup, PopupCloseBehavior, ScrollArea, text::TextWrapping};
 
+const ROW_HEIGHT: f32 = 24.;
+
 pub fn show<'a>(
     ui: &mut Ui,
     label: &str,
@@ -41,7 +43,17 @@ pub fn show<'a>(
     let popup = Popup::menu(&response)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .width(width)
-        .frame(Frame::new().fill(PANEL).stroke((1., HAIR3)));
+        .frame(
+            Frame::new()
+                .fill(pal().panel)
+                .stroke((1., edge_or(white(0.34))))
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 8],
+                    blur: 20,
+                    spread: 0,
+                    color: black(0.8),
+                }),
+        );
     let open = popup.is_open();
     let focused = response.has_focus() || open;
     let p = ui.painter();
@@ -57,16 +69,16 @@ pub fn show<'a>(
         rect,
         0,
         black(0.5),
-        (1., if focused { tint.ink(0.6) } else { HAIR2 }),
+        (1., if focused { tint.ink(0.6) } else { pal().hair2 }),
         StrokeKind::Inside,
     );
-    let mut job = LayoutJob::simple_singleline(selected.into(), font("UI", 12.5), TEXT);
+    let mut job = LayoutJob::simple_singleline(selected.into(), font("UI", 12.5), pal().text);
     job.wrap = TextWrapping::truncate_at_width((width - 28.).max(1.));
     let text = p.layout_job(job);
     p.galley(
         pos2(rect.left() + 9., rect.center().y - text.size().y / 2.),
         text,
-        TEXT,
+        pal().text,
     );
     let arrow = pos2(rect.right() - 9., rect.center().y);
     p.add(Shape::line(
@@ -75,7 +87,7 @@ pub fn show<'a>(
             arrow + vec2(0., 2.),
             arrow + vec2(4., -2.),
         ],
-        (1.6, TEXT),
+        (1.6, pal().text),
     ));
 
     let mut picked = None;
@@ -89,9 +101,13 @@ pub fn show<'a>(
             .min(room - 12.);
         ui.set_width(menu_width);
         ui.spacing_mut().item_spacing.y = 0.;
-        ScrollArea::vertical().max_height(256.).show(ui, |ui| {
+        let viewport = ui.ctx().content_rect();
+        let room = (rect.top() - viewport.top()).max(viewport.bottom() - rect.bottom()) - 2.;
+        let rows = (room / ROW_HEIGHT).floor().clamp(1., 10.);
+        let scroll = ScrollArea::vertical().max_height(rows * ROW_HEIGHT);
+        scroll.show(ui, |ui| {
             for &(key, name) in options {
-                let (_, r) = ui.allocate_space(vec2(ui.available_width(), 24.));
+                let (_, r) = ui.allocate_space(vec2(ui.available_width(), ROW_HEIGHT));
                 let entry = ui
                     .interact(r, response.id.with(key), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -101,7 +117,7 @@ pub fn show<'a>(
                 let hot = entry.hovered() || entry.has_focus();
                 if hot || key == current {
                     ui.painter()
-                        .rect_filled(r, 0, if hot { GHOST } else { RAISED });
+                        .rect_filled(r, 0, if hot { pal().ghost } else { pal().raised });
                 }
                 ui.painter()
                     .with_clip_rect(r.intersect(ui.clip_rect()))
@@ -110,7 +126,7 @@ pub fn show<'a>(
                         egui::Align2::LEFT_CENTER,
                         name,
                         font("UI", 12.5),
-                        TEXT,
+                        pal().text,
                     );
                 if entry.gained_focus() {
                     entry.scroll_to_me(None);

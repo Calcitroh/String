@@ -21,11 +21,16 @@
   }
 
   function messages(uniq, { lang, title, artist }) {
-    const system = `You translate song lyrics into ${lang}. Translate each numbered line so it reads naturally in ${lang} ` +
-      `and keeps the meaning, feeling and imagery of the song: not word for word. Use the other lines for context. Keep ` +
-      `names as they are. A line already in ${lang}, or only sounds, stays as it is. Answer with exactly one line per ` +
-      `numbered line, in the same order, each written as "<number>| <translation>", and nothing else: no notes, no ` +
-      `romanization, no quotation marks.`;
+    // String 2.0 sends the same words (string-lyrics translation.rs); changing them means raising CACHE_VERSION in both
+    const system = `You translate song lyrics into ${lang}. Translate each numbered line so it reads naturally in ${lang}, ` +
+      `the way a fluent speaker would say it, and keeps the meaning, feeling and imagery of the song: not word for word. ` +
+      `Lines are often parts of one sentence, so use the other lines for context. Lyrics are often casual: give slang, ` +
+      `abbreviations and street talk their slang meaning, not the dictionary one, and say it with ${lang} slang. Keep the ` +
+      `tone: rough stays rough, sarcastic stays sarcastic, and swearing stays swearing, never softened or left out. A ` +
+      `shouted line stays shouted. Where the original leaves out who is speaking or whose something is, fill it in from ` +
+      `the singer's point of view. Keep names as they are. A line already in ${lang}, or only sounds, stays as it is. ` +
+      `Answer with exactly one line per numbered line, in the same order, each written as "<number>| <translation>", and ` +
+      `nothing else: no notes, no romanization, no quotation marks.`;
     const head = `Song: "${title || 'Untitled'}"${artist ? ` by ${artist}` : ''}\n\n`;
     return [{ role: 'system', content: system }, { role: 'user', content: head + uniq.map((t, i) => `${i + 1}| ${t}`).join('\n') }];
   }
@@ -43,7 +48,8 @@
       i = b + 8;
     }
   }
-  const QUOTES = '"“”\'';
+  // apostrophes stay: slang starts and ends with them ("'cause", "rockin'")
+  const QUOTES = '"“”';
   function unquote(s) {
     let a = 0, b = s.length;
     while (a < b && QUOTES.includes(s[a])) a++;
@@ -84,6 +90,8 @@
 
   /* ---------- in the page ---------- */
   const N = root.N;
+  // changes with the prompt, so a translation made with an older one is redone; String 2.0 keeps the same number
+  const CACHE_VERSION = 2;
   let dataDir = '', job = null;
 
   async function cachePath(text, lang, model) {
@@ -109,7 +117,7 @@
       const text = uniq.join('\n'), path = await cachePath(text, lang, model);
       try {
         const c = JSON.parse(await belt.native.readText(path) || 'null');
-        if (c && c.v === 1 && Array.isArray(c.out) && c.out.length === uniq.length) {
+        if (c && c.v === CACHE_VERSION && Array.isArray(c.out) && c.out.length === uniq.length) {
           if (job === me) job = null;
           onUpdate && onUpdate(spread(c.out));
           return { lines: spread(c.out), cached: true, same: c.same };
@@ -144,7 +152,7 @@
       if (error && !filled) return { lines: spread(got), error };
       const same = filled > 0 && got.every((x, i) => !x || x.toLowerCase() === uniq[i].toLowerCase());
       if (filled >= uniq.length * .8) {
-        try { await belt.native.writeText(path, JSON.stringify({ v: 1, model, lang, same, out: got, at: Date.now() })); } catch { }
+        try { await belt.native.writeText(path, JSON.stringify({ v: CACHE_VERSION, model, lang, same, out: got, at: Date.now() })); } catch { }
       }
       return { lines: spread(got), cached: false, same, error: filled < uniq.length ? error || `${uniq.length - filled} lines came back empty` : '' };
     },

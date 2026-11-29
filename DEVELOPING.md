@@ -82,7 +82,9 @@ Dark and monochrome on purpose: contrast and weight do the work colour would do.
   - `translate.js`: lyric translation by a model on this PC through Ollama (Translate in the lyrics header, or T;
     `set.translate`, `trLang`, `trModel`, default the best downloaded: Qwen 3 14B first): the whole song in one request,
     repeated lines once, `think: false` for thinking models, the reply streamed as "N| text" lines into the view, kept
-    in `translations\`.
+    in `translations\`. The prompt (the same words in String 2.0's `string-lyrics`, checked by a test) asks for slang's
+    meaning, the song's tone and its swearing; changing it means raising `CACHE_VERSION` in both, so translations
+    made with the old one are redone.
   - `dupes.js`: `duplicates()` for the Duplicates page (route `dupes`, Library → Find duplicates): copies are *sure*
     (same title once "(Official Video)"-like brackets are gone, same artist, length within 2 s) or *maybe* (same title
     before any brackets / " - " / "feat.", same length, another or no credit); best copy first (lossless, bitrate, then
@@ -267,7 +269,8 @@ at a time.
 - `string-audio`: decoding (Symphonia), the two decks, gapless and crossfade, loops, the output device.
 - `string-lyrics`: lyrics (.lrc, the song's own, LRCLIB) and translation through Ollama.
 - `string-extras`: duplicates, Edit info (writing tags), phone listening from Navidrome, and updates (the same feed and
-  key as the web version).
+  key as the web version). Without a Navidrome database, once a check has told Stats so (`phone.found` false, no
+  error), the next checks stop there: no staging copy of the library, no state.json write every five minutes.
 - Installed copies check for a release one minute after startup and every six hours thereafter when the daily switch
   is on and the last successful check was at least 24 hours ago. Manual and automatic checks share the worker.
   Both save `update.at` in epoch milliseconds. A quiet check announces each new version once using `update.told`.
@@ -278,15 +281,117 @@ at a time.
   client also supports automatic proxy discovery and configuration scripts (WPAD/PAC). On a PAC-only network,
   the native client connects directly unless an environment proxy is configured.
 - `string-platform`: Windows: one instance, media keys and taskbar buttons, Discord, files and the Recycle Bin,
-  backups, the error log.
+  backups, the error log. The Discord thread looks at the pipe ten times a second but builds the activity again only
+  when what plays changed, a cover came in, a song's time is up, or a second has passed (a failed cover lookup is
+  tried again after 30 s).
+- **Your own cover server** (Settings → Discord): Discord only shows pictures on the web, so a person can run
+  `tools\cover-server` (a Cloudflare Worker with a KV namespace; `node tests\test-cover-server.js` checks it) and give
+  String its address and upload key. They live in `<data>\cover-server.json` (`string-extras/src/cover_server.rs`),
+  never in state.json, which goes into the backups; the address must be https (plain http only to loopback, for
+  tests). The JPEG String already makes of the playing song's picture for Windows' media controls is named by its
+  SHA-256 and PUT once (`integration/own_covers.rs`, one upload at a time on its own thread; names already sent are
+  in `<data>\own-covers.json` per address); its address goes to Discord as `NowPlaying.cover`, which wins over the
+  Apple/Deezer lookup. With a server set, a song with a picture never asks Apple; one without falls back to the
+  Apple switch. A refusal (wrong key) or a server out of reach pauses uploads for 30 s. Self-tests never upload: the
+  transport doesn't run with `--smoke-test`.
+- **Genres** (Home's Genres row, Settings → Genres, Edit info's Genre box): a song's genres are, in order, Edit info's
+  (`edits[id].genre`, saved in String), its own genre tag when that is a real genre (`string-extras/src/genres/clean.rs`
+  leaves out catch-all words like "Music" or "People & Blogs", piles of more than four keywords, and merges spellings),
+  then what Last.fm's listeners tagged the song, then its lead artist; at most three. With `lfmKey` and `lfmGenres`
+  set, `integration/genre_lookup.rs` asks Last.fm (`track.getTopTags`, a title's brackets dropped on a second try,
+  then `artist.getTopTags` once per artist) on a thread of its own, at least 1.1 s after the previous answer, only
+  artist and title sent; answers go into `<data>\genres.json` (nothing found: asked again after 30 days; a failed ask
+  is never stored, and a pass with failures runs again 10 minutes on), saved every 30 s, when a pass ends and on
+  close. A genre with at least five shown songs gets a button on Home (the 30 biggest, then "More genres"); a click
+  plays it shuffled with context `{kind: "genre"}`, which ends like a search (`queue/continuation.rs`). In a
+  self-test, Last.fm is `STRING_SMOKE_LASTFM_PORT` on this PC.
+- **Your week** (`screens/recap.rs`, numbers in `string-core/src/stats/recap.rs`): the last full Monday–Sunday week
+  (`last_full_week`) from the listening Stats reads (with the Spotify layer where it covers the week); under ten
+  minutes of listening, no recap. A full-window overlay of steps: the hours (the week pressed into one record by
+  `ui/record.rs::paint_week`, each day a band of grooves as wide as its listening, smooth lands between the days,
+  the needle on the busiest; the vinyl is a picture made once per disc size at about a texel per screen pixel, so
+  its fine grooves neither shimmer nor beat into rings, under a soft shadow and a sheen that stays put), the
+  artist of the week, the top five as records sized by their minutes (a click plays the week's top songs from it),
+  when you listened (day meter and a 24-hour strip), the new find (the week's most-listened song with no earlier
+  listening, when there is one) and a summary card. Steps move on after 6 s; click or → next, ← back, Esc closes; the
+  Steps slide and cross-fade into each other (0.45 s, the way the person is going); within a step things arrive one
+  after another, records spin up like a turntable starting to 90° a second, the tonearm swings over to the busiest
+  day, and records roll in. Nothing draws while String is minimised, and that time doesn't count. Each step plays its
+  song from a third of the way in (`song_for`, `preview_from`): `Session::preview` plays it on its own, leaving the
+  queue alone and counting none of it as listening or a play, and closing the recap (`end_preview`) puts back the
+  song that was in the queue, at its place, playing or paused as it was. A song clicked in the recap plays on
+  (`forget_preview`). Save picture crops the card from egui's screenshot into
+  `Pictures\String\String week <monday>.png` (a self-test: `<data>\pictures`). Home shows "Your week is ready" until
+  it is opened or put off with Not now (`set.recapSeen` = that Monday); Stats has a Your week button.
 - `string-app`: the window and every screen (egui and wgpu), and `String.exe`. `native\string-app\SCREENS.md` says how
   the screens are put together. Its icon: `assets\String.ico` (and `.png` for the window and the icon's credit card,
   `ui\credit.rs`), made by `native\icon\logo-to-icon.py`. `build.rs` embeds the icon and the crate's Windows file and
   product versions. Settings > Apps reads the product version.
+  - **Albums** (`join_albums` in `model.rs`): each song's own album key is 1.x's (the album with its album artist,
+    else its folder, else its artist after an edit). Songs of one album name then join when they share an album
+    artist or a lead artist (the part before `, `, ` & `, ` feat. `, ` ft. `, ` x `; a song with an album artist
+    joins songs without one by that artist or by its own), so one album's copies in several folders, tagged or not,
+    are one album. In a folder holding several albums, a song named like its album ("Lantern" on "Lantern", "Ember -
+    Slowed" on "Ember") is a single and joins only songs by its own lead artist; a folder of one album
+    keeps every song in it. A joined album keeps the key of an album artist first, then a folder's, and
+    `Catalog::album_aliases` maps its songs' other keys to it, so saved shortcuts and queues still open it. The
+    artist links in `spotify.json` (`{ "artist", "as": { "artist" } }`, read by `artist_links`) count here too: a
+    name written in another script joins the library artist's albums (`ArtistLinks`, `Models::build_linked`). The
+    history comes in a moment after String opens, so the session builds its models again then
+    (`Session::rebuild_models`: the pages refresh, the card grids don't replay their rise). Song and artist names
+    stay as written.
+  - **Albums: Shelves** (`screens\shelves.rs`): Albums opens on rows unless `albumView` is `"all"` (the SHELVES /
+    EVERYTHING switch by the title; Everything is the grid with its sort bar). Rows, an empty one left out: Gathering
+    dust (albums heard 30 minutes or more in all and not for 120 days, from `listening.json` and the matched Spotify
+    history; Dig again shuffles it), Most played albums (2+ songs), Soundtracks (by name: soundtrack, OST, original
+    sound, music collection, サウンドトラック, サントラ), Just added, Singles (one-song albums, smaller cards). Each row
+    shows the cards that fit, paged with ‹ ›; See all opens `Route::Shelf` (`shelf/<row>`), the row as a grid with the
+    sort bar. Listening totals are made once per library rebuild, Spotify history change and day, never per tick.
+  - **Themes** (`theme\themes.rs`, Settings → Themes): String's own look and Forest (by awepollyon), saved as
+    `set.theme` (`"string"`, the default for anything else, or `"forest"`). A theme is a `Palette` every screen
+    draws with through `pal()` (surfaces, hairlines and the four text greys; String's holds the colours the screens
+    used before themes, exactly), frame styles the shell draws differently (`Fill::Own` / `Stops` for the sidebar and
+    the player bar, `Nav::Glow` / `Boxed` for the page buttons, the search box, `edge` for the 1 px edge of panels,
+    cards, fields and popups through `edge_or`), its own tint (`Tint::Theme`, so the Tint row hides), `tone` for
+    near-black surfaces drawn with colours of their own (menus, popups, the queue drawer, Stats panels), and a built-in
+    look (`BuiltIn`: a look.css and the pictures it names, embedded from `assets\themes\`). The theme is picked once a
+    frame where the tint is read (`set_current`, which also restyles egui's own widgets); `look::set_theme` reads its
+    built-in look when it changes and drops the last one's pictures. The person's look.css stays on top part by part
+    (`pick_brand`, `pick_main`); a plain `--hi` loses to a theme's tint, an important one wins. A card per theme
+    (`ui\theme_card.rs`) draws the theme from its own colours and a 300×192 copy of its picture (`look::thumb`).
+    The self-test's `60-themes` … `67-theme-again` show Forest across the app and come back to the profile's theme.
+    `assets\themes\CREDITS.txt` goes into a release's `licenses\Artwork.txt`.
+  - **Graphics** (`graphics.rs`): the window asks wgpu for DirectX 12 on a real graphics card first. On Windows it
+    opens sooner than Vulkan, which wgpu picks on its own, and the Vulkan and OpenGL drivers aren't loaded at all, so
+    String reserves far less memory. The device favours memory over allocation speed (`MemoryHints::MemoryUsage`); the
+    card is still the fastest one (the integrated one with `WGPU_POWER_PREF=low`), and DirectX 12's software renderer
+    (WARP) never counts as one. A failure to start graphics comes back from eframe before String's app is made, so the
+    window opens again with Vulkan and OpenGL, then with DirectX 12's software renderer picked by name (a virtual
+    machine without a card), and `errors.log` says why. DirectX 12 can also start and then fail (a broken driver): 120
+    failed frames within 10 s (not counting resizing or a hidden window), or its device lost for any reason but String
+    letting go of it, leave `<data>\graphics-fallback.txt`, and for 30 days from it String starts on Vulkan and OpenGL.
+    `WGPU_BACKEND` decides alone when it's set. In a self-test, `STRING_SMOKE_GRAPHICS=no-dx12` makes the first try
+    fail, to check the way back.
+  - The allocator is mimalloc: scanning, loading and drawing make many small, short-lived allocations.
+  - **Covers** (`ui\covers.rs`): two workers take the newest request first (a stack of at most 64; the oldest is
+    dropped and asked for again if it's still in view), so a fast scroll fills what's on screen first. A picture's
+    bytes are hashed before decoding: the same picture in another file (an album's songs carrying the same cover) is
+    decoded and uploaded once, and its rows share one texture; the cache's limits count textures. At most four small
+    covers' worth (a big one counts four) are uploaded per frame, so a burst never stalls one.
+  - Now Playing's record (`viz.rs`) works out its fixed geometry once: the circle's directions, the wobble's sines,
+    the meshes' triangle lists, and the sleeve's shadow until the record moves or changes size. The ticks and sparks
+    stay egui's own lines and circles: their soft edges keep the slowly turning ticks from shimmering.
+
+The `dist` profile is what people run: `tools\release-native.ps1` builds with it, and so should the String used day
+to day (`target\dist\String.exe`). It optimises the whole program at once (fat LTO, one codegen unit): a smaller
+String.exe that starts sooner and uses less processor, for a build several times slower (about four minutes after
+a small edit), so `--release` for coding and tests stays as it was. Panics still unwind, so a worker thread that
+fails doesn't close String.
 
 ```
 cd native
 cargo build --release -p string-app
+cargo build --profile dist -p string-app
 cargo test --workspace --release
 target\release\String.exe --smoke-test --data <a folder> --out <a folder>
 ```
@@ -341,8 +446,9 @@ Your own look in 2.0 (`string-app\src\theme\look.rs`) uses the same `<data>\look
 `set.look` as 1.x. egui can't run CSS, so it reads what it can draw, with 1.x's meaning: `--hi` (a custom `Tint`;
 without `!important` it wins over Mono only, as Arc and Ember's own rules are more specific), `.brand`'s picture,
 height and padding and its hidden parts (`.brand > *`, `svg`, `b`), and `#main`'s picture (size, position, repeat,
-`content-box`). The surfaces, text colours and fonts are left out: the colours are constants every screen draws
-with, and egui panics on a font it can't parse. Files are read whole, only inside the folder and never through a
+`content-box`), on top of the theme in use (a theme's own logo and picture show where the look.css sets none). The
+surfaces, text colours and fonts are left out: the colours come from the theme's palette, and egui panics on a font
+it can't parse. Files are read whole, only inside the folder and never through a
 link. A worker looks at the files the look uses (four times a second, once a second without a look.css) and reads
 them again once a change has held still for one look, so nothing is held open.
 

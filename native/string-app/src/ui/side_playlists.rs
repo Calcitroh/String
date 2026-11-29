@@ -62,18 +62,23 @@ pub fn mosaic(p: &Painter, r: Rect, v: &mut View<'_>, ids: &[String], seed: &str
         ui::sleeve(p, r, v.covers.get(&source, size, tint));
         return;
     }
-    p.rect_filled(r, 1, PANEL2);
+    p.rect_filled(r, 1, pal().panel2);
     let half = r.size() / 2.;
+    let tile_size = if half.x <= 48. {
+        v.covers.row_size(half.x)
+    } else {
+        Size::Small
+    };
     for (i, source) in picks.iter().enumerate() {
         let cell = Rect::from_min_size(
             r.min + vec2((i % 2) as f32 * half.x, (i / 2) as f32 * half.y),
             half,
         );
-        if let Some(art) = v.covers.get(source, Size::Small, tint) {
+        if let Some(art) = v.covers.get(source, tile_size, tint) {
             ui::image(p, cell, &art.cover);
         }
     }
-    p.rect_stroke(r, 1, (1., HAIR), StrokeKind::Inside);
+    p.rect_stroke(r, 1, (1., pal().hair), StrokeKind::Inside);
 }
 fn fade_right(p: &Painter, r: Rect, color: Color32) {
     let mut mesh = egui::Mesh::default();
@@ -122,7 +127,7 @@ fn helper_buttons(ui: &mut Ui, v: &mut View<'_>, r: Rect, cy: f32, hi: Tint) {
         let at = area(plus - STEP * (count - i) as f32, cy - 13., 26., 26.);
         // a faint ring at rest, so it reads as a button of its own and not as the heading's
         ui.painter()
-            .circle_stroke(at.center(), at.width() / 2. - 0.5, (1., HAIR2));
+            .circle_stroke(at.center(), at.width() / 2. - 0.5, (1., pal().hair2));
         let res = ui
             .push_id(("helper", id), |ui| {
                 ui::round_btn(ui, at, glyph, title, *open, false, hi)
@@ -136,7 +141,7 @@ fn helper_buttons(ui: &mut Ui, v: &mut View<'_>, r: Rect, cy: f32, hi: Tint) {
     if more {
         let at = area(plus - STEP, cy - 13., 26., 26.);
         ui.painter()
-            .circle_stroke(at.center(), at.width() / 2. - 0.5, (1., HAIR2));
+            .circle_stroke(at.center(), at.width() / 2. - 0.5, (1., pal().hair2));
         let res = ui::round_btn(ui, at, "more", "More helpers", false, false, hi);
         egui::Popup::menu(&res).show(|ui| {
             for (id, name, title, _, open) in &helpers[shown..] {
@@ -209,7 +214,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
         "HUD",
         10.5,
         0.2,
-        FAINT,
+        pal().faint,
     );
     helper_buttons(ui, v, r, cy, hi);
     if ui::icon_btn(
@@ -233,8 +238,10 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
     if v.s.models.playlists.is_empty() {
         let mut note = ui::child(&mut list, body.shrink2(vec2(12., 6.)), "note");
         note.add(
-            egui::Label::new(mono("Make one with +, then drag songs onto it.", 10.5).color(FAINT))
-                .wrap(),
+            egui::Label::new(
+                mono("Make one with +, then drag songs onto it.", 10.5).color(pal().faint),
+            )
+            .wrap(),
         );
         return;
     }
@@ -289,13 +296,14 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
                     p.rect_filled(row, 0, Color32::from_white_alpha(9));
                 }
                 let ids = v.s.models.playlists[i].ids.clone();
+                let cover = area(row.left() + 12., row.center().y - 16., 32., 32.);
                 mosaic(
                     &p,
-                    area(row.left() + 12., row.center().y - 16., 32., 32.),
+                    cover,
                     v,
                     &ids,
                     &format!("pl:{id}"),
-                    Size::Small,
+                    v.covers.row_size(cover.width()),
                 );
                 let x = row.left() + 54.;
                 let live = playing.as_deref() == Some(id.as_str());
@@ -307,11 +315,11 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
                     "UI",
                     13.,
                     if drop || res.hovered() {
-                        TEXT
+                        pal().text
                     } else if on {
                         hi.ink(1.)
                     } else {
-                        MUTED
+                        pal().muted
                     },
                 );
                 ui::label(
@@ -320,7 +328,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
                     &menus::plural(*count, "song"),
                     "Mono",
                     10.5,
-                    FAINT,
+                    pal().faint,
                 );
                 if live {
                     menus::eq_bars(

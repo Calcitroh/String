@@ -1,6 +1,6 @@
 use crate::{
     integration::spotify::{self, Job, Outcome, SpotifyLayer},
-    model::{Ids, Models, Song},
+    model::{ArtistLinks, Ids, Models, Song},
 };
 use chrono::{Local, NaiveDate};
 use crossbeam_channel::{Receiver, TryRecvError};
@@ -20,7 +20,7 @@ use string_core::{
     state::State,
     stats::{Listening, Track as CountedTrack},
 };
-use string_extras::spotify::{LibrarySong, Resolved};
+use string_extras::spotify::{LibrarySong, Resolved, artist_links};
 
 /// Queue controls used by both the live player and the in-memory playback tests.
 pub trait Transport {
@@ -66,6 +66,15 @@ impl<T: std::borrow::Borrow<Player>> Transport for T {
 }
 
 pub type Shared = Arc<Mutex<Session>>;
+/// The song in the queue when a preview began: which, where it was, whether it was playing, and whether this play
+/// was already counted.
+struct Previewed {
+    id: Option<String>,
+    position: f64,
+    was_playing: bool,
+    counted: bool,
+}
+
 pub struct Session {
     pub state: State,
     pub listening: Listening,
@@ -76,6 +85,9 @@ pub struct Session {
     pub library_dirty: bool,
     pub notices: VecDeque<String>,
     pub generation: u64,
+    /// Changes only when the library is rebuilt (a scan, Edit info, hiding, a merge): what album and artist cards
+    /// show can change then, and their rise replays. A like or a playlist edit changes `generation` but not this.
+    pub cards_revision: u64,
     pub plays_revision: u64,
     pub(crate) seek_revision: u64,
     pub(crate) seek_position: f64,
@@ -88,6 +100,8 @@ pub struct Session {
     failed: HashSet<String>,
     counted: bool,
     last_tick: Instant,
+    /// What was playing before a preview, to put back.
+    preview: Option<Previewed>,
     was_playing: bool,
     last_key: Option<u64>,
     last_position: f64,
@@ -113,6 +127,8 @@ pub struct Session {
     spotify_job: Option<Job>,
     /// How the last import or removal ended.
     pub spotify_outcome: Option<Outcome>,
+    /// The artist names the Spotify history links by hand: albums join across them.
+    album_links: ArtistLinks,
 }
 /// What the Stats panel says about the imported Spotify history.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -142,6 +158,7 @@ impl Session {
             library_dirty: false,
             notices: VecDeque::new(),
             generation: 0,
+            cards_revision: 0,
             plays_revision: 0,
             seek_revision: 0,
             seek_position: 0.,
@@ -154,6 +171,7 @@ impl Session {
             failed: HashSet::new(),
             counted: false,
             last_tick: Instant::now(),
+            preview: None,
             was_playing: false,
             last_key: None,
             last_position: 0.,
@@ -170,10 +188,21 @@ impl Session {
             spotify_home: None,
             spotify_job: None,
             spotify_outcome: None,
+            album_links: ArtistLinks::default(),
         }
     }
     pub fn rebuild(&mut self) {
-        self.models = Models::build(&self.library, &self.state);
+        self.rebuild_models();
+        self.cards_revision += 1;
+        if self.spotify.is_some() && self.spotify_matched != self.songs_fingerprint() {
+            let had = self.spotify_view.is_some();
+            self.resolve_spotify();
+            self.spotify_changed(had);
+        }
+    }
+    /// `rebuild` without replaying the card grids' rise: the pages still show what changed.
+    fn rebuild_models(&mut self) {
+        self.models = Models::build_linked(&self.library, &self.state, &self.album_links);
         for id in &self.failed {
             if let Some(s) = self.models.catalog.tracks.get_mut(id) {
                 s.unplayable = true;
@@ -181,11 +210,6 @@ impl Session {
         }
         self.invalidate_plan();
         self.generation += 1;
-        if self.spotify.is_some() && self.spotify_matched != self.songs_fingerprint() {
-            let had = self.spotify_view.is_some();
-            self.resolve_spotify();
-            self.spotify_changed(had);
-        }
     }
     /// The songs Spotify plays are matched to: the library's in library order, hidden ones too, under the names
     /// String's own plays record, so a matched Spotify play adds to the person's own plays of that song.
@@ -297,6 +321,17 @@ impl Session {
             self.spotify_view,
             self.spotify_matched,
         ) = layer.into_parts();
+        // The history comes in a moment after String opens: its artist links join albums quietly then.
+        let links = ArtistLinks::new(
+            self.spotify
+                .as_ref()
+                .map(|doc| artist_links(&doc.value.0))
+                .unwrap_or_default(),
+        );
+        if links != self.album_links {
+            self.album_links = links;
+            self.rebuild_models();
+        }
         // A scan can finish while a worker matches.
         if self.spotify.is_some() && self.spotify_matched != self.songs_fingerprint() {
             self.resolve_spotify();
@@ -434,13 +469,55 @@ impl Session {
         let path = string_core::library::native_path(&self.models.by_id.get(id)?.path);
         Some(Track::new(key, path).with_loop(range))
     }
+    /// Play a song on its own (the weekly recap's previews): the queue stays as it is, nothing of it counts as listening,
+    /// and the first preview sets aside what was playing (`was_playing`: whether it was) for `end_preview` to put back.
+    pub fn preview(&mut self, p: &impl Transport, id: &str, from: f64, was_playing: bool) {
+        if self.preview.is_none() {
+            self.preview = Some(Previewed {
+                id: self.state.queue.current().map(str::to_owned),
+                position: self.state.queue.pos(),
+                was_playing,
+                counted: self.counted,
+            });
+        }
+        let key = self.key();
+        if let Some(track) = self.track(id, key) {
+            p.play_track(track, from);
+        }
+    }
+    /// Back to what was playing before the previews: the same song at the same place, playing or paused as it was,
+    /// its play still counted if it was. A queue that moved on to another song meanwhile keeps that song's own place.
+    pub fn end_preview(&mut self, p: &impl Transport) {
+        if let Some(before) = self.preview.take() {
+            if before.id.as_deref() == self.state.queue.current() {
+                self.state.queue.seek(before.position);
+                self.load_current(p, before.was_playing, before.position);
+                self.counted = before.counted;
+            } else {
+                let pos = self.state.queue.pos();
+                self.load_current(p, before.was_playing, pos);
+            }
+        }
+    }
+    /// The person chose something to play during the previews: keep it, put nothing back.
+    pub fn forget_preview(&mut self) {
+        self.preview = None;
+    }
+    pub fn previewing(&self) -> bool {
+        self.preview.is_some()
+    }
     pub fn load_current(&mut self, p: &impl Transport, start: bool, pos: f64) {
+        // The queue's song takes the sound back (a media key, a pick, the recap closing): no preview to put back. The
+        // song set aside coming back where it was is the same listen, counted as it was.
+        let resumed = self.preview.take().filter(|b| {
+            b.id.as_deref() == self.state.queue.current() && (b.position - pos).abs() < 0.5
+        });
         self.pending = None;
         self.superseded = None;
         self.active = self.key();
         self.active_failed = false;
         self.active_duration = None;
-        self.counted = false;
+        self.counted = resumed.is_some_and(|b| b.counted);
         self.was_playing = false;
         self.last_tick = Instant::now();
         if let Some(track) = self
@@ -458,17 +535,20 @@ impl Session {
             p.stop()
         }
     }
-    pub fn play_ids(&mut self, p: &impl Transport, ids: &[String], index: isize, ctx: Value) {
-        if self.state.play_ids(
+    /// Play these songs from `index`; false when none of them can play, and nothing changed.
+    pub fn play_ids(&mut self, p: &impl Transport, ids: &[String], index: isize, ctx: Value) -> bool {
+        let started = self.state.play_ids(
             ids,
             index,
             ctx,
             &self.models.catalog,
             Local::now().timestamp_millis(),
-        ) {
+        );
+        if started {
             self.state_dirty = true;
             self.load_current(p, true, 0.);
         }
+        started
     }
     pub fn toggle(&mut self, p: &impl Transport) {
         if self.active != 0 && self.current().is_some() {
@@ -672,6 +752,11 @@ impl Session {
         self.queue_changed(p);
     }
     pub fn tick(&mut self, st: Status, force: bool) {
+        // a preview (the weekly recap) is never listening time, nor a play
+        if self.preview.is_some() {
+            self.last_tick = Instant::now();
+            return;
+        }
         // An exhausted deck can disappear for a callback before its loop restarts.
         // Keep the last confirmed sample so the restart's rewind is counted once.
         if st.key.is_none() && self.last_key == Some(self.active) && !self.active_failed {
@@ -898,8 +983,11 @@ impl Host for QueueHost {
             }
             Event::Stopped => {
                 s.invalidate_plan();
-                s.state.queue.seek(0.);
-                s.state_dirty = true;
+                // a preview ending (or missing) stops only the preview: the queue's song keeps its place
+                if s.preview.is_none() {
+                    s.state.queue.seek(0.);
+                    s.state_dirty = true;
+                }
             }
             _ => {}
         }
@@ -971,6 +1059,174 @@ mod player_tests {
             json!({"kind":"pl","key":"example"}),
             &s.models.catalog
         ));
+    }
+
+    /// A player that writes down what it was asked.
+    #[derive(Default)]
+    struct Calls(std::cell::RefCell<Vec<String>>);
+    impl Calls {
+        fn take(&self) -> Vec<String> {
+            std::mem::take(&mut *self.0.borrow_mut())
+        }
+        fn say(&self, what: String) {
+            self.0.borrow_mut().push(what)
+        }
+    }
+    impl Transport for Calls {
+        fn status(&self) -> Status {
+            Status::default()
+        }
+        fn play_track(&self, track: Track, from: f64) {
+            self.say(format!("play {} {from}", track.path.display()))
+        }
+        fn cue(&self, track: Track, from: f64) {
+            self.say(format!("cue {} {from}", track.path.display()))
+        }
+        fn stop(&self) {
+            self.say("stop".into())
+        }
+        fn play(&self) {}
+        fn toggle(&self) {}
+        fn rewind_paused(&self) {}
+        fn seek(&self, _: f64) {}
+        fn seek_track(&self, _: u64, _: f64) {}
+    }
+
+    #[test]
+    fn a_preview_leaves_the_queue_and_comes_back() {
+        let mut s = session(&["a.wav", "b.wav", "c.wav"]);
+        select(&mut s, &["a.wav"], 0);
+        s.state.queue.seek(42.);
+        let p = Calls::default();
+        let active = s.active;
+        s.preview(&p, "b.wav", 60., true);
+        s.preview(&p, "c.wav", 30., true);
+        assert_eq!(p.take(), ["play b.wav 60", "play c.wav 30"]);
+        assert_eq!(s.state.queue.current(), Some("a.wav"), "the queue is left alone");
+        assert_eq!(s.active, active, "the song in the queue stays the one String follows");
+        assert!(s.previewing());
+        // a preview playing for a while: not one second of it counts
+        let before = s.listening.range(chrono::NaiveDate::MIN, chrono::NaiveDate::MAX).total;
+        for i in 0..20 {
+            s.tick(
+                Status {
+                    key: Some(9_999),
+                    playing: true,
+                    position: 30. + i as f64,
+                    duration: Some(200.),
+                    ..Default::default()
+                },
+                true,
+            );
+        }
+        assert_eq!(s.listening.range(chrono::NaiveDate::MIN, chrono::NaiveDate::MAX).total, before);
+        assert!(s.field("plays").get("c.wav").is_none());
+        s.end_preview(&p);
+        assert_eq!(p.take(), ["play a.wav 42"], "back where it was, playing as it was");
+        assert!(!s.previewing());
+        s.end_preview(&p);
+        assert!(p.take().is_empty(), "nothing to put back twice");
+    }
+
+    #[test]
+    fn a_paused_song_comes_back_paused() {
+        let mut s = session(&["a.wav", "b.wav"]);
+        select(&mut s, &["a.wav"], 0);
+        s.state.queue.seek(12.);
+        let p = Calls::default();
+        s.preview(&p, "b.wav", 60., false);
+        s.end_preview(&p);
+        assert_eq!(p.take(), ["play b.wav 60", "cue a.wav 12"]);
+    }
+
+    #[test]
+    fn nothing_playing_before_means_silence_after() {
+        let mut s = session(&["a.wav"]);
+        let p = Calls::default();
+        s.preview(&p, "a.wav", 10., false);
+        s.end_preview(&p);
+        assert_eq!(p.take(), ["play a.wav 10", "stop"]);
+    }
+
+    #[test]
+    fn a_preview_keeps_the_play_already_counted() {
+        let mut s = session(&["a.wav", "b.wav"]);
+        select(&mut s, &["a.wav"], 0);
+        s.counted = true;
+        let p = Calls::default();
+        s.preview(&p, "b.wav", 60., true);
+        s.end_preview(&p);
+        assert!(s.counted, "closing the recap doesn't count the same play again");
+    }
+
+    #[test]
+    fn play_from_media_controls_during_a_preview_keeps_the_count() {
+        let mut s = session(&["a.wav", "b.wav"]);
+        select(&mut s, &["a.wav"], 0);
+        s.state.queue.seek(80.);
+        s.counted = true;
+        let p = Calls::default();
+        s.preview(&p, "b.wav", 60., false);
+        // Windows' Play button: the queue's song comes back where it was
+        s.resume(&p);
+        assert_eq!(p.take(), ["play b.wav 60", "play a.wav 80"]);
+        assert!(s.counted, "the same listen isn't counted again");
+        assert!(!s.previewing());
+    }
+
+    #[test]
+    fn a_song_changed_during_the_preview_keeps_its_own_place() {
+        let mut s = session(&["a.wav", "b.wav", "c.wav"]);
+        select(&mut s, &["a.wav", "b.wav"], 0);
+        s.state.queue.seek(90.);
+        let p = Calls::default();
+        s.preview(&p, "c.wav", 30., true);
+        // a media key's Next while the recap is open: that song is the person's choice now
+        s.next(&p);
+        assert_eq!(s.state.queue.current(), Some("b.wav"));
+        assert!(!s.previewing());
+        p.take();
+        s.end_preview(&p);
+        assert!(p.take().is_empty(), "the new song isn't moved to the old one's place");
+    }
+
+    #[test]
+    fn a_preview_stopping_leaves_the_queue_place() {
+        let mut s = session(&["a.wav", "b.wav"]);
+        select(&mut s, &["a.wav"], 0);
+        s.state.queue.seek(75.);
+        s.state_dirty = false;
+        s.preview(&Calls::default(), "b.wav", 60., false);
+        let shared = Arc::new(Mutex::new(s));
+        let mut host = QueueHost {
+            session: shared.clone(),
+            ctx: Context::default(),
+        };
+        // the preview's file was missing, or it played to its end
+        host.event(Event::Stopped);
+        let s = shared.lock().unwrap();
+        assert_eq!(s.state.queue.pos(), 75.);
+        assert!(!s.state_dirty, "nothing to save over the paused song's place");
+    }
+
+    #[test]
+    fn playing_songs_that_cannot_play_says_so() {
+        let mut s = session(&["a.wav"]);
+        s.models.catalog.tracks.get_mut("a.wav").unwrap().unplayable = true;
+        let p = Calls::default();
+        assert!(!s.play_ids(&p, &["a.wav".into()], 0, json!({"kind":"recap","key":"1"})));
+        assert!(p.take().is_empty());
+    }
+
+    #[test]
+    fn choosing_a_song_in_the_preview_keeps_it() {
+        let mut s = session(&["a.wav", "b.wav"]);
+        select(&mut s, &["a.wav"], 0);
+        let p = Calls::default();
+        s.preview(&p, "b.wav", 60., true);
+        s.forget_preview();
+        s.end_preview(&p);
+        assert_eq!(p.take(), ["play b.wav 60"], "nothing put back once the person picked something");
     }
 
     #[test]
@@ -1058,7 +1314,7 @@ mod player_tests {
         }
     }
 
-    /// The owner's call (live try): Repeat One and a seek-bar loop repeat a song that ends by itself, but pressing
+    /// By design: Repeat One and a seek-bar loop repeat a song that ends by itself, but pressing
     /// Next on an album's last song goes on to the next album, as it does with Repeat off. (1.x stopped at 0:00.)
     #[test]
     fn next_on_an_albums_last_song_goes_on_to_the_next_album_with_a_loop_on() {
@@ -1704,5 +1960,20 @@ mod player_tests {
         }
         let heard: f64 = s.listening.days().values().map(|d| d.s).sum();
         assert!((heard - 37.).abs() < 0.003, "heard {heard} of 37 seconds");
+    }
+
+    #[test]
+    fn likes_and_playlist_edits_leave_the_cards_alone_and_a_rebuild_replays_them() {
+        let mut s = session(&["C:/m/a.flac", "C:/m/b.flac"]);
+        let ids = vec!["c:/m/a.flac".to_string()];
+        let (generation, cards) = (s.generation, s.cards_revision);
+        s.toggle_like(&ids);
+        s.add_to_playlist("missing", ids.clone().into());
+        let key = s.new_playlist("Mix", &ids);
+        s.add_to_playlist(&key, vec!["c:/m/b.flac".to_string()].into());
+        assert!(s.generation > generation, "lists still refresh");
+        assert_eq!(s.cards_revision, cards, "no card grid replays its rise");
+        s.rebuild();
+        assert_eq!(s.cards_revision, cards + 1);
     }
 }

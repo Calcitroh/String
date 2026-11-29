@@ -66,7 +66,7 @@ try {
     # A clean install cannot assume the Visual C++ redistributable is installed.
     $flags += '-Ctarget-feature=+crt-static'
     $env:CARGO_ENCODED_RUSTFLAGS = ($flags + '-Clink-arg=/PDBALTPATH:%_PDB%') -join [char]0x1f
-    cargo build --release --locked -p string-app --target $triple --target-dir $target
+    cargo build --profile dist --locked -p string-app --target $triple --target-dir $target
     if ($LASTEXITCODE) { 'String build failed'; exit 1 }
     $rustc = "$(rustc --version)".Trim()
     $sysroot = "$(rustc --print sysroot)".Trim()
@@ -81,7 +81,7 @@ if (Test-Path -LiteralPath $stage) {
 }
 New-Item -ItemType Directory -Force (Join-Path $app 'licenses') | Out-Null
 $exe = Join-Path $app 'String.exe'
-Copy-Item -LiteralPath (Join-Path $target "$triple\release\String.exe") $exe
+Copy-Item -LiteralPath (Join-Path $target "$triple\dist\String.exe") $exe
 if ($Full -and [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion -cne $Version) {
     throw "String.exe does not have product version $Version."
 }
@@ -161,6 +161,8 @@ $f = Join-Path $rustDocs 'COPYRIGHT-library.html'
 if (-not (Test-Path -LiteralPath $f)) { 'missing the Rust licence COPYRIGHT-library.html'; exit 1 }
 Copy-Item -LiteralPath $f (Join-Path $app 'licenses\Rust-COPYRIGHT-library.html')
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') (Join-Path $app 'licenses\String-LICENSE.txt')
+# who made the built-in themes' pictures
+Copy-Item -LiteralPath (Join-Path $root 'native\string-app\assets\themes\CREDITS.txt') (Join-Path $app 'licenses\Artwork.txt')
 "$($used.Count) libraries, $($texts.Count) distinct licence texts"
 
 function CopyText([string]$name, [string]$dest) {

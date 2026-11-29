@@ -285,6 +285,23 @@ fn a_bad_playlist_items_value_and_optional_setting_keep_the_rest_of_the_playlist
 }
 
 #[test]
+fn theme_setting_must_be_text() {
+    let read = |json: &[u8]| {
+        let tmp = tempdir().unwrap();
+        fs::write(tmp.path().join("state.json"), json).unwrap();
+        DataFolder::new(tmp.path(), tmp.path().join("backup"))
+            .read::<State>()
+            .unwrap()
+            .value
+    };
+    let state = read(br#"{"v":1,"set":{"theme":5,"tint":"arc"}}"#);
+    assert!(state.fields["set"]["theme"].is_null());
+    assert_eq!(state.fields["set"]["tint"], "arc");
+    let state = read(br#"{"v":1,"set":{"theme":"forest"}}"#);
+    assert_eq!(state.fields["set"]["theme"], "forest");
+}
+
+#[test]
 fn broken_cache_rebuilds_and_good_neighbors_survive_a_bad_row() {
     let t = tempdir().unwrap();
     let dir = t.path();
@@ -304,11 +321,15 @@ fn broken_cache_rebuilds_and_good_neighbors_survive_a_bad_row() {
             .any(|t| t.path == "bad" && t.read_error == 0)
     );
     let song = dir.join("reread.webm");
-    fs::write(&song,[0x1a,0x45,0xdf,0xa3]).unwrap();
-    fs::write(&path,json!({"v":1,"tracks":[{"path":song,"title":12,"extension":9}]}).to_string()).unwrap();
+    fs::write(&song, [0x1a, 0x45, 0xdf, 0xa3]).unwrap();
+    fs::write(
+        &path,
+        json!({"v":1,"tracks":[{"path":song,"title":12,"extension":9}]}).to_string(),
+    )
+    .unwrap();
     let mut cache = folder.open().unwrap().library;
-    assert_eq!(cache.value.scan(&[], &[song]).read,1);
-    assert_eq!(cache.value.tracks[0].extra["extension"],9);
+    assert_eq!(cache.value.scan(&[], &[song]).read, 1);
+    assert_eq!(cache.value.tracks[0].extra["extension"], 9);
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
     assert!(
@@ -415,16 +436,24 @@ fn opening_copy_keeps_the_files_as_found_once_a_day() {
     fs::write(dir.join("state.json"), before).unwrap();
     let folder = DataFolder::new(&dir, &backup);
     folder.keep_opening_copy().unwrap();
-    let today = backup.join("opened").join(Local::now().date_naive().to_string());
+    let today = backup
+        .join("opened")
+        .join(Local::now().date_naive().to_string());
     assert_eq!(fs::read(today.join("state.json")).unwrap(), before);
-    assert!(!today.join("library.json").exists(), "a file that isn't there isn't invented");
+    assert!(
+        !today.join("library.json").exists(),
+        "a file that isn't there isn't invented"
+    );
     // a later save, then opening again the same day: the copy from before the first save stays
     fs::write(dir.join("state.json"), b"{\"v\":1}").unwrap();
     folder.keep_opening_copy().unwrap();
     assert_eq!(fs::read(today.join("state.json")).unwrap(), before);
     // ten days are kept
     for d in 1..=12u64 {
-        let day = Local::now().date_naive().checked_sub_days(Days::new(d)).unwrap();
+        let day = Local::now()
+            .date_naive()
+            .checked_sub_days(Days::new(d))
+            .unwrap();
         fs::create_dir_all(backup.join("opened").join(day.to_string())).unwrap();
     }
     fs::remove_dir_all(&today).unwrap();
@@ -446,11 +475,18 @@ fn opening_copy_keeps_todays_backups_and_refuses_a_file_in_its_place() {
     let folder = DataFolder::new(&dir, &backup);
     folder.keep_opening_copy().unwrap();
     let today = backup.join("opened").join(&date);
-    assert_eq!(fs::read(today.join(format!("state-{date}.json"))).unwrap(), br#"{"v":1,"only":"copy"}"#);
+    assert_eq!(
+        fs::read(today.join(format!("state-{date}.json"))).unwrap(),
+        br#"{"v":1,"only":"copy"}"#
+    );
     // a file where today's copy goes is an error, not a copy already made
     let t2 = tempdir().unwrap();
     let blocked = DataFolder::new(t2.path().join("data"), t2.path().join("backup"));
     fs::create_dir_all(t2.path().join("backup").join("opened")).unwrap();
-    fs::write(t2.path().join("backup").join("opened").join(&date), b"in the way").unwrap();
+    fs::write(
+        t2.path().join("backup").join("opened").join(&date),
+        b"in the way",
+    )
+    .unwrap();
     assert!(blocked.keep_opening_copy().is_err());
 }

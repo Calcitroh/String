@@ -86,6 +86,8 @@ pub struct Catalog {
     pub songs: Vec<String>,
     pub albums: Vec<Group>,
     pub artists: Vec<Group>,
+    /// A key a song's album had on its own → the key of the album it was joined into.
+    pub album_aliases: HashMap<String, String>,
 }
 impl Catalog {
     fn playable(&self, id: &str) -> bool {

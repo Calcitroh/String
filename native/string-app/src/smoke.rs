@@ -58,11 +58,7 @@ fn library_ready(v: &mut View<'_>) -> bool {
         && v.scan.completed > 0
         && v.s.models.songs.iter().take(14).all(|id| {
             v.covers
-                .get(
-                    &v.s.models.by_id[id].cover,
-                    Size::Small,
-                    v.mono.then_some(v.tint),
-                )
+                .get_row(&v.s.models.by_id[id].cover, 38., v.mono.then_some(v.tint))
                 .is_some()
         })
 }
@@ -86,6 +82,26 @@ fn record_ready(v: &mut View<'_>) -> bool {
                 .is_some()
         })
 }
+/// The screens measured after Now Playing when `STRING_SMOKE_MEASURE_SCREENS` is set, while a song plays: each is
+/// redrawn on every frame then, so this shows what a frame costs there.
+const SCREENS: &[(&str, fn(&mut View<'_>))] = &[
+    ("songs", |v| v.go(Route::Songs)),
+    ("liked", |v| v.go(Route::Liked)),
+    ("albums", |v| v.go(Route::Albums)),
+    ("home", |v| v.go(Route::Home)),
+    ("queue-recent", |v| {
+        v.go(Route::Songs);
+        crate::ui::queue_drawer::set_tab(true);
+        v.views.queue = true;
+    }),
+];
+fn measured_screens() -> usize {
+    if std::env::var_os("STRING_SMOKE_MEASURE_SCREENS").is_some() {
+        SCREENS.len()
+    } else {
+        0
+    }
+}
 pub const CASES: &[Case] = &[
     Case {
         name: "01-songs",
@@ -97,6 +113,8 @@ pub const CASES: &[Case] = &[
     crate::integration::helpers::smoke::SIDEBAR,
     lib::HOME,
     lib::ALBUMS,
+    lib::SHELVES,
+    lib::SHELF,
     lib::ARTISTS,
     lib::ALBUM,
     lib::ARTIST,
@@ -122,6 +140,81 @@ pub const CASES: &[Case] = &[
         ready: crate::screens::settings::smoke::updates_ready,
     },
     Case {
+        name: "42b-settings-cover-server",
+        prepare: crate::screens::settings::smoke::cover_server,
+        ready: crate::screens::settings::smoke::cover_server_ready,
+    },
+    Case {
+        name: "42c-home-genres",
+        prepare: crate::ui::genre_row::smoke::seed,
+        ready: crate::ui::genre_row::smoke::drawn,
+    },
+    Case {
+        name: "42d-home-genre-play",
+        prepare: crate::ui::genre_row::smoke::click,
+        ready: crate::ui::genre_row::smoke::playing,
+    },
+    Case {
+        name: "52-recap-opening",
+        prepare: crate::screens::recap::smoke::seed,
+        ready: crate::screens::recap::smoke::opening,
+    },
+    Case {
+        name: "52a-recap-hours",
+        prepare: crate::screens::recap::smoke::stay,
+        ready: crate::screens::recap::smoke::hours,
+    },
+    Case {
+        name: "52b-recap-switch",
+        prepare: crate::screens::recap::smoke::forward,
+        ready: crate::screens::recap::smoke::switching,
+    },
+    Case {
+        name: "53-recap-artist",
+        prepare: crate::screens::recap::smoke::stay,
+        ready: crate::screens::recap::smoke::artist,
+    },
+    Case {
+        name: "54-recap-five",
+        prepare: crate::screens::recap::smoke::forward,
+        ready: crate::screens::recap::smoke::five,
+    },
+    Case {
+        name: "55-recap-when",
+        prepare: crate::screens::recap::smoke::forward,
+        ready: crate::screens::recap::smoke::when,
+    },
+    Case {
+        name: "56-recap-find",
+        prepare: crate::screens::recap::smoke::forward,
+        ready: crate::screens::recap::smoke::after_when,
+    },
+    Case {
+        name: "57-recap-summary",
+        prepare: crate::screens::recap::smoke::leave_to_summary,
+        ready: crate::screens::recap::smoke::summary,
+    },
+    Case {
+        name: "57b-recap-save",
+        prepare: crate::screens::recap::smoke::save,
+        ready: crate::screens::recap::smoke::saved,
+    },
+    Case {
+        name: "58-recap-closed",
+        prepare: crate::screens::recap::smoke::leave,
+        ready: crate::screens::recap::smoke::closed,
+    },
+    Case {
+        name: "59-home-recap-card",
+        prepare: crate::screens::recap::smoke::home_card,
+        ready: crate::screens::recap::smoke::home_card_shown,
+    },
+    Case {
+        name: "59b-home-recap-card-gone",
+        prepare: crate::screens::recap::smoke::home_card_dismiss,
+        ready: crate::screens::recap::smoke::home_card_gone,
+    },
+    Case {
         name: "43-duplicates",
         prepare: crate::screens::dupes::smoke::open,
         ready: crate::screens::dupes::smoke::settled,
@@ -145,6 +238,46 @@ pub const CASES: &[Case] = &[
         name: "47-look",
         prepare: crate::screens::settings::smoke::look,
         ready: crate::screens::settings::smoke::look_ready,
+    },
+    Case {
+        name: "60-themes",
+        prepare: crate::screens::settings::smoke::look,
+        ready: crate::screens::settings::smoke::look_ready,
+    },
+    Case {
+        name: "61-forest-settings",
+        prepare: themes::settings,
+        ready: themes::settings_ready,
+    },
+    Case {
+        name: "62-forest-home",
+        prepare: themes::home,
+        ready: themes::home_ready,
+    },
+    Case {
+        name: "63-forest-songs",
+        prepare: themes::songs,
+        ready: themes::songs_ready,
+    },
+    Case {
+        name: "64-forest-album",
+        prepare: themes::album,
+        ready: themes::album_ready,
+    },
+    Case {
+        name: "65-forest-queue",
+        prepare: themes::queue,
+        ready: themes::queue_ready,
+    },
+    Case {
+        name: "66-forest-now-playing",
+        prepare: themes::now_playing,
+        ready: themes::now_playing_ready,
+    },
+    Case {
+        name: "67-theme-again",
+        prepare: themes::again,
+        ready: themes::again_ready,
     },
     Case {
         name: "queue-drawer",
@@ -217,8 +350,9 @@ enum Step {
     Ready,
     Readback(Receiver<Result<(), String>>),
     LibraryInput,
-    Warm,
-    Measure(Instant, u64, u64),
+    /// Before measuring screen `n` (0: Now Playing, then `SCREENS`).
+    Warm(usize),
+    Measure(Instant, u64, u64, usize),
     Advance(String),
     Pause,
 }
@@ -364,7 +498,7 @@ impl Smoke {
                     if self.cases[self.index - 1].name == lib::HOME_PLAYING.name {
                         self.step(Step::LibraryInput);
                     } else if self.index == self.cases.len() {
-                        self.step(Step::Warm);
+                        self.step(Step::Warm(0));
                     } else {
                         self.step(Step::Prepare);
                     }
@@ -381,19 +515,31 @@ impl Smoke {
                     self.step(Step::Prepare);
                 }
             }
-            Step::Warm => {
+            Step::Warm(screen) => {
                 if self.since.elapsed() > Duration::from_millis(600) {
-                    self.step(Step::Measure(Instant::now(), cpu()?, self.frames));
+                    let screen = *screen;
+                    self.step(Step::Measure(Instant::now(), cpu()?, self.frames, screen));
                 }
             }
-            Step::Measure(start, ticks, frames) => {
+            Step::Measure(start, ticks, frames, screen) => {
                 let secs = start.elapsed().as_secs_f64();
                 if secs >= 2. {
                     if !v.st.playing {
                         return Err("Playback stopped during measurement".into());
                     }
-                    self.perf = json!({"wall_seconds":secs,"ui_frames":self.frames-*frames,"ui_frames_per_second":(self.frames-*frames)as f64/secs,"cpu_percent_one_core":(cpu()?-*ticks)as f64*0.00001/secs,"muted":v.force_mute,"off_screen":true});
-                    if let (Some(next), Some(dur)) =
+                    let screen = *screen;
+                    let measured = json!({"wall_seconds":secs,"ui_frames":self.frames-*frames,"ui_frames_per_second":(self.frames-*frames)as f64/secs,"cpu_percent_one_core":(cpu()?-*ticks)as f64*0.00001/secs});
+                    if screen == 0 {
+                        self.perf = measured;
+                        self.perf["muted"] = v.force_mute.into();
+                        self.perf["off_screen"] = true.into();
+                    } else {
+                        self.perf["screens"][SCREENS[screen - 1].0] = measured;
+                    }
+                    if screen < measured_screens() {
+                        (SCREENS[screen].1)(v);
+                        self.step(Step::Warm(screen + 1));
+                    } else if let (Some(next), Some(dur)) =
                         (v.s.state.queue.upcoming().first(), v.st.duration)
                     {
                         let id = next.id.clone();
@@ -436,5 +582,117 @@ impl Smoke {
                 &json!({"passed":error.is_none(),"error":error,"checks":self.checks,"skipped":self.skipped,"performance":self.perf}),
             )?,
         )
+    }
+}
+
+/// Forest across the app (Settings, Home, Songs, an album, the queue, Now Playing), then the theme the profile had,
+/// with Forest's pictures let go when that theme has none.
+mod themes {
+    use super::{lib, lists, record, record_ready};
+    use crate::{
+        screens::settings,
+        theme::{look, themes},
+        view::View,
+    };
+    use std::{
+        sync::Mutex,
+        time::{Duration, Instant},
+    };
+
+    /// The theme the profile had before the first Forest case.
+    static BEFORE: Mutex<Option<String>> = Mutex::new(None);
+    /// When the case's view was prepared, so pages have risen and pictures faded in before the screenshot.
+    static AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+    fn forest(v: &mut View<'_>) {
+        BEFORE
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| v.s.setting("theme").as_str().unwrap_or("string").to_owned());
+        settings::pick_theme(v, "forest");
+        *AT.lock().unwrap() = Some(Instant::now());
+    }
+    /// Forest is drawn: its colours, and its logo and photo on screen unless the person's look draws those.
+    fn forest_on(v: &mut View<'_>) -> bool {
+        let look_on = v.s.setting("look").as_bool().unwrap_or(true);
+        themes::current().id == "forest"
+            && look::theme_pictures() == 2
+            && look::settled(look_on)
+            && AT
+                .lock()
+                .unwrap()
+                .is_some_and(|t| t.elapsed() > Duration::from_millis(900))
+    }
+
+    pub fn settings(v: &mut View<'_>) {
+        forest(v);
+        settings::smoke::look(v);
+    }
+    pub fn settings_ready(v: &mut View<'_>) -> bool {
+        forest_on(v) && settings::smoke::look_ready(v)
+    }
+    pub fn home(v: &mut View<'_>) {
+        forest(v);
+        (lib::HOME.prepare)(v);
+    }
+    pub fn home_ready(v: &mut View<'_>) -> bool {
+        forest_on(v) && (lib::HOME.ready)(v)
+    }
+    pub fn songs(v: &mut View<'_>) {
+        forest(v);
+        super::library(v);
+    }
+    pub fn songs_ready(v: &mut View<'_>) -> bool {
+        forest_on(v) && super::library_ready(v)
+    }
+    pub fn album(v: &mut View<'_>) {
+        forest(v);
+        (lib::ALBUM.prepare)(v);
+    }
+    pub fn album_ready(v: &mut View<'_>) -> bool {
+        forest_on(v) && (lib::ALBUM.ready)(v)
+    }
+    pub fn queue(v: &mut View<'_>) {
+        forest(v);
+        lists::queue(v);
+    }
+    pub fn queue_ready(v: &mut View<'_>) -> bool {
+        forest_on(v) && lists::queue_ready(v)
+    }
+    pub fn now_playing(v: &mut View<'_>) {
+        forest(v);
+        lists::reset(v);
+        record(v);
+    }
+    pub fn now_playing_ready(v: &mut View<'_>) -> bool {
+        forest_on(v) && record_ready(v)
+    }
+    /// Back to the profile's theme, on Songs with a song's menu open.
+    pub fn again(v: &mut View<'_>) {
+        let before = BEFORE
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| "string".into());
+        settings::pick_theme(v, &before);
+        v.views.overlay = None;
+        lists::menu(v);
+        *AT.lock().unwrap() = Some(Instant::now());
+    }
+    pub fn again_ready(v: &mut View<'_>) -> bool {
+        let before = BEFORE
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| "string".into());
+        let theme = themes::by_id(Some(&before));
+        let pictures = if theme.look.is_some() { 2 } else { 0 };
+        themes::current().id == theme.id
+            && look::theme_pictures() == pictures
+            && AT
+                .lock()
+                .unwrap()
+                .is_some_and(|t| t.elapsed() > Duration::from_millis(900))
+            && lists::menu_ready(v)
     }
 }

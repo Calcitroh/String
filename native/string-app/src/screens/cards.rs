@@ -9,7 +9,7 @@ use crate::{
 };
 use egui::{Color32, Id, Mesh, Painter, Rect, Shape, StrokeKind, Ui, Vec2, pos2, vec2};
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 #[derive(Clone)]
 pub enum Art {
@@ -79,19 +79,66 @@ pub fn lit_heart(p: &Painter, r: Rect, t: Tint) {
     heart(p, r, t);
 }
 pub fn heart(p: &Painter, r: Rect, t: Tint) {
+    static OUTLINE: LazyLock<[Vec2; 65]> = LazyLock::new(|| {
+        std::array::from_fn(|i| {
+            let a = i as f32 * std::f32::consts::TAU / 64.;
+            let x = 16. * a.sin().powi(3);
+            let y = 13. * a.cos() - 5. * (2. * a).cos() - 2. * (3. * a).cos() - (4. * a).cos();
+            vec2(x, -y - 2.)
+        })
+    });
     // A triangle fan preserves the notch at the top of the heart.
+    let (center, scale, color) = (r.center(), r.width() / 32., t.ink(1.));
     let mut mesh = Mesh::default();
-    mesh.colored_vertex(r.center(), t.ink(1.));
-    for i in 0..=64 {
-        let a = i as f32 * std::f32::consts::TAU / 64.;
-        let x = 16. * a.sin().powi(3);
-        let y = 13. * a.cos() - 5. * (2. * a).cos() - 2. * (3. * a).cos() - (4. * a).cos();
-        mesh.colored_vertex(r.center() + vec2(x, -y - 2.) * (r.width() / 32.), t.ink(1.));
+    mesh.reserve_vertices(66);
+    mesh.reserve_triangles(64);
+    mesh.colored_vertex(center, color);
+    for (i, &point) in OUTLINE.iter().enumerate() {
+        mesh.colored_vertex(center + point * scale, color);
         if i > 0 {
-            mesh.add_triangle(0, i, i + 1);
+            mesh.add_triangle(0, i as u32, i as u32 + 1);
         }
     }
     p.add(mesh);
+}
+
+fn liked_gradient(p: &Painter, r: Rect, tint: Tint) {
+    const SEGMENTS: u32 = 48;
+    const RINGS: u32 = 8;
+    const EDGE: Color32 = Color32::from_rgb(7, 7, 10);
+    static DIRECTIONS: LazyLock<[Vec2; SEGMENTS as usize]> = LazyLock::new(|| {
+        std::array::from_fn(|i| Vec2::angled(std::f32::consts::TAU * i as f32 / SEGMENTS as f32))
+    });
+
+    let center = pos2(r.center().x, r.top() + r.height() * 0.4);
+    let radius = center.distance(r.right_bottom());
+    let inner = tint.ink(0.22);
+    let mut mesh = Mesh::default();
+    mesh.reserve_vertices((1 + (RINGS + 1) * SEGMENTS) as usize);
+    mesh.reserve_triangles(((2 * RINGS + 1) * SEGMENTS) as usize);
+    mesh.colored_vertex(center, inner);
+    for ring in 1..=RINGS + 1 {
+        let fraction = ring as f32 / RINGS as f32;
+        let (distance, color) = if ring <= RINGS {
+            (radius * 0.7 * fraction, inner.lerp_to_gamma(EDGE, fraction))
+        } else {
+            // Enclose even a corner that falls between two vertices of the outer ring.
+            (radius * 1.01, EDGE)
+        };
+        let first = mesh.vertices.len() as u32;
+        for (i, &direction) in DIRECTIONS.iter().enumerate() {
+            mesh.colored_vertex(center + direction * distance, color);
+            let a = first + i as u32;
+            let b = first + (i as u32 + 1) % SEGMENTS;
+            if ring == 1 {
+                mesh.add_triangle(0, a, b);
+            } else {
+                mesh.add_triangle(a - SEGMENTS, a, b);
+                mesh.add_triangle(a - SEGMENTS, b, b - SEGMENTS);
+            }
+        }
+    }
+    p.with_clip_rect(r.intersect(p.clip_rect())).add(mesh);
 }
 pub struct Sleeve {
     pub round: bool,
@@ -109,9 +156,9 @@ pub fn art(
     let Sleeve { round, size, zoom } = sleeve_style;
     let mut sleeve = |r: Rect, c: &Arc<CoverSource>, size, round| {
         if round {
-            p.circle_filled(r.center(), r.width() / 2., PANEL);
+            p.circle_filled(r.center(), r.width() / 2., pal().panel);
         } else {
-            p.rect_filled(r, 1, PANEL2);
+            p.rect_filled(r, 1, pal().panel2);
         }
         if let Some(img) = v.covers.get(c, size, v.mono.then_some(v.tint)) {
             let opacity = if c.file.is_empty() && c.embedded.is_empty() && c.fallback.is_empty() {
@@ -134,9 +181,9 @@ pub fn art(
             }
         }
         if round {
-            p.circle_stroke(r.center(), r.width() / 2., (1., HAIR));
+            p.circle_stroke(r.center(), r.width() / 2., (1., pal().hair));
         } else {
-            p.rect_stroke(r, 1, (1., HAIR), StrokeKind::Inside);
+            p.rect_stroke(r, 1, (1., pal().hair), StrokeKind::Inside);
         }
     };
     match art {
@@ -154,15 +201,7 @@ pub fn art(
             }
         }
         Art::Heart => {
-            p.rect_filled(r, 0, BG2);
-            for i in (1..=44).rev() {
-                let f = i as f32 / 44.;
-                p.circle_filled(
-                    r.center() - vec2(0., r.height() * 0.045),
-                    r.width() * 0.50 * f,
-                    v.tint.light(0.007 + 0.016 * (1. - f)),
-                );
-            }
+            liked_gradient(p, r, v.tint);
             heart(
                 p,
                 Rect::from_center_size(r.center(), r.size() * 0.30),
@@ -170,7 +209,7 @@ pub fn art(
             );
         }
         Art::Shuffle => {
-            p.rect_filled(r, 0, PANEL);
+            p.rect_filled(r, 0, pal().panel);
             for i in 0..15 {
                 let y = r.top() + r.height() * i as f32 / 15.;
                 let points = (0..=20)
@@ -183,13 +222,13 @@ pub fn art(
                     })
                     .collect();
                 p.with_clip_rect(r.intersect(p.clip_rect()))
-                    .add(Shape::line(points, (0.75, MUTED)));
+                    .add(Shape::line(points, (0.75, pal().muted)));
             }
             ui::glyph::draw(
                 p,
                 Rect::from_center_size(r.center(), Vec2::splat(25.)),
                 "shuffle",
-                TEXT,
+                pal().text,
             );
         }
     }
@@ -205,8 +244,10 @@ struct Entrance {
 impl Entrance {
     fn new(ui: &Ui, v: &View<'_>, group: Id, tile: bool) -> Self {
         let motion = Motion::for_page(ui.ctx(), &v.views.history.current);
+        // Not `generation`: a like or a playlist edit changes no card, and replaying every grid's rise for one was a
+        // visible refresh of the whole page.
         let revision = group.with((
-            v.s.generation,
+            v.s.cards_revision,
             &v.views.query,
             v.s.field("albumSort").as_str(),
         ));
@@ -217,6 +258,46 @@ impl Entrance {
             tile,
         }
     }
+}
+
+fn card_play_button(
+    ui: &mut Ui,
+    button: Rect,
+    [opacity, progress]: [f32; 2],
+    tile: bool,
+    playing: bool,
+    tint: Tint,
+) -> egui::Response {
+    if opacity == 0. {
+        // egui hit-tests the preceding frame. Register the resting target even before hover.
+        return ui::hit(
+            ui,
+            button,
+            "transport",
+            if playing { "Pause" } else { "Play" },
+        );
+    }
+    ui.multiply_opacity(opacity);
+    let first = ui.painter().circle_filled(
+        button.center(),
+        button.width() / 2.,
+        Color32::from_black_alpha(198),
+    );
+    let play = ui::play_big(ui, button, playing, tint);
+    if progress != 1. {
+        let scale = egui::lerp((if tile { 0.85 } else { 0.9 })..=1., progress);
+        let down = if tile { 0. } else { 10. * (1. - progress) };
+        let offset = button.center().to_vec2() * (1. - scale) + vec2(0., down);
+        let transform = egui::emath::TSTransform::new(offset, scale);
+        // Scale the glow and icon with the button, keeping its hit target and scroll clip fixed.
+        ui.ctx().graphics_mut(|g| {
+            let list = g.entry(ui.layer_id());
+            for i in first.0..list.next_idx().0 {
+                list.mutate_shape(egui::layers::ShapeIdx(i), |s| s.shape.transform(transform));
+            }
+        });
+    }
+    play
 }
 
 fn draw(
@@ -246,7 +327,9 @@ fn draw(
     };
     let response =
         ui::hit(&mut u, r, "open", &card.title).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hover = u.rect_contains_pointer(r) || response.has_focus();
+    let hover = u.rect_contains_pointer(r)
+        || response.has_focus()
+        || u.memory(|m| m.has_focus(u.scope_id().with("transport")));
     // a card lifts 3 px under the pointer, as in the web version
     let [highlight, rise, enlarge] = entry.motion.hover(u.ctx(), response.id, hover, tile);
     let (lift, zoom) = if tile {
@@ -261,12 +344,12 @@ fn draw(
     let (fill, line) = if tile {
         (
             white(0.03).lerp_to_gamma(v.tint.ink(0.07), highlight),
-            HAIR.lerp_to_gamma(v.tint.ink(0.25), highlight),
+            pal().hair.lerp_to_gamma(v.tint.ink(0.25), highlight),
         )
     } else {
         (
             white(egui::lerp(0.018..=0.05, highlight)),
-            Color32::TRANSPARENT.lerp_to_gamma(HAIR2, highlight),
+            Color32::TRANSPARENT.lerp_to_gamma(pal().hair2, highlight),
         )
     };
     p.rect(
@@ -340,7 +423,7 @@ fn draw(
             &card.title,
             "Strong",
             13.,
-            if now { v.tint.ink(1.) } else { TEXT },
+            if now { v.tint.ink(1.) } else { pal().text },
         );
         Rect::from_center_size(pos2(r.right() - 31., r.center().y), Vec2::splat(38.))
     } else {
@@ -350,7 +433,7 @@ fn draw(
             &card.title,
             "Strong",
             13.5,
-            if now { v.tint.ink(1.) } else { TEXT },
+            if now { v.tint.ink(1.) } else { pal().text },
         );
         clip_label(
             &u,
@@ -358,22 +441,23 @@ fn draw(
             &card.subtitle,
             "Mono",
             11.5,
-            FAINT,
+            pal().faint,
         );
         Rect::from_min_size(cover.right_bottom() - Vec2::splat(52.), Vec2::splat(44.))
     };
-    let mut fab = false;
-    let mut menu_at = ui::menus::menu_pos(&response);
-    if hover || now {
-        p.circle_filled(
-            button.center(),
-            button.width() / 2.,
-            Color32::from_black_alpha(198),
-        );
-        let play = ui::play_big(&mut u, button, now && v.st.playing, v.tint);
-        fab = play.clicked();
-        menu_at = menu_at.or_else(|| ui::menus::menu_pos(&play));
-    }
+    let visibility = entry
+        .motion
+        .play_button(u.ctx(), response.id, hover, now, tile);
+    let play_button = card_play_button(
+        &mut u,
+        button,
+        visibility,
+        tile,
+        now && v.st.playing,
+        v.tint,
+    );
+    let fab = play_button.clicked();
+    let menu_at = ui::menus::menu_pos(&response).or_else(|| ui::menus::menu_pos(&play_button));
     if let Some(at) = menu_at
         && let Some(ctx) = &ctx
         && matches!(
@@ -442,6 +526,28 @@ pub fn grid<'a>(
         draw(ui, v, rect, card, &entry, i, None);
     }
 }
+/// One line of cards `card_w` wide, drawn as the grid draws them: a page of one of the Albums page's shelves.
+pub fn strip<'a>(
+    ui: &mut Ui,
+    v: &mut View<'_>,
+    id: Id,
+    cards: impl IntoIterator<Item = &'a Card>,
+    card_w: f32,
+    gap: f32,
+) {
+    let h = card_w + 48.;
+    let line = ui.allocate_space(vec2(ui.available_width(), h)).1;
+    let entry = Entrance::new(ui, v, id, false);
+    for (i, card) in cards.into_iter().enumerate() {
+        let rect = area(
+            line.left() + i as f32 * (card_w + gap),
+            line.top(),
+            card_w,
+            h,
+        );
+        draw(ui, v, rect, card, &entry, i, None);
+    }
+}
 pub fn row<'a>(
     ui: &mut Ui,
     v: &mut View<'_>,
@@ -471,4 +577,48 @@ pub fn row<'a>(
             });
         });
     ui.add_space(6.);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn button_receives_a_click_on_the_first_hover_frame() {
+        let ctx = egui::Context::default();
+        let card = area(20., 20., 170., 218.);
+        let button = area(126., 126., 44., 44.);
+        let pos = button.center_top() + vec2(0., 1.);
+        let frame = |events| {
+            let mut clicked = (false, false);
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let open = ui::hit(ui, card, "open", "Card");
+                    let play = card_play_button(ui, button, [0.; 2], false, false, Tint::Mono);
+                    clicked = (open.clicked(), play.clicked());
+                },
+            );
+            out.drop_without_applying_deltas();
+            clicked
+        };
+        frame(vec![]);
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert_eq!(
+            frame(vec![
+                egui::Event::PointerMoved(pos),
+                press(true),
+                press(false)
+            ]),
+            (false, true)
+        );
+    }
 }

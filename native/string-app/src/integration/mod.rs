@@ -1,6 +1,8 @@
 pub mod files;
+pub mod genre_lookup;
 pub mod helpers;
 pub mod media;
+pub mod own_covers;
 pub mod phone;
 pub mod screens;
 pub mod smoke;

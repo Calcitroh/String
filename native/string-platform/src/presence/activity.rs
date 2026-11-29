@@ -5,8 +5,8 @@
 use super::{Display, NowPlaying, Sent};
 use serde_json::{Map, Value, json};
 
-/// The activity to send (`None` clears the status) and what to say about it. `cover(artist, title)` gives a cover's
-/// address, or "" (none known yet); it's asked only when covers are on.
+/// The activity to send (`None` clears the status) and what to say about it. The song's own cover (`cover`) is used
+/// first; otherwise `cover(artist, title)` gives a cover's address, or "" (none known yet), asked only when covers are on.
 pub(crate) fn build(
     now: Option<&NowPlaying>,
     now_ms: i64,
@@ -38,7 +38,9 @@ pub(crate) fn build(
             json!({ "start": d.started_at, "end": d.ends_at }),
         );
     }
-    let picture = if d.covers && !artist.is_empty() {
+    let picture = if !d.cover.is_empty() {
+        d.cover.clone()
+    } else if d.covers && !artist.is_empty() {
         cover(&d.artist, &d.title)
     } else {
         String::new()
@@ -105,8 +107,32 @@ mod tests {
             started_at: NOW - 10_000,
             ends_at: NOW + 170_000,
             covers: false,
+            cover: String::new(),
             display: Display::Song,
         }
+    }
+
+    #[test]
+    fn own_cover_is_used_without_a_lookup() {
+        let now = NowPlaying {
+            cover: "https://x.test/a.jpg".into(),
+            ..song()
+        };
+        let (a, _) = build(Some(&now), NOW, no_cover);
+        let a = a.unwrap();
+        assert_eq!(a["assets"]["large_image"], "https://x.test/a.jpg");
+        assert_eq!(a["assets"]["large_text"], "Synthetic Weather");
+    }
+
+    #[test]
+    fn own_cover_wins_over_lookup() {
+        let now = NowPlaying {
+            cover: "https://x.test/a.jpg".into(),
+            covers: true,
+            ..song()
+        };
+        let (a, _) = build(Some(&now), NOW, |_, _| "https://apple.test/b.jpg".into());
+        assert_eq!(a.unwrap()["assets"]["large_image"], "https://x.test/a.jpg");
     }
 
     fn no_cover(_: &str, _: &str) -> String {

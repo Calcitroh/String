@@ -49,6 +49,8 @@ pub struct Discord {
     /// The song title on the profile right now, or empty while paused.
     pub showing: String,
     pub error: String,
+    /// The person's own cover server, as the uploads found it.
+    pub own_covers: crate::integration::own_covers::OwnCoverStatus,
 }
 /// What a screen just changed, for the parts of the app that follow it.
 #[derive(Clone, Copy, Debug)]

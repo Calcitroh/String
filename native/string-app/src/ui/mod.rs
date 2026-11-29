@@ -1,13 +1,16 @@
 pub mod covers;
 pub mod credit;
 pub mod edit_info;
+pub mod genre_row;
 pub mod glyph;
 pub mod logo_disc;
 pub mod menus;
 pub mod panel;
 pub mod queue_drawer;
+pub mod record;
 pub mod side_playlists;
 pub mod songs;
+pub mod theme_card;
 use crate::theme::*;
 use egui::{
     Align2, Color32, Context, Id, Painter, Pos2, Rect, Response, Role, Sense, StrokeKind, Ui, Vec2,
@@ -66,7 +69,12 @@ pub fn glowing(
 ) -> Rect {
     match place(p, r, text, face, size, spacing, color, align) {
         Some((at, g)) => {
-            p.add(text_glow(g.mesh_bounds.translate(at.min.to_vec2()), blur, alpha, t));
+            p.add(text_glow(
+                g.mesh_bounds.translate(at.min.to_vec2()),
+                blur,
+                alpha,
+                t,
+            ));
             paint_placed(p, r, spacing, at, g, color);
             at
         }
@@ -168,6 +176,18 @@ pub fn gradient(p: &Painter, r: Rect, a: Color32, b: Color32, across: bool) {
     m.add_triangle(0, 2, 3);
     p.add(m);
 }
+/// A rectangle filled top to bottom through `stops` (place 0–1, colour): a CSS linear-gradient with several stops,
+/// one `gradient` band between each two.
+pub fn stops(p: &Painter, r: Rect, stops: &[(f32, Color32)]) {
+    for w in stops.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let band = Rect::from_min_max(
+            egui::pos2(r.left(), r.top() + r.height() * a.0),
+            egui::pos2(r.right(), r.top() + r.height() * b.0),
+        );
+        gradient(p, band, a.1, b.1, false);
+    }
+}
 /// A disc filled from `inner` at `focus` out to `outer` at its edge (a CSS radial-gradient), as one triangle fan.
 pub fn radial(p: &Painter, center: Pos2, radius: f32, focus: Pos2, inner: Color32, outer: Color32) {
     let mut m = egui::Mesh::default();
@@ -235,7 +255,7 @@ fn styled_btn(
     let (fill, line) = if on {
         (t.ink(0.08), t.ink(0.25))
     } else if hot {
-        (white(0.05), HAIR)
+        (white(0.05), pal().hair)
     } else {
         (Color32::TRANSPARENT, Color32::TRANSPARENT)
     };
@@ -253,14 +273,20 @@ fn styled_btn(
         if on {
             t.ink(1.)
         } else if hot {
-            TEXT
+            pal().text
         } else {
-            MUTED
+            pal().muted
         },
     );
     if on && mode {
         let dot = r.center_bottom() - vec2(0., 3.);
-        glow(p, Rect::from_center_size(dot, Vec2::splat(4.)), 2., 6., t.ink(0.5));
+        glow(
+            p,
+            Rect::from_center_size(dot, Vec2::splat(4.)),
+            2.,
+            6.,
+            t.ink(0.5),
+        );
         p.circle_filled(dot, 2., t.ink(1.));
     }
     resp.on_hover_text(title)
@@ -310,12 +336,7 @@ pub fn play_big(ui: &mut Ui, r: Rect, playing: bool, t: Tint) -> Response {
     p.circle_stroke(c, radius - 0.5, (1., t.ink(0.7)));
     let icon = Rect::from_center_size(c, Vec2::splat(radius));
     glow(p, icon.shrink(radius * 0.2), radius * 0.2, 6., t.ink(0.3));
-    glyph::draw(
-        p,
-        icon,
-        if playing { "pausef" } else { "playf" },
-        t.ink(1.),
-    );
+    glyph::draw(p, icon, if playing { "pausef" } else { "playf" }, t.ink(1.));
     res.on_hover_text(name)
 }
 pub fn btn(ui: &mut Ui, text: &str) -> Response {
@@ -374,11 +395,11 @@ pub fn rail(ui: &mut Ui, r: Rect, name: &str, frac: f32, t: Tint) -> (Response, 
     (resp, value)
 }
 pub fn sleeve(p: &Painter, r: Rect, art: Option<covers::Art>) {
-    p.rect_filled(r, 1, PANEL2);
+    p.rect_filled(r, 1, pal().panel2);
     if let Some(art) = art {
         image(p, r, &art.cover)
     }
-    p.rect_stroke(r, 1, (1., HAIR), StrokeKind::Inside);
+    p.rect_stroke(r, 1, (1., pal().hair), StrokeKind::Inside);
 }
 pub fn image(p: &Painter, r: Rect, tex: &egui::TextureHandle) {
     p.image(
@@ -396,25 +417,117 @@ pub struct Toast {
     current: Option<(String, Instant)>,
 }
 impl Toast {
+    // CSS cubic-bezier uses the curve's x coordinate for time and y for progress.
+    fn ease(time: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
+        if time >= 1. {
+            return 1.;
+        }
+        let curve = |t: f32, a, b| {
+            let u = 1. - t;
+            3. * u * u * t * a + 3. * u * t * t * b + t * t * t
+        };
+        let mut t = time;
+        for _ in 0..4 {
+            let u = 1. - t;
+            let slope = 3. * (u * u * x1 + 2. * u * t * (x2 - x1) + t * t * (1. - x2));
+            t = (t - (curve(t, x1, x2) - time) / slope).clamp(0., 1.);
+        }
+        curve(t, y1, y2)
+    }
+
     pub fn set(&mut self, message: impl Into<String>) {
         self.current = Some((message.into(), Instant::now()));
     }
     pub fn show(&mut self, ctx: &Context) {
         if let Some((msg, at)) = &self.current {
-            let ttl = Duration::from_secs(3);
-            if at.elapsed() >= ttl {
+            const HOLD: Duration = Duration::from_millis(3200);
+            const SLIDE: Duration = Duration::from_millis(350);
+            let age = at.elapsed();
+            if age >= HOLD + SLIDE {
                 self.current = None;
                 return;
             }
-            // above everything else, the icon credit's card included: a toast may say a save failed. An area keeps
-            // its first size, so each message gets its own and a long one isn't wrapped to a short one's width.
+            let exiting = age >= HOLD;
+            let elapsed = age.saturating_sub(if exiting { HOLD } else { Duration::ZERO });
+            let seconds = elapsed.as_secs_f32();
+            let fade = Self::ease(seconds / 0.25, 0.25, 0.1, 0.25, 1.);
+            let slide = Self::ease(seconds / SLIDE.as_secs_f32(), 0.34, 1.4, 0.5, 1.);
+            let offset = 12. * if exiting { slide } else { 1. - slide };
+            let max_width = (0.9 * ctx.viewport_rect().width()).min(560.);
+            let tint = tint(ctx);
+            // Each message measures independently, above the other floating panels.
             egui::Area::new(Id::unique(("toast", msg.as_str())))
-                .anchor(Align2::CENTER_BOTTOM, [0., -BAR - 10.])
+                .anchor(Align2::CENTER_BOTTOM, [0., -BAR - 16. + offset])
                 .order(egui::Order::Tooltip)
+                .interactable(false)
+                .fade_in(false)
                 .show(ctx, |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(msg));
+                    ui.set_opacity(if exiting { 1. - fade } else { fade });
+                    egui::Frame::new()
+                        .fill(tone(Color32::from_rgba_unmultiplied(8, 8, 10, 245)))
+                        .stroke((1., edge_or(pal().hair3)))
+                        .inner_margin(egui::Margin::symmetric(16, 10))
+                        .shadow(egui::epaint::Shadow {
+                            offset: [0, 24],
+                            blur: 70,
+                            spread: 0,
+                            color: Color32::from_black_alpha(179),
+                        })
+                        .show(ui, |ui| {
+                            let name = panel::line(ui, "STRING", "HUD", 10.5, 0.2);
+                            let message_x = 6. + 10. + name.size().x + 10.;
+                            let mut job = egui::text::LayoutJob::single_section(
+                                msg.clone(),
+                                egui::TextFormat {
+                                    font_id: font("Mono", 12.),
+                                    line_height: Some(16.8),
+                                    color: pal().secondary,
+                                    ..Default::default()
+                                },
+                            );
+                            job.wrap.max_width = (max_width - 2. - 32. - message_x).max(1.);
+                            let text = ui.painter().layout_job(job);
+                            let (r, _) = ui.allocate_exact_size(
+                                vec2(message_x + text.size().x, text.size().y.max(name.size().y)),
+                                Sense::hover(),
+                            );
+                            let p = ui.painter();
+                            let c = pos2(r.left() + 3., r.center().y);
+                            glow(
+                                p,
+                                Rect::from_center_size(c, Vec2::splat(6.)),
+                                3.,
+                                8.,
+                                tint.ink(1.),
+                            );
+                            let d = 3. * std::f32::consts::SQRT_2;
+                            p.add(egui::Shape::convex_polygon(
+                                vec![
+                                    c - vec2(0., d),
+                                    c + vec2(d, 0.),
+                                    c + vec2(0., d),
+                                    c - vec2(d, 0.),
+                                ],
+                                tint.ink(1.),
+                                egui::Stroke::NONE,
+                            ));
+                            p.galley(
+                                pos2(r.left() + 16., c.y - name.size().y / 2.),
+                                name,
+                                pal().text,
+                            );
+                            p.galley(
+                                pos2(r.left() + message_x, c.y - text.size().y / 2.),
+                                text,
+                                pal().secondary,
+                            );
+                        });
                 });
-            ctx.request_repaint_after(ttl.saturating_sub(at.elapsed()));
+            if elapsed < SLIDE {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(HOLD - age);
+            }
         }
     }
 }

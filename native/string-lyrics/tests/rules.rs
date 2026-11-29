@@ -142,6 +142,11 @@ fn odd_numbering_quotes_and_thinking() {
             json!(["prefix", "quoted"]),
         ),
         ("1| a\n1| \"\"\n2– last", 2, json!([null, "last"])),
+        (
+            "1| 'Cause I'm rockin'\n2| \"Goin' home\"",
+            2,
+            json!(["'Cause I'm rockin'", "Goin' home"]),
+        ),
     ] {
         assert_eq!(json!(parse_reply(s, n)), want);
     }

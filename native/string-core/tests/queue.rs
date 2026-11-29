@@ -34,6 +34,7 @@ fn catalog() -> Catalog {
         tracks,
         albums: vec![group("one", "s1"), group("two", "s2 s3")],
         artists: vec![group("a", "s1 s4"), group("b", "s2 s3")],
+        ..Default::default()
     }
 }
 fn ctx(kind: &str, key: &str) -> Value {
@@ -319,4 +320,21 @@ fn compact_equal_order_manual_indices_and_legacy_defaults() {
     assert!(wire["queue"]["orig"].is_null());
     assert_eq!(wire["queue"]["items"], json!([-1, 1, 0]));
     assert_eq!(wire["queue"]["paths"], json!([[0, "a", 0], [0, "b", 0]]));
+}
+
+#[test]
+fn genre_list_continues_like_a_search() {
+    let lib = catalog();
+    for kind in ["search", "genre"] {
+        let mut state = State::default();
+        let q = &mut state.queue;
+        assert!(q.play_ids(&ids("s2 s3"), 0, ctx(kind, "b-side"), &lib));
+        assert!(q.jump(1, &lib));
+        q.next(false, opts(), &lib);
+        let now = q.current().unwrap_or("").to_string();
+        assert!(
+            matches!(now.as_str(), "s1" | "s4"),
+            "{kind}: after the list, a song outside it, got {now:?}"
+        );
+    }
 }

@@ -36,22 +36,23 @@ pub struct Motion {
     entered: Option<f64>,
 }
 #[derive(Clone, Copy)]
-struct Hover {
+struct Hover<const N: usize> {
     on: bool,
     at: f64,
-    from: [f32; 3],
+    from: [f32; N],
 }
-impl Hover {
-    fn sample(self, now: f64) -> [f32; 3] {
+type Timing = (f32, fn(f32) -> f32);
+impl<const N: usize> Hover<N> {
+    fn sample(self, now: f64, timings: &[Timing; N]) -> [f32; N] {
         let elapsed = (now - self.at) as f32;
         let target = f32::from(self.on);
-        let weight =
-            |duration: f32, curve: fn(f32) -> f32| curve((elapsed / duration).clamp(0., 1.));
-        [
-            egui::lerp(self.from[0]..=target, weight(0.25, ease)),
-            egui::lerp(self.from[1]..=target, weight(0.35, glide)),
-            egui::lerp(self.from[2]..=target, weight(0.6, glide)),
-        ]
+        std::array::from_fn(|i| {
+            let (duration, curve) = timings[i];
+            egui::lerp(
+                self.from[i]..=target,
+                curve((elapsed / duration).clamp(0., 1.)),
+            )
+        })
     }
 }
 impl Motion {
@@ -128,27 +129,70 @@ impl Motion {
         self.progress(ctx, group_age - delay, 0.5, glide)
     }
     pub fn hover(self, ctx: &Context, id: Id, on: bool, tile: bool) -> [f32; 3] {
-        let settled = [f32::from(on); 3];
+        if tile {
+            let [highlight] = self.transition(ctx, id, on, false, &[(0.25, ease)]);
+            return [highlight, 0., 0.];
+        }
+        self.transition(
+            ctx,
+            id,
+            on,
+            false,
+            &[(0.25, ease), (0.35, glide), (0.6, glide)],
+        )
+    }
+    pub fn play_button(
+        self,
+        ctx: &Context,
+        id: Id,
+        hover: bool,
+        now: bool,
+        tile: bool,
+    ) -> [f32; 2] {
+        let (fade, transform) = if tile { (0.2, 0.3) } else { (0.25, 0.35) };
+        self.transition(
+            ctx,
+            id,
+            hover || now,
+            now,
+            &[(fade, ease), (transform, spring)],
+        )
+    }
+    fn transition<const N: usize>(
+        self,
+        ctx: &Context,
+        id: Id,
+        on: bool,
+        snap: bool,
+        timings: &[Timing; N],
+    ) -> [f32; N] {
+        let settled = [f32::from(on); N];
         if !self.enabled {
             return settled;
         }
         let transition = ctx.memory_mut(|m| {
-            let active = m.caches.cache::<FramePublisher<Id, Hover>>();
+            let active = m.caches.cache::<FramePublisher<Id, Hover<N>>>();
             let state = match active.get(&id).copied() {
+                _ if snap => Hover {
+                    on,
+                    at: f64::NEG_INFINITY,
+                    from: settled,
+                },
                 Some(previous) if previous.on != on => Hover {
                     on,
                     at: self.now,
-                    from: previous.sample(self.now),
+                    from: previous.sample(self.now, timings),
                 },
                 Some(previous) => previous,
                 None if on => Hover {
                     on,
                     at: self.now,
-                    from: [0.; 3],
+                    from: [0.; N],
                 },
                 None => return None,
             };
-            let moving = self.now - state.at < if tile { 0.25 } else { 0.6 };
+            // Timings are ordered from the shortest to the longest transition.
+            let moving = self.now - state.at < timings[N - 1].0 as f64 && state.from != settled;
             if moving || on {
                 active.set(id, state);
             }
@@ -156,7 +200,7 @@ impl Motion {
         });
         if let Some(state) = transition {
             ctx.request_repaint();
-            state.sample(self.now)
+            state.sample(self.now, timings)
         } else {
             settled
         }
@@ -178,7 +222,7 @@ fn bezier(t: f32, a: f32, b: f32) -> f32 {
     let u = 1. - t;
     3. * u * t * (a * u + b * t) + t * t * t
 }
-// CSS advances on the curve's x axis. Both timing functions have a strictly positive x derivative.
+// CSS advances on the curve's x axis. These timing functions have a strictly positive x derivative.
 fn css_curve(x: f32, x1: f32, y1: f32, x2: f32) -> f32 {
     if x <= 0. || x >= 1. {
         return x;
@@ -196,6 +240,9 @@ fn glide(x: f32) -> f32 {
 }
 fn ease(x: f32) -> f32 {
     css_curve(x, 0.25, 0.1, 0.25)
+}
+fn spring(x: f32) -> f32 {
+    css_curve(x, 0.34, 1.4, 0.5)
 }
 
 #[cfg(test)]
@@ -254,10 +301,55 @@ mod tests {
     }
 
     #[test]
+    fn play_button_reverses_from_its_current_position_and_stops_repainting() {
+        for tile in [false, true] {
+            let ctx = Context::default();
+            let frame = |time, hover, now, enabled| {
+                let mut value = [0.; 2];
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        time: Some(time),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let motion = Motion {
+                            enabled,
+                            now: ui.ctx().time(),
+                            entered: None,
+                        };
+                        value = motion.play_button(ui.ctx(), Id::unique("play"), hover, now, tile);
+                    },
+                );
+                let next = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                out.drop_without_applying_deltas();
+                (value, next)
+            };
+            let (fade, transform) = if tile { (0.2, 0.3) } else { (0.25, 0.35) };
+            assert_eq!(frame(0., false, false, true).0, [0.; 2]);
+            assert_eq!(frame(1., true, false, true).0, [0.; 2]);
+            let mid = frame(1.1, true, false, true).0;
+            assert!((mid[0] - ease(0.1 / fade)).abs() < 0.00001);
+            assert!((mid[1] - spring(0.1 / transform)).abs() < 0.00001);
+            assert_eq!(frame(1.1, false, false, true).0, mid);
+            let back = frame(1.2, false, false, true).0;
+            assert!(back[0] < mid[0] && back[1] < mid[1]);
+            assert_eq!(frame(1.21, false, true, true).0, [1.; 2]);
+            assert_eq!(frame(2., false, false, true).0, [1.; 2]);
+            for t in [3., 4., 5.] {
+                assert_eq!(frame(t, false, false, true).0, [0.; 2]);
+            }
+            assert_eq!(frame(6., false, false, true).1, std::time::Duration::MAX);
+            assert_eq!(frame(7., true, false, false).0, [1.; 2]);
+            assert_eq!(frame(7.01, false, false, false).0, [0.; 2]);
+        }
+    }
+
+    #[test]
     fn css_time_uses_the_horizontal_coordinate() {
         for (curve, a, b, c) in [
             (glide as fn(f32) -> f32, 0.22, 0.9, 0.25),
             (ease, 0.25, 0.1, 0.25),
+            (spring, 0.34, 1.4, 0.5),
         ] {
             for i in 0..=100 {
                 let t = i as f32 / 100.;

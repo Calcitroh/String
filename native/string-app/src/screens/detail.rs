@@ -16,13 +16,18 @@ use egui::{Color32, Id, Rect, Ui, Vec2, pos2, vec2};
 
 pub fn filter(ui: &mut Ui, v: &mut View<'_>, field: Rect, hint: &str) {
     let clear = !v.views.filter.is_empty();
-    ui.painter()
-        .rect(field, 16, BG, (1., HAIR2), egui::StrokeKind::Inside);
+    ui.painter().rect(
+        field,
+        16,
+        pal().bg,
+        (1., edge_or(pal().hair2)),
+        egui::StrokeKind::Inside,
+    );
     ui::glyph::draw(
         ui.painter(),
         area(field.left() + 10., field.center().y - 7., 14., 14.),
         "search",
-        FAINT,
+        pal().faint,
     );
     let id = Id::unique(("library filter", hint));
     let r = field
@@ -162,15 +167,15 @@ pub fn hero(ui: &mut Ui, v: &mut View<'_>, h: Hero<'_>) {
         egui::Align2::LEFT_BOTTOM,
         h.label.to_uppercase(),
         font("Strong", 11.),
-        TEXT,
+        pal().text,
     );
     p.galley(pos2(x, y + 5.), title, Color32::WHITE);
     let mut mx = x;
     if let Some((name, key)) = h.artist {
-        let g = p.layout_no_wrap(name.into(), font("Mono", 12.5), TEXT);
+        let g = p.layout_no_wrap(name.into(), font("Mono", 12.5), pal().text);
         let w = g.size().x.min(width * 0.6);
         let link = area(x, base - 20., w, 21.);
-        clip_label(ui, link, name, "Mono", 12.5, TEXT);
+        clip_label(ui, link, name, "Mono", 12.5, pal().text);
         if ui::hit(ui, link, "album artist", name)
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
@@ -185,7 +190,7 @@ pub fn hero(ui: &mut Ui, v: &mut View<'_>, h: Hero<'_>) {
         h.meta,
         "Mono",
         12.5,
-        SECONDARY,
+        pal().secondary,
     );
 }
 

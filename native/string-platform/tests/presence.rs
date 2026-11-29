@@ -346,6 +346,7 @@ fn playing() -> NowPlaying {
         started_at: now - 10_000,
         ends_at: now + 170_000,
         covers: false,
+        cover: String::new(),
         display: Display::Song,
     }
 }

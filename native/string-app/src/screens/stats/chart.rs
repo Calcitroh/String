@@ -39,14 +39,14 @@ pub(super) fn bars(ui: &mut Ui, s: &Snapshot, tint: Tint) {
         p.hline(
             plot.x_range(),
             y,
-            (1., if tick == 0 { HAIR3 } else { HAIR }),
+            (1., if tick == 0 { pal().hair3 } else { pal().hair }),
         );
         p.text(
             pos2(plot.left() - 10., y),
             Align2::RIGHT_CENTER,
             label,
             font("Mono", 10.5),
-            FAINT,
+            pal().faint,
         );
     }
     let slot = plot.width() / s.buckets.len().max(1) as f32;
@@ -69,7 +69,7 @@ pub(super) fn bars(ui: &mut Ui, s: &Snapshot, tint: Tint) {
             p.rect_filled(hit, 0, Color32::from_white_alpha(4));
         }
         hover.on_hover_ui(|ui| {
-            ui.label(mono(long, 11.).color(MUTED));
+            ui.label(mono(long, 11.).color(pal().muted));
             ui.strong(duration(*seconds, false));
         });
         let current = s.current == Some(i);
@@ -99,7 +99,7 @@ pub(super) fn bars(ui: &mut Ui, s: &Snapshot, tint: Tint) {
                     Align2::CENTER_BOTTOM,
                     duration(max, true),
                     font("Mono", 11.),
-                    SECONDARY,
+                    pal().secondary,
                 );
             }
         }
@@ -108,7 +108,11 @@ pub(super) fn bars(ui: &mut Ui, s: &Snapshot, tint: Tint) {
             Align2::CENTER_BOTTOM,
             label,
             font("Mono", 10.5),
-            if current { SECONDARY } else { FAINT },
+            if current {
+                pal().secondary
+            } else {
+                pal().faint
+            },
         );
     }
 }
@@ -128,14 +132,14 @@ pub(super) fn table(ui: &mut Ui, s: &Snapshot) {
         }
         let p = ui.painter();
         if !header && ui.rect_contains_pointer(r) {
-            p.rect_filled(r, 0, HAIR);
+            p.rect_filled(r, 0, pal().hair);
         }
         let ink = if header {
-            FAINT
+            pal().faint
         } else if current {
-            TEXT
+            pal().text
         } else {
-            SECONDARY
+            pal().secondary
         };
         let f = if header {
             font("HUD", 11.)
@@ -159,7 +163,7 @@ pub(super) fn table(ui: &mut Ui, s: &Snapshot) {
         p.hline(
             r.x_range(),
             r.bottom(),
-            (1., if header { HAIR2 } else { HAIR }),
+            (1., if header { pal().hair2 } else { pal().hair }),
         );
     };
     row(unit, "LISTENED", true, false);

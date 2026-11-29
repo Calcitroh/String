@@ -159,3 +159,120 @@ fn discord_wire_follows_the_queue_pause_and_expiry() {
         );
     });
 }
+
+/// A cover server on loopback that stores nothing and answers 201, counting the uploads and keeping the last path.
+fn cover_server() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let mut reader = BufReader::new(stream);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                if reader.read_line(&mut head).unwrap_or(0) == 0 {
+                    break;
+                }
+            }
+            let length = head
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            log.lock()
+                .unwrap()
+                .push(head.lines().next().unwrap_or("").to_string());
+            let _ = reader.get_mut().write_all(
+                b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    (base, seen)
+}
+
+#[test]
+fn own_cover_reaches_discord() {
+    string_platform::presence::with_test_pipe(|pipe| {
+        let mut server = Server::new(pipe);
+        let dir = tempfile::tempdir().unwrap();
+        let log = ErrorLog::new(dir.path());
+        let ctx = Context::default();
+        let picture = dir.path().join("cover.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([40, 40, 40]))
+            .save(&picture)
+            .unwrap();
+        let (base, uploads) = cover_server();
+        string_extras::cover_server::save(
+            dir.path(),
+            Some(&string_extras::cover_server::CoverServer {
+                address: format!("{base}/p"),
+                key: "k".into(),
+            }),
+        )
+        .unwrap();
+        let mut library = Library::default();
+        library.tracks.push(
+            serde_json::from_value(json!({
+                "path": "First.wav", "title": "First", "artist": "Someone",
+                "cover": picture.to_string_lossy(),
+            }))
+            .unwrap(),
+        );
+        let mut s = Session::new(Default::default(), Default::default(), library);
+        assert!(s.state.queue.play_ids(
+            &["first.wav".to_string()],
+            0,
+            Value::Null,
+            &s.models.catalog
+        ));
+        s.set_setting("discord", true.into());
+        s.set_setting("discordId", "123456789012345678".into());
+        let mut transport = Transport::default();
+        let st = Status {
+            key: Some(1),
+            playing: true,
+            position: 0.,
+            duration: Some(180.),
+            ..Default::default()
+        };
+        transport.update(&s, st, None, None, dir.path(), &log, &ctx);
+        assert_eq!(server.read(0)["client_id"], "123456789012345678");
+        server.ready();
+        let first = server.activity();
+        assert_eq!(first["details"], "First");
+        // the frames that follow take in the finished upload and say the cover
+        let end = Instant::now() + Duration::from_secs(5);
+        while uploads.lock().unwrap().is_empty() && Instant::now() < end {
+            transport.update(&s, st, None, None, dir.path(), &log, &ctx);
+            thread::sleep(Duration::from_millis(20));
+        }
+        for _ in 0..20 {
+            transport.update(&s, st, None, None, dir.path(), &log, &ctx);
+            thread::sleep(Duration::from_millis(20));
+        }
+        let shown = if first["assets"].is_null() {
+            server.activity()
+        } else {
+            first
+        };
+        let image = shown["assets"]["large_image"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        assert!(
+            image.starts_with(&format!("{base}/p/")) && image.ends_with(".jpg"),
+            "{shown}"
+        );
+        let sent = uploads.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].starts_with("PUT /p/"), "{sent:?}");
+    });
+}

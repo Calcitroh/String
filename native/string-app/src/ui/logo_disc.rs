@@ -5,9 +5,16 @@ use egui::{
     Color32, Context, Mesh, Painter, Pos2, Shape, TextureHandle, TextureOptions, Vec2, emath::Rot2,
     pos2,
 };
-use std::{f32::consts::TAU, sync::Mutex};
+use std::{
+    f32::consts::TAU,
+    sync::{LazyLock, Mutex},
+};
 
 const SEGMENTS: usize = 48;
+
+/// The fan's directions, worked out once rather than every frame.
+static UNIT: LazyLock<[Vec2; SEGMENTS]> =
+    LazyLock::new(|| std::array::from_fn(|i| Vec2::angled(TAU * i as f32 / SEGMENTS as f32)));
 
 /// The logo made at the disc's size in screen pixels (and made again when the screen's scale changes), so turning it
 /// samples about one texel per pixel: a picture shrunk on the fly would shimmer as it turns.
@@ -43,13 +50,14 @@ pub fn paint(ctx: &Context, p: &Painter, c: Pos2, r: f32, spin: f32, rim: Color3
             let rot = Rot2::from_angle(-spin.to_radians());
             let mid = pos2(0.5, 0.5);
             let mut mesh = Mesh::with_texture(texture.id());
+            mesh.reserve_vertices(1 + SEGMENTS);
+            mesh.reserve_triangles(SEGMENTS);
             mesh.vertices.push(Vertex {
                 pos: c,
                 uv: mid,
                 color: Color32::WHITE,
             });
-            for i in 0..SEGMENTS {
-                let v = Vec2::angled(TAU * i as f32 / SEGMENTS as f32);
+            for (i, &v) in UNIT.iter().enumerate() {
                 mesh.vertices.push(Vertex {
                     pos: c + v * r,
                     uv: mid + rot * v * 0.5,

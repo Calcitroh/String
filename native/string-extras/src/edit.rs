@@ -38,6 +38,8 @@ pub struct Info {
     pub artist: String,
     pub album: String,
     pub art: String,
+    /// Genres in the person's words ("J-Rock; Anime"); wins over the file's own genre tag.
+    pub genre: String,
 }
 /// Explicit dialog values. Empty boxes follow the song's own metadata.
 pub fn saved_info(state: &State, id: &str) -> Info {
@@ -48,6 +50,7 @@ pub fn saved_info(state: &State, id: &str) -> Info {
         artist: value("artist"),
         album: value("album"),
         art: value("art"),
+        genre: value("genre"),
     }
 }
 pub fn display_names(state: &State, track: &Track) -> Info {
@@ -65,6 +68,9 @@ pub fn display_names(state: &State, track: &Track) -> Info {
     if info.album.is_empty() {
         info.album.clone_from(&track.tags.album);
     }
+    if info.genre.is_empty() {
+        info.genre.clone_from(&track.tags.genre);
+    }
     info
 }
 /// Save the dialog values. Empty text restores the embedded tag. An empty form resets all overrides.
@@ -74,6 +80,7 @@ pub fn edit_info(state: &mut State, id: &str, info: &Info) {
         ("title", &info.title),
         ("artist", &info.artist),
         ("album", &info.album),
+        ("genre", &info.genre),
     ] {
         let value = js_trim(value);
         if !value.is_empty() {

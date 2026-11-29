@@ -10,7 +10,7 @@ use ureq::{
     Agent, Body, Error, RequestBuilder,
     http::Response,
     tls::{RootCerts, TlsConfig},
-    typestate::WithoutBody,
+    typestate::{WithBody, WithoutBody},
 };
 use url::Url;
 
@@ -76,6 +76,26 @@ impl Client {
                 .join(location.to_str().map_err(io::Error::other)?)
                 .map_err(io::Error::other)?;
         }
+    }
+
+    /// Send `body` with PUT, configured by the caller; redirects are not followed. A refusal (4xx/5xx) comes back as
+    /// `Error::StatusCode`, as with `get`.
+    pub fn put(
+        &self,
+        address: &str,
+        timeout: Duration,
+        body: &[u8],
+        configure: impl Fn(RequestBuilder<WithBody>) -> RequestBuilder<WithBody>,
+    ) -> Result<Response<Body>, Error> {
+        let mut url = Url::parse(address).map_err(io::Error::other)?;
+        url.set_fragment(None);
+        let proxy = self.proxy.route(&url)?.cloned();
+        configure(self.agent.put(url.as_str()))
+            .config()
+            .proxy(proxy)
+            .timeout_global(Some(timeout))
+            .build()
+            .send(body)
     }
 }
 

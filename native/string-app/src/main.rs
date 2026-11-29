@@ -1,8 +1,14 @@
 #![windows_subsystem = "windows"]
+/// mimalloc instead of Windows' heap: scanning, loading the library and drawing allocate a lot of small, short-lived
+/// things, and it hands them out faster.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod add_work;
 pub mod app;
 #[cfg(test)]
 mod checks;
+pub mod genres;
+pub mod graphics;
 pub mod integration;
 pub mod model;
 pub mod platform;
@@ -21,8 +27,10 @@ pub mod ui;
 pub mod view;
 pub mod viz;
 use std::{
+    cell::RefCell,
     ffi::OsString,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicI32, Ordering},
@@ -220,35 +228,70 @@ fn run() -> Result<i32, Error> {
     platform.take_added(); // the classified startup batch owns these paths
     let exit = Arc::new(AtomicI32::new(i32::from(auto)));
     let result = exit.clone();
-    let opts = eframe::NativeOptions {
-        renderer: eframe::Renderer::Wgpu,
-        centered: false,
-        persist_window: false,
-        viewport: platform.configure(
-            egui::ViewportBuilder::default()
-                .with_inner_size([1400., 880.])
-                .with_min_inner_size([820., 520.])
-                .with_visible(false)
-                .with_icon(
-                    eframe::icon_data::from_png_bytes(include_bytes!("../assets/String.png"))
-                        .unwrap_or_default(),
-                ),
-        ),
-        wgpu_options: egui_wgpu::WgpuConfiguration {
-            surface: egui_wgpu::SurfaceConfig {
-                present_mode: egui_wgpu::wgpu::PresentMode::Fifo,
-                desired_maximum_frame_latency: Some(2),
+    let viewport = platform.configure(
+        egui::ViewportBuilder::default()
+            .with_inner_size([1400., 880.])
+            .with_min_inner_size([820., 520.])
+            .with_visible(false)
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/String.png"))
+                    .unwrap_or_default(),
+            ),
+    );
+    // A window whose graphics can't start fails before the app is made, so the next try still has everything.
+    let root = args.root.clone();
+    let pending = Rc::new(RefCell::new(Some((args, platform, adds, exit))));
+    let open = |t: graphics::Try, watch: Option<Arc<graphics::Watch>>, broken: bool| {
+        let pending = pending.clone();
+        eframe::run_native(
+            "String",
+            eframe::NativeOptions {
+                renderer: eframe::Renderer::Wgpu,
+                centered: false,
+                persist_window: false,
+                viewport: viewport.clone(),
+                wgpu_options: graphics::config(t, watch.clone(), broken),
+                ..Default::default()
             },
-            ..Default::default()
-        },
-        ..Default::default()
+            Box::new(move |cc| {
+                let (args, platform, adds, exit) = pending
+                    .borrow_mut()
+                    .take()
+                    .ok_or("String's window was made twice")?;
+                if let (Some(watch), Some(rs)) = (watch, cc.wgpu_render_state.as_ref()) {
+                    rs.device.set_device_lost_callback(move |reason, message| {
+                        watch.device_lost(reason, &message)
+                    });
+                }
+                Ok(Box::new(app::App::new(cc, args, platform, adds, exit)?))
+            }),
+        )
     };
-    eframe::run_native(
-        "String",
-        opts,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, args, platform, adds, exit)?))),
-    )
-    .map_err(|e| {
+    // WGPU_BACKEND, when set, decides alone. A self-test can make the first try fail to try the way back.
+    let outcome = if let Some(chosen) = egui_wgpu::wgpu::Backends::from_env() {
+        open(graphics::Try::Chosen(chosen), None, false)
+    } else {
+        let broken = auto && std::env::var_os("STRING_SMOKE_GRAPHICS").is_some_and(|v| v == "no-dx12");
+        let tries = graphics::tries(graphics::marked(&root, std::time::SystemTime::now()));
+        let mut outcome = Ok(());
+        for (n, &t) in tries.iter().enumerate() {
+            let watch = (t == graphics::Try::Dx12Card).then(|| graphics::Watch::new(&root, log.clone()));
+            outcome = open(t, watch, broken && n == 0);
+            match &outcome {
+                Err(eframe::Error::Wgpu(why)) if pending.borrow().is_some() => {
+                    if let Some(next) = tries.get(n + 1) {
+                        log.write(
+                            "graphics",
+                            format!("{} didn't start ({why}); trying {}", t.name(), next.name()),
+                        );
+                    }
+                }
+                _ => break,
+            }
+        }
+        outcome
+    };
+    outcome.map_err(|e| {
         log.write("startup", &e);
         e.to_string()
     })?;

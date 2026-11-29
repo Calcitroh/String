@@ -28,7 +28,9 @@ fn caps(ui: &Ui, text: &str, size: f32, spacing: f32) -> Arc<egui::Galley> {
 }
 /// Body text of a row or a paragraph.
 pub fn body(text: &str) -> RichText {
-    RichText::new(text).font(font("UI", 14.)).color(SECONDARY)
+    RichText::new(text)
+        .font(font("UI", 14.))
+        .color(pal().secondary)
 }
 pub fn page_title(ui: &mut Ui, title: &str, sub: &str, actions: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
@@ -41,12 +43,12 @@ pub fn page_title(ui: &mut Ui, title: &str, sub: &str, actions: impl FnOnce(&mut
         p.galley(
             pos2(r.left(), r.center().y - t.size().y * 0.5),
             t.clone(),
-            TEXT,
+            pal().text,
         );
         p.galley(
             pos2(r.left() + t.size().x + 10., r.bottom() - s.size().y - 4.),
             s,
-            FAINT,
+            pal().faint,
         );
         ui.with_layout(Layout::right_to_left(Align::Center), actions);
     });
@@ -120,13 +122,13 @@ impl<'a> Btn<'a> {
         let hot = self.enabled && (resp.hovered() || resp.has_focus());
         let t = self.tint;
         let (fill, edge, mut ink) = match (self.kind, hot) {
-            (Kind::Plain, false) => (white(0.03), HAIR3, SECONDARY),
-            (Kind::Plain, true) => (t.ink(0.08), t.ink(0.6), TEXT),
+            (Kind::Plain, false) => (white(0.03), pal().hair3, pal().secondary),
+            (Kind::Plain, true) => (t.ink(0.08), t.ink(0.6), pal().text),
             (Kind::Primary, false) => (t.ink(1.), Color32::TRANSPARENT, INK),
             (Kind::Primary, true) => (Color32::WHITE, Color32::TRANSPARENT, INK),
-            (Kind::Ghost, false) => (Color32::TRANSPARENT, Color32::TRANSPARENT, MUTED),
-            (Kind::Ghost, true) => (white(0.04), HAIR2, TEXT),
-            (Kind::Danger, false) => (Color32::TRANSPARENT, white(0.5), TEXT),
+            (Kind::Ghost, false) => (Color32::TRANSPARENT, Color32::TRANSPARENT, pal().muted),
+            (Kind::Ghost, true) => (white(0.04), pal().hair2, pal().text),
+            (Kind::Danger, false) => (Color32::TRANSPARENT, white(0.5), pal().text),
             (Kind::Danger, true) => (Color32::WHITE, Color32::WHITE, INK),
         };
         let fade = if self.enabled { 1. } else { 0.35 };
@@ -194,8 +196,8 @@ impl<'a> Btn<'a> {
 /// it, so a row of panels can share the tallest one's.
 pub fn panel<R>(ui: &mut Ui, min_height: f32, add: impl FnOnce(&mut Ui) -> R) -> (R, f32) {
     Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(7, 7, 9, 209))
-        .stroke((1., HAIR2))
+        .fill(tone(Color32::from_rgba_unmultiplied(7, 7, 9, 209)))
+        .stroke((1., edge_or(pal().hair2)))
         .inner_margin(Margin::symmetric(22, 20))
         .show(ui, |ui| {
             let glow = ui.painter().add(Shape::Noop);
@@ -227,13 +229,25 @@ pub fn panel<R>(ui: &mut Ui, min_height: f32, add: impl FnOnce(&mut Ui) -> R) ->
 }
 /// A panel's header: its name, a hairline, and a note at the right.
 pub fn panel_h(ui: &mut Ui, label: &str, note: &str, tint: Tint) {
-    let name = caps(ui, label, 10.5, 0.2);
-    let mut job = LayoutJob::simple_singleline(note.into(), font("Mono", 10.5), FAINT);
-    job.sections[0].format.extra_letter_spacing = 0.63;
-    job.sections[0].format.line_height = Some(10.5);
-    job.wrap.max_width = (ui.available_width() - name.size().x - 20.).max(1.);
-    job.halign = Align::Max;
-    let note = ui.painter().layout_job(job);
+    let layout = |tracking, note_tracking| {
+        let name = caps(ui, label, 10.5, tracking);
+        let mut job = LayoutJob::simple_singleline(note.into(), font("Mono", 10.5), pal().faint);
+        job.sections[0].format.extra_letter_spacing = note_tracking;
+        job.sections[0].format.line_height = Some(10.5);
+        // Let the decorative rule disappear before wrapping the note.
+        job.wrap.max_width = (ui.available_width() - name.size().x - 8.).max(1.);
+        job.halign = Align::Max;
+        (name, ui.painter().layout_job(job))
+    };
+    let (mut name, mut note) = layout(0.2, 0.63);
+    if note.rows.len() > 1 {
+        // A panel can narrow to 320 px before Settings changes its column count.
+        // Keep both font sizes and tighten the tracking if one line then fits.
+        let compact = layout(0.08, 0.);
+        if compact.1.rows.len() == 1 {
+            (name, note) = compact;
+        }
+    }
     let (r, _) = ui.allocate_exact_size(
         vec2(ui.available_width(), note.size().y.max(10.5)),
         Sense::hover(),
@@ -260,14 +274,31 @@ pub fn panel_h(ui: &mut Ui, label: &str, note: &str, tint: Tint) {
         gradient(
             &p,
             Rect::from_min_max(pos2(from, y), pos2(to, y + 1.)),
-            HAIR2,
+            pal().hair2,
             Color32::TRANSPARENT,
             true,
         );
     }
-    p.galley(pos2(r.right(), y - note.size().y * 0.5), note, FAINT);
+    p.galley(pos2(r.right(), y - note.size().y * 0.5), note, pal().faint);
     ui.add_space(16.);
 }
+
+#[test]
+fn music_folders_note_fits_the_narrowest_settings_column() {
+    let ctx = Context::default();
+    crate::theme::install(&ctx);
+    let note = "read in place, never changed";
+    let output = ctx.run_ui(Default::default(), |ui| {
+        // A 320 px panel has two 22 px margins and two 1 px borders.
+        ui.set_width(274.);
+        panel_h(ui, "Music folders", note, Tint::Mono);
+    });
+    assert!(output.shapes.iter().any(|shape| matches!(
+        &shape.shape, Shape::Text(t) if t.galley.text() == note && t.galley.rows.len() == 1
+    )));
+    output.drop_without_applying_deltas();
+}
+
 /// A settings row: its name at the left, the control at the right.
 pub fn row<R>(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
@@ -286,7 +317,7 @@ pub fn row<R>(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui) -> R) -> R
                                 RichText::new(label)
                                     .font(font("UI", 13.5))
                                     .line_height(Some(20.))
-                                    .color(TEXT),
+                                    .color(pal().text),
                             )
                             .selectable(false)
                             .wrap(),
@@ -319,7 +350,11 @@ pub fn segment_row<'a>(
     Frame::new()
         .inner_margin(Margin::symmetric(10, 9))
         .show(ui, |ui| {
-            ui.label(RichText::new(label).font(font("UI", 13.5)).color(TEXT));
+            ui.label(
+                RichText::new(label)
+                    .font(font("UI", 13.5))
+                    .color(pal().text),
+            );
             ui.add_space(8.);
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), 30.),
@@ -348,7 +383,7 @@ pub fn switch(ui: &mut Ui, label: &str, on: &mut bool, tint: Tint) -> bool {
         egui::Align2::LEFT_CENTER,
         label,
         font("UI", 13.5),
-        SECONDARY,
+        pal().secondary,
     );
     let b = Rect::from_min_size(pos2(r.right() - 44., r.center().y - 8.), vec2(34., 16.));
     let k = ui.ctx().animate_bool_with_time(resp.id, state, 0.2);
@@ -356,14 +391,14 @@ pub fn switch(ui: &mut Ui, label: &str, on: &mut bool, tint: Tint) -> bool {
         b,
         0,
         black(0.4).lerp_to_gamma(tint.ink(0.14), k),
-        (1., HAIR3.lerp_to_gamma(tint.ink(0.7), k)),
+        (1., pal().hair3.lerp_to_gamma(tint.ink(0.7), k)),
         StrokeKind::Inside,
     );
     let knob = Rect::from_min_size(pos2(b.left() + 3. + 18. * k, b.top() + 3.), vec2(10., 10.));
     if k > 0. {
         glow(&p, knob, 0., 8., tint.ink(0.9 * k));
     }
-    p.rect_filled(knob, 0, MUTED.lerp_to_gamma(tint.ink(1.), k));
+    p.rect_filled(knob, 0, pal().muted.lerp_to_gamma(tint.ink(1.), k));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
@@ -381,7 +416,7 @@ pub fn seg<'a>(
     let w: f32 = texts.iter().map(|g| g.size().x + 20.).sum::<f32>() + 6.;
     let (r, _) = ui.allocate_exact_size(vec2(w, 30.), Sense::hover());
     ui.painter()
-        .rect(r, 0, black(0.35), (1., HAIR2), StrokeKind::Inside);
+        .rect(r, 0, black(0.35), (1., pal().hair2), StrokeKind::Inside);
     let mut picked = None;
     let mut x = r.left() + 3.;
     for ((key, name), text) in options.iter().zip(texts) {
@@ -408,9 +443,9 @@ pub fn seg<'a>(
         let ink = if on {
             tint.ink(1.)
         } else if resp.hovered() || resp.has_focus() {
-            TEXT
+            pal().text
         } else {
-            MUTED
+            pal().muted
         };
         let at = pos2(cell.left() + 10., cell.center().y - text.size().y * 0.5);
         if on {
@@ -439,16 +474,16 @@ pub fn note(ui: &mut Ui, text: &str) {
             bottom: 12,
         })
         .show(ui, |ui| {
-            ui.add(Label::new(mono(text, 10.5).line_height(Some(10.5)).color(FAINT)).wrap());
+            ui.add(Label::new(mono(text, 10.5).line_height(Some(10.5)).color(pal().faint)).wrap());
         });
 }
 /// Small print with a link at its end. True when the link was clicked.
 pub fn note_link(ui: &mut Ui, text: &str, link: &str) -> bool {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.;
-        ui.add(Label::new(mono(&format!("{text} · "), 11.).color(FAINT)).selectable(false));
+        ui.add(Label::new(mono(&format!("{text} · "), 11.).color(pal().faint)).selectable(false));
         let resp = ui.add(
-            Label::new(mono(link, 11.).color(MUTED).underline())
+            Label::new(mono(link, 11.).color(pal().muted).underline())
                 .selectable(false)
                 .sense(Sense::click()),
         );
@@ -468,21 +503,46 @@ pub fn empty_note(ui: &mut Ui, text: &str) {
         r.left_bottom(),
         r.left_top(),
     ];
-    p.extend(Shape::dashed_line(&c, (1., HAIR2), 4., 3.));
-    p.galley(r.center() - g.size() * 0.5, g, FAINT);
+    p.extend(Shape::dashed_line(&c, (1., pal().hair2), 4., 3.));
+    p.galley(r.center() - g.size() * 0.5, g, pal().faint);
 }
 /// A text box in the HUD look.
 pub fn field(ui: &mut Ui, text: &mut String, hint: &str, face: &str, width: f32) -> Response {
+    any_field(ui, text, hint, face, width, false)
+}
+/// `field` for a secret: dots instead of the text.
+pub fn secret_field(
+    ui: &mut Ui,
+    text: &mut String,
+    hint: &str,
+    face: &str,
+    width: f32,
+) -> Response {
+    any_field(ui, text, hint, face, width, true)
+}
+fn any_field(
+    ui: &mut Ui,
+    text: &mut String,
+    hint: &str,
+    face: &str,
+    width: f32,
+    secret: bool,
+) -> Response {
     let response = ui.add(
         egui::TextEdit::singleline(text)
+            .password(secret)
             .frame(
                 Frame::new()
                     .fill(black(0.5))
                     .inner_margin(Margin::symmetric(13, 0)),
             )
             .font(font(face, 13.5))
-            .text_color(TEXT)
-            .hint_text(RichText::new(hint).font(font(face, 13.5)).color(FAINT))
+            .text_color(pal().text)
+            .hint_text(
+                RichText::new(hint)
+                    .font(font(face, 13.5))
+                    .color(pal().faint),
+            )
             .desired_width(width)
             .min_size(vec2(0., 40.))
             .align(egui::Align2::LEFT_CENTER),
@@ -504,7 +564,7 @@ pub fn field(ui: &mut Ui, text: &mut String, hint: &str, face: &str, width: f32)
             if response.has_focus() {
                 tint.ink(0.6)
             } else {
-                HAIR2
+                pal().hair2
             },
         ),
         StrokeKind::Inside,
@@ -515,16 +575,16 @@ pub fn field(ui: &mut Ui, text: &mut String, hint: &str, face: &str, width: f32)
 pub fn lbl(ui: &mut Ui, text: &str) {
     let g = caps(ui, text, 10.5, 0.2);
     let (r, _) = ui.allocate_exact_size(vec2(g.size().x, 12.), Sense::hover());
-    ui.painter().galley(r.min, g, FAINT);
+    ui.painter().galley(r.min, g, pal().faint);
 }
 /// A number with its name above and a line below.
 pub fn kpi(ui: &mut Ui, width: f32, label: &str, value: &str, sub: &str, size: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(width, 100.), Sense::hover());
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-    p.rect(r, 0, white(0.02), (1., HAIR2), StrokeKind::Inside);
+    p.rect(r, 0, white(0.02), (1., pal().hair2), StrokeKind::Inside);
     let inner = r.shrink2(vec2(16., 15.));
     let name = caps(ui, label, 10.5, 0.2);
-    p.galley(inner.min, name, FAINT);
+    p.galley(inner.min, name, pal().faint);
     let clip = p.with_clip_rect(inner.intersect(p.clip_rect()));
     let mut job = LayoutJob::simple_singleline(value.into(), font("Mono", size), Color32::WHITE);
     job.wrap = egui::text::TextWrapping::truncate_at_width(inner.width());
@@ -542,7 +602,7 @@ pub fn kpi(ui: &mut Ui, width: f32, label: &str, value: &str, sub: &str, size: f
         egui::Align2::LEFT_CENTER,
         sub,
         font("Mono", 11.),
-        FAINT,
+        pal().faint,
     );
 }
 /// A dialog over a dimmed page. The second value is true when the person dismissed it.
@@ -557,8 +617,8 @@ pub fn dialog<R>(
         .backdrop_color(black(0.62))
         .frame(
             Frame::new()
-                .fill(Color32::from_rgb(8, 8, 10))
-                .stroke((1., HAIR3))
+                .fill(tone(Color32::from_rgb(8, 8, 10)))
+                .stroke((1., edge_or(pal().hair3)))
                 .corner_radius(CornerRadius::ZERO)
                 .inner_margin(Margin::symmetric(24, 22)),
         )
@@ -654,11 +714,11 @@ mod tests {
         let outside = pos2(290., 110.);
         let (hovered, off, second) = frame(0., outside, false, "a");
         assert!(!hovered);
-        assert_eq!(off.1, MUTED);
-        assert_eq!(second.1, MUTED);
+        assert_eq!(off.1, pal().muted);
+        assert_eq!(second.1, pal().muted);
         assert!(frame(0.1, pos2(12., 15.), false, "a").0);
         let over_second = second.0 + vec2(2., 5.);
-        assert_eq!(frame(0.2, over_second, true, "a").2.1, TEXT);
+        assert_eq!(frame(0.2, over_second, true, "a").2.1, pal().text);
         let (_, on, selected) = frame(1., over_second, true, "b");
         assert_eq!(on, (off.0 + 18., tint.ink(1.)));
         assert_eq!(selected.1, tint.ink(1.));

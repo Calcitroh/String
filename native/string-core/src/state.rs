@@ -72,7 +72,7 @@ impl From<SavedState> for State {
             settings.retain(|key, value| match key.as_str() {
                 "lyricsOnline" | "phoneStats" | "look" | "translate" | "updates"
                 | "iconCreditSeen" => value.is_boolean(),
-                "phoneUser" | "tint" | "trLang" | "trModel" => value.is_string(),
+                "phoneUser" | "tint" | "theme" | "trLang" | "trModel" => value.is_string(),
                 _ => true,
             });
         }

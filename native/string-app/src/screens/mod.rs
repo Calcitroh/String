@@ -15,8 +15,10 @@ pub mod lyrics;
 mod motion;
 pub mod now_playing;
 pub mod playlist;
+pub mod recap;
 pub mod search;
 pub mod settings;
+pub mod shelves;
 pub mod songs;
 pub mod stats;
 use crate::{
@@ -45,6 +47,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         Route::Stats => stats::show,
         Route::Settings => settings::show,
         Route::Dupes => dupes::show,
+        Route::Shelf(_) => albums::show_shelf,
     };
     // A fade keeps the destination controls in place for the very next click.
     // Cards have their own rise, including when the album order changes.
@@ -120,15 +123,21 @@ pub fn library_table(ui: &mut Ui, v: &mut View<'_>) {
     );
     title_ui.horizontal_centered(|ui| {
         ui.label(hud(&title.to_uppercase(), 22.).strong());
-        ui.label(mono(&format!("{} SONGS", ids.len()), 11.).color(FAINT));
+        ui.label(mono(&format!("{} SONGS", ids.len()), 11.).color(pal().faint));
     });
     let field = ui::area(bar.right() - controls, dy - 16., controls - 116., 32.);
-    p.rect(field, 16, BG, (1., HAIR2), egui::StrokeKind::Inside);
+    p.rect(
+        field,
+        16,
+        pal().bg,
+        (1., edge_or(pal().hair2)),
+        egui::StrokeKind::Inside,
+    );
     ui::glyph::draw(
         &p,
         ui::area(field.left() + 10., dy - 7., 14., 14.),
         "search",
-        FAINT,
+        pal().faint,
     );
     if ui
         .put(
@@ -177,7 +186,7 @@ pub fn library_table(ui: &mut Ui, v: &mut View<'_>) {
     }
     ui.add_space(36.);
     if ids.is_empty() {
-        ui.label(RichText::new("No songs here yet.").color(MUTED));
+        ui.label(RichText::new("No songs here yet.").color(pal().muted));
         return;
     }
     track_rows(ui, v, &ids, context, ui::songs::Columns::Added);
@@ -245,7 +254,9 @@ fn track_rows(
                 ui::menus::Origin::list(ids.clone(), row, context),
             );
         }
-        Some(Action::Play(i)) => v.s.play_ids(v.player, ids, i as isize, context),
+        Some(Action::Play(i)) => {
+            v.s.play_ids(v.player, ids, i as isize, context);
+        }
         Some(Action::LikeOne(i)) => v.s.toggle_like(&ids[i..=i]),
         Some(Action::Toggle) => v.s.toggle(v.player),
         Some(Action::Album(i)) => v.go(Route::Album(v.s.models.by_id[&ids[i]].album_key.clone())),
