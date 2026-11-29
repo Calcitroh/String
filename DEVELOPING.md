@@ -344,10 +344,24 @@ at a time.
     sound, music collection, サウンドトラック, サントラ), Just added, Singles (one-song albums, smaller cards). Each row
     shows the cards that fit, paged with ‹ ›; See all opens `Route::Shelf` (`shelf/<row>`), the row as a grid with the
     sort bar. Listening totals are made once per library rebuild, Spotify history change and day, never per tick.
+  - **Graphics** (`graphics` in `main.rs`): the window asks wgpu for DirectX 12 first. On Windows it opens sooner than
+    Vulkan, which wgpu picks on its own, and the Vulkan and OpenGL drivers aren't loaded at all, so String reserves far
+    less memory. The device favours memory over allocation speed (`MemoryHints::MemoryUsage`); the card is still the
+    fastest one. A failure to start graphics comes back from eframe before String's app is made, so when DirectX 12
+    can't start the window opens again with Vulkan and OpenGL, and `errors.log` says why. `WGPU_BACKEND` decides alone
+    when it's set. In a self-test, `STRING_SMOKE_GRAPHICS=no-dx12` makes the first try fail, to check the way back.
+  - The allocator is mimalloc: scanning, loading and drawing make many small, short-lived allocations.
+
+The `dist` profile is what people run: `tools\release-native.ps1` builds with it, and so should the String used day
+to day (`target\dist\String.exe`). It optimises the whole program at once (fat LTO, one codegen unit): a smaller
+String.exe that starts sooner and uses less processor, for a build several times slower (about four minutes after
+a small edit), so `--release` for coding and tests stays as it was. Panics still unwind, so a worker thread that
+fails doesn't close String.
 
 ```
 cd native
 cargo build --release -p string-app
+cargo build --profile dist -p string-app
 cargo test --workspace --release
 target\release\String.exe --smoke-test --data <a folder> --out <a folder>
 ```

@@ -1,4 +1,8 @@
 #![windows_subsystem = "windows"]
+/// mimalloc instead of Windows' heap: scanning, loading the library and drawing allocate a lot of small, short-lived
+/// things, and it hands them out faster.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod add_work;
 pub mod app;
 #[cfg(test)]
@@ -22,8 +26,10 @@ pub mod ui;
 pub mod view;
 pub mod viz;
 use std::{
+    cell::RefCell,
     ffi::OsString,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicI32, Ordering},
@@ -221,39 +227,86 @@ fn run() -> Result<i32, Error> {
     platform.take_added(); // the classified startup batch owns these paths
     let exit = Arc::new(AtomicI32::new(i32::from(auto)));
     let result = exit.clone();
-    let opts = eframe::NativeOptions {
-        renderer: eframe::Renderer::Wgpu,
-        centered: false,
-        persist_window: false,
-        viewport: platform.configure(
-            egui::ViewportBuilder::default()
-                .with_inner_size([1400., 880.])
-                .with_min_inner_size([820., 520.])
-                .with_visible(false)
-                .with_icon(
-                    eframe::icon_data::from_png_bytes(include_bytes!("../assets/String.png"))
-                        .unwrap_or_default(),
-                ),
-        ),
-        wgpu_options: egui_wgpu::WgpuConfiguration {
-            surface: egui_wgpu::SurfaceConfig {
-                present_mode: egui_wgpu::wgpu::PresentMode::Fifo,
-                desired_maximum_frame_latency: Some(2),
+    let viewport = platform.configure(
+        egui::ViewportBuilder::default()
+            .with_inner_size([1400., 880.])
+            .with_min_inner_size([820., 520.])
+            .with_visible(false)
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/String.png"))
+                    .unwrap_or_default(),
+            ),
+    );
+    // A window whose graphics can't start fails before the app is made, so the second try still has everything.
+    let pending = Rc::new(RefCell::new(Some((args, platform, adds, exit))));
+    let open = |backends| {
+        let pending = pending.clone();
+        eframe::run_native(
+            "String",
+            eframe::NativeOptions {
+                renderer: eframe::Renderer::Wgpu,
+                centered: false,
+                persist_window: false,
+                viewport: viewport.clone(),
+                wgpu_options: graphics(backends),
+                ..Default::default()
             },
-            ..Default::default()
-        },
-        ..Default::default()
+            Box::new(move |cc| {
+                let (args, platform, adds, exit) = pending
+                    .borrow_mut()
+                    .take()
+                    .ok_or("String's window was made twice")?;
+                Ok(Box::new(app::App::new(cc, args, platform, adds, exit)?))
+            }),
+        )
     };
-    eframe::run_native(
-        "String",
-        opts,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, args, platform, adds, exit)?))),
-    )
-    .map_err(|e| {
+    use egui_wgpu::wgpu::Backends;
+    // WGPU_BACKEND, when set, decides alone. A self-test can make DirectX 12 fail to try the way back.
+    let chosen = Backends::from_env();
+    let first = chosen.unwrap_or(
+        if auto && std::env::var_os("STRING_SMOKE_GRAPHICS").is_some_and(|v| v == "no-dx12") {
+            Backends::empty()
+        } else {
+            Backends::DX12
+        },
+    );
+    let mut outcome = open(first);
+    if let Err(eframe::Error::Wgpu(why)) = &outcome
+        && chosen.is_none()
+        && pending.borrow().is_some()
+    {
+        log.write(
+            "graphics",
+            format!("DirectX 12 didn't start ({why}); trying Vulkan and OpenGL"),
+        );
+        outcome = open(Backends::VULKAN | Backends::GL);
+    }
+    outcome.map_err(|e| {
         log.write("startup", &e);
         e.to_string()
     })?;
     Ok(result.load(Ordering::Acquire))
+}
+/// How the window asks for the graphics card. DirectX 12 first: on Windows it opens sooner than Vulkan (what wgpu
+/// picks on its own) and reserves far less memory; a PC where it can't start gets Vulkan or OpenGL. The rest is
+/// egui's own setup (the fastest card, its device limits), with the device told to favour memory over allocation speed.
+fn graphics(backends: egui_wgpu::wgpu::Backends) -> egui_wgpu::WgpuConfiguration {
+    use egui_wgpu::wgpu;
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = backends;
+    let device = setup.device_descriptor.clone();
+    setup.device_descriptor = Arc::new(move |adapter| wgpu::DeviceDescriptor {
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        ..device(adapter)
+    });
+    egui_wgpu::WgpuConfiguration {
+        surface: egui_wgpu::SurfaceConfig {
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: Some(2),
+        },
+        wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
+        ..Default::default()
+    }
 }
 fn main() {
     match run() {
