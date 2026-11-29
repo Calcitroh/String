@@ -1,12 +1,14 @@
 use crate::{model::CoverSource, theme::Tint};
-use crossbeam_channel::{Receiver, Sender, bounded};
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use fast_image_resize::{PixelType, ResizeOptions, Resizer, images::Image};
 use image::{DynamicImage, ImageReader, Rgba, RgbaImage, imageops::FilterType};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::VecDeque,
     fs::File,
+    hash::Hasher,
     io::{Cursor, Read, Seek, SeekFrom},
-    sync::Arc,
+    sync::{Arc, Condvar, Mutex},
     thread,
 };
 use windows::{
@@ -43,48 +45,144 @@ impl Size {
             Self::Large => 4,
         }
     }
+    fn upload_cost(self) -> u32 {
+        match self {
+            Self::Row(_) | Self::Small => 1,
+            Self::Medium | Self::Large => 4,
+        }
+    }
 }
+
 #[derive(Clone, Hash, PartialEq, Eq)]
 struct Key {
     source: Arc<CoverSource>,
     size: Size,
     tint: Option<Tint>,
 }
+
+/// Content-based deduplication key derived from raw encoded bytes (or procedural pattern seed)
+/// BEFORE JPEG/PNG decoding and GPU texture upload.
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct ContentKey {
+    hash: u64,
+    crc32: u32,
+    len: u32,
+    is_pattern: bool,
+    size: Size,
+    tint: Option<Tint>,
+}
+
 struct Pixels {
     cover: ColorImage,
     record: Option<ColorImage>,
     ambient: Option<ColorImage>,
 }
+
 #[derive(Clone)]
 pub struct Art {
     pub cover: TextureHandle,
     pub record: Option<TextureHandle>,
     pub ambient: Option<TextureHandle>,
 }
+
+enum DedupStatus {
+    InFlight(Vec<(u64, Key)>),
+    Ready,
+}
+
+enum ReadyItem {
+    Decoded {
+        epoch: u64,
+        key: Key,
+        content: ContentKey,
+        pixels: Pixels,
+    },
+    Alias {
+        epoch: u64,
+        key: Key,
+        content: ContentKey,
+    },
+}
+
+const MAX_PENDING_JOBS: usize = 64;
+const UPLOAD_BUDGET_PER_FRAME: u32 = 4;
+
+struct Shared {
+    generation: u64,
+    /// LIFO stack of pending decode requests; oldest entry dropped on overflow.
+    jobs: Vec<(u64, Key)>,
+    dedup: FxHashMap<ContentKey, DedupStatus>,
+    ready: VecDeque<ReadyItem>,
+    closed: bool,
+}
+
+struct SharedQueue {
+    inner: Mutex<Shared>,
+    wake: Condvar,
+}
+
+struct TextureEntry {
+    art: Art,
+    size: Size,
+    refs: usize,
+    last: u64,
+}
+
 pub struct CoverCache {
-    tx: Sender<Key>,
-    rx: Receiver<(Key, Pixels)>,
-    pending: HashSet<Key>,
-    entries: HashMap<Key, (Art, u64)>,
+    shared: Arc<SharedQueue>,
+    pending: FxHashSet<Key>,
+    entries: FxHashMap<Key, (Art, ContentKey, u64)>,
+    textures: FxHashMap<ContentKey, TextureEntry>,
     clock: u64,
     pixels_per_point: f32,
 }
+
+impl Drop for CoverCache {
+    fn drop(&mut self) {
+        let mut s = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+        s.closed = true;
+        s.jobs.clear();
+        self.shared.wake.notify_all();
+    }
+}
+
 impl CoverCache {
     pub fn new(ctx: &Context) -> Self {
-        let (tx, jobs) = bounded::<Key>(48);
-        let (done, rx) = bounded(8);
+        let shared = Arc::new(SharedQueue {
+            inner: Mutex::new(Shared {
+                generation: 0,
+                jobs: Vec::with_capacity(MAX_PENDING_JOBS),
+                dedup: FxHashMap::default(),
+                ready: VecDeque::new(),
+                closed: false,
+            }),
+            wake: Condvar::new(),
+        });
         for _ in 0..2 {
-            let jobs = jobs.clone();
-            let done = done.clone();
+            let shared = Arc::clone(&shared);
             let ctx = ctx.clone();
             thread::spawn(move || {
                 let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
-                while let Ok(key) = jobs.recv() {
-                    let pixels = decode(&key);
-                    if done.send((key, pixels)).is_err() {
-                        break;
+                let mut resizer = Resizer::new();
+                let mut raw_buf = Vec::<u8>::with_capacity(64 * 1024);
+                loop {
+                    let (epoch, key) = {
+                        let mut s = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        while s.jobs.is_empty() && !s.closed {
+                            s = shared.wake.wait(s).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if s.closed {
+                            break;
+                        }
+                        // LIFO: newest visible scroll target decodes first.
+                        match s.jobs.pop() {
+                            Some(job) => job,
+                            None => continue,
+                        }
+                    };
+                    if worker_process(&shared, epoch, key, &mut resizer, &mut raw_buf) {
+                        ctx.request_repaint();
                     }
-                    ctx.request_repaint();
                 }
                 if initialized {
                     unsafe { RoUninitialize() }
@@ -92,46 +190,173 @@ impl CoverCache {
             });
         }
         Self {
-            tx,
-            rx,
-            pending: HashSet::new(),
-            entries: HashMap::new(),
+            shared,
+            pending: FxHashSet::default(),
+            entries: FxHashMap::default(),
+            textures: FxHashMap::default(),
             clock: 0,
             pixels_per_point: ctx.pixels_per_point(),
         }
     }
+
     /// Once per frame. `clock` counts frames, so a cover drawn this frame or the last one is never evicted: a screen
     /// showing more covers than the limit grows the cache instead of thrashing it (decode, evict, decode again).
     pub fn poll(&mut self, ctx: &Context) {
         self.pixels_per_point = ctx.pixels_per_point();
         self.clock += 1;
-        for (key, pixels) in self.rx.try_iter() {
-            self.pending.remove(&key);
-            let upload = |p| ctx.load_texture("cover", p, TextureOptions::LINEAR);
-            let art = Art {
-                cover: upload(pixels.cover),
-                record: pixels.record.map(upload),
-                ambient: pixels.ambient.map(upload),
-            };
-            let recent = self.clock.saturating_sub(1);
-            // All row resolutions share one budget, including rows from a previous display scale.
-            let class = std::mem::discriminant(&key.size);
-            let same_class = |k: &Key| std::mem::discriminant(&k.size) == class;
-            while self.entries.keys().filter(|k| same_class(k)).count() >= key.size.limit() {
-                let Some(old) = self
-                    .entries
-                    .iter()
-                    .filter(|(k, (_, used))| same_class(k) && *used < recent)
-                    .min_by_key(|(_, (_, used))| *used)
-                    .map(|(k, _)| k.clone())
-                else {
+        let mut budget = UPLOAD_BUDGET_PER_FRAME;
+        let mut uploads_done = 0u32;
+        let mut evicted_contents: Vec<ContentKey> = Vec::new();
+        let mut requeue: Vec<Key> = Vec::new();
+
+        loop {
+            let (item, current_gen) = {
+                let mut s = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(front) = s.ready.front() else {
                     break;
                 };
-                self.entries.remove(&old);
+                if let ReadyItem::Decoded { key, .. } = front {
+                    let cost = key.size.upload_cost();
+                    if uploads_done > 0 && cost > budget {
+                        ctx.request_repaint();
+                        break;
+                    }
+                }
+                let item = s.ready.pop_front().unwrap();
+                let current_gen = s.generation;
+                (item, current_gen)
+            };
+
+            match item {
+                ReadyItem::Decoded {
+                    epoch,
+                    key,
+                    content,
+                    pixels,
+                } => {
+                    if epoch != current_gen {
+                        continue;
+                    }
+                    self.pending.remove(&key);
+                    let art = if let Some(existing) = self.textures.get_mut(&content) {
+                        existing.refs += 1;
+                        existing.last = self.clock;
+                        existing.art.clone()
+                    } else {
+                        let cost = key.size.upload_cost();
+                        uploads_done += 1;
+                        budget = budget.saturating_sub(cost);
+                        let upload = |p| ctx.load_texture("cover", p, TextureOptions::LINEAR);
+                        let art = Art {
+                            cover: upload(pixels.cover),
+                            record: pixels.record.map(upload),
+                            ambient: pixels.ambient.map(upload),
+                        };
+                        self.textures.insert(
+                            content,
+                            TextureEntry {
+                                art: art.clone(),
+                                size: key.size,
+                                refs: 1,
+                                last: self.clock,
+                            },
+                        );
+                        art
+                    };
+                    self.insert_entry(key.clone(), art, content, &mut evicted_contents);
+                    self.evict_class(key.size, &mut evicted_contents);
+                }
+                ReadyItem::Alias {
+                    epoch,
+                    key,
+                    content,
+                } => {
+                    if epoch != current_gen {
+                        continue;
+                    }
+                    self.pending.remove(&key);
+                    if let Some(existing) = self.textures.get_mut(&content) {
+                        existing.refs += 1;
+                        existing.last = self.clock;
+                        let art = existing.art.clone();
+                        self.insert_entry(key, art, content, &mut evicted_contents);
+                    } else {
+                        // Evicted between worker dedup check and poll: re-enqueue once.
+                        requeue.push(key);
+                    }
+                }
             }
-            self.entries.insert(key, (art, self.clock));
+        }
+
+        if !evicted_contents.is_empty() || !requeue.is_empty() {
+            let mut s = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+            for cid in evicted_contents {
+                if !self.textures.contains_key(&cid) {
+                    s.dedup.remove(&cid);
+                }
+            }
+            let epoch = s.generation;
+            let mut notified = false;
+            for key in requeue {
+                if self.pending.insert(key.clone()) {
+                    if s.jobs.len() >= MAX_PENDING_JOBS {
+                        let (_, dropped) = s.jobs.remove(0);
+                        self.pending.remove(&dropped);
+                    }
+                    s.jobs.push((epoch, key));
+                    notified = true;
+                }
+            }
+            if notified {
+                self.shared.wake.notify_one();
+            }
         }
     }
+
+    fn insert_entry(
+        &mut self,
+        key: Key,
+        art: Art,
+        content: ContentKey,
+        evicted: &mut Vec<ContentKey>,
+    ) {
+        if let Some((_, old_cid, _)) = self.entries.insert(key, (art, content, self.clock)) {
+            if let Some(old) = self.textures.get_mut(&old_cid) {
+                old.refs = old.refs.saturating_sub(1);
+                if old.refs == 0 {
+                    self.textures.remove(&old_cid);
+                    evicted.push(old_cid);
+                }
+            }
+        }
+    }
+
+    fn evict_class(&mut self, size: Size, evicted: &mut Vec<ContentKey>) {
+        let recent = self.clock.saturating_sub(1);
+        let class = std::mem::discriminant(&size);
+        let same_class = |sz: Size| std::mem::discriminant(&sz) == class;
+        while self
+            .textures
+            .values()
+            .filter(|t| same_class(t.size))
+            .count()
+            > size.limit()
+        {
+            let Some(old_cid) = self
+                .textures
+                .iter()
+                .filter(|(_, t)| same_class(t.size) && t.last < recent)
+                .min_by_key(|(_, t)| t.last)
+                .map(|(&cid, _)| cid)
+            else {
+                break;
+            };
+            self.textures.remove(&old_cid);
+            self.entries.retain(|_, (_, cid, _)| *cid != old_cid);
+            evicted.push(old_cid);
+        }
+    }
+
     pub fn row_size(&self, points: f32) -> Size {
         let pixels = points * self.pixels_per_point;
         let edge = [16, 20, 24, 32, 40, 48, 60, 72, 80, 96, 120, 160]
@@ -140,6 +365,7 @@ impl CoverCache {
             .unwrap_or(192);
         Size::Row(edge)
     }
+
     pub fn get_row(
         &mut self,
         source: &Arc<CoverSource>,
@@ -148,6 +374,7 @@ impl CoverCache {
     ) -> Option<Art> {
         self.get(source, self.row_size(points), tint)
     }
+
     pub fn get(
         &mut self,
         source: &Arc<CoverSource>,
@@ -159,19 +386,272 @@ impl CoverCache {
             size,
             tint,
         };
-        if let Some((art, last)) = self.entries.get_mut(&key) {
+        if let Some((art, cid, last)) = self.entries.get_mut(&key) {
             *last = self.clock;
+            if let Some(tex) = self.textures.get_mut(cid) {
+                tex.last = self.clock;
+            }
             return Some(art.clone());
         }
-        if !self.pending.contains(&key) && self.tx.try_send(key.clone()).is_ok() {
+        if !self.pending.contains(&key) {
+            let mut s = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if s.jobs.len() >= MAX_PENDING_JOBS {
+                let (_, dropped) = s.jobs.remove(0);
+                self.pending.remove(&dropped);
+            }
+            let epoch = s.generation;
+            s.jobs.push((epoch, key.clone()));
             self.pending.insert(key);
+            self.shared.wake.notify_one();
         }
         None
     }
+
     pub fn clear(&mut self) {
+        {
+            let mut s = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+            s.generation = s.generation.wrapping_add(1);
+            s.jobs.clear();
+            s.ready.clear();
+            s.dedup.clear();
+        }
+        self.pending.clear();
         self.entries.clear();
+        self.textures.clear();
     }
 }
+
+fn hash_bytes(bytes: &[u8]) -> (u64, u32) {
+    let crc = crc32fast::hash(bytes);
+    let mut h = FxHasher::default();
+    h.write(bytes);
+    (h.finish(), crc)
+}
+
+fn content_key_bytes(bytes: &[u8], size: Size, tint: Option<Tint>) -> ContentKey {
+    let (hash, crc32) = hash_bytes(bytes);
+    ContentKey {
+        hash,
+        crc32,
+        len: bytes.len().min(u32::MAX as usize) as u32,
+        is_pattern: false,
+        size,
+        tint,
+    }
+}
+
+fn content_key_pattern(seed: &str, size: Size, tint: Option<Tint>) -> ContentKey {
+    let (hash, crc32) = hash_bytes(seed.as_bytes());
+    ContentKey {
+        hash,
+        crc32,
+        len: seed.len().min(u32::MAX as usize) as u32,
+        is_pattern: true,
+        size,
+        tint,
+    }
+}
+
+enum Claim {
+    AlreadyHandled(bool),
+    Decode,
+    Stale,
+}
+
+fn try_claim(shared: &SharedQueue, epoch: u64, key: &Key, content: ContentKey) -> Claim {
+    let mut s = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+    if epoch != s.generation {
+        return Claim::Stale;
+    }
+    match s.dedup.get_mut(&content) {
+        Some(DedupStatus::Ready) => {
+            s.ready.push_back(ReadyItem::Alias {
+                epoch,
+                key: key.clone(),
+                content,
+            });
+            Claim::AlreadyHandled(true)
+        }
+        Some(DedupStatus::InFlight(waiters)) => {
+            waiters.push((epoch, key.clone()));
+            Claim::AlreadyHandled(false)
+        }
+        None => {
+            s.dedup.insert(content, DedupStatus::InFlight(Vec::new()));
+            Claim::Decode
+        }
+    }
+}
+
+fn finish_decoded(
+    shared: &SharedQueue,
+    epoch: u64,
+    key: Key,
+    content: ContentKey,
+    pixels: Pixels,
+) -> bool {
+    let mut s = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+    if epoch != s.generation {
+        if matches!(s.dedup.get(&content), Some(DedupStatus::InFlight(_))) {
+            s.dedup.remove(&content);
+        }
+        return false;
+    }
+    let prev = s.dedup.insert(content, DedupStatus::Ready);
+    s.ready.push_back(ReadyItem::Decoded {
+        epoch,
+        key,
+        content,
+        pixels,
+    });
+    if let Some(DedupStatus::InFlight(waiters)) = prev {
+        for (wgen, wkey) in waiters {
+            if wgen == s.generation {
+                s.ready.push_back(ReadyItem::Alias {
+                    epoch: wgen,
+                    key: wkey,
+                    content,
+                });
+            }
+        }
+    }
+    true
+}
+
+fn abort_claim(shared: &SharedQueue, content: ContentKey) {
+    let mut s = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(DedupStatus::InFlight(waiters)) = s.dedup.remove(&content) {
+        let cur_gen = s.generation;
+        for (wgen, wkey) in waiters {
+            if wgen == cur_gen {
+                s.jobs.push((wgen, wkey));
+            }
+        }
+        if !s.jobs.is_empty() {
+            shared.wake.notify_all();
+        }
+    }
+}
+
+fn read_file_bytes(path: &str, buf: &mut Vec<u8>) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    buf.clear();
+    let Ok(f) = File::open(path) else {
+        return false;
+    };
+    f.take(32 * 1024 * 1024).read_to_end(buf).is_ok() && !buf.is_empty()
+}
+
+fn read_embedded_offset(s: &CoverSource, buf: &mut Vec<u8>) -> bool {
+    if s.embedded.is_empty() {
+        return false;
+    }
+    let Some((off, n)) = s.offset else {
+        return false;
+    };
+    if n == 0 || n > 32 * 1024 * 1024 {
+        return false;
+    }
+    buf.clear();
+    let Ok(mut f) = File::open(&s.embedded) else {
+        return false;
+    };
+    if f.seek(SeekFrom::Start(off)).is_err() {
+        return false;
+    }
+    f.take(n).read_to_end(buf).is_ok() && !buf.is_empty()
+}
+
+fn decode_raw_bytes(bytes: &[u8]) -> Option<DynamicImage> {
+    ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()
+}
+
+/// Attempts a raw-byte candidate with pre-decode content deduplication.
+/// Returns `Some(needs_repaint)` if this job is now resolved (dedup hit, in-flight waiter, stale, or decoded),
+/// or `None` if this candidate failed to decode and the next fallback should be tried.
+fn try_bytes_candidate(
+    shared: &SharedQueue,
+    epoch: u64,
+    key: &Key,
+    bytes: &[u8],
+    resizer: &mut Resizer,
+) -> Option<bool> {
+    let content = content_key_bytes(bytes, key.size, key.tint);
+    match try_claim(shared, epoch, key, content) {
+        Claim::Stale => return Some(false),
+        Claim::AlreadyHandled(repaint) => return Some(repaint),
+        Claim::Decode => {}
+    }
+    let Some(img) = decode_raw_bytes(bytes) else {
+        abort_claim(shared, content);
+        return None;
+    };
+    let pixels = process_image(img, key.size, key.tint, resizer);
+    Some(finish_decoded(shared, epoch, key.clone(), content, pixels))
+}
+
+fn worker_process(
+    shared: &SharedQueue,
+    epoch: u64,
+    key: Key,
+    resizer: &mut Resizer,
+    buf: &mut Vec<u8>,
+) -> bool {
+    let px = key.size.px();
+    let s = &key.source;
+
+    // 1. Explicit art file
+    if read_file_bytes(&s.file, buf)
+        && let Some(repaint) = try_bytes_candidate(shared, epoch, &key, buf, resizer)
+    {
+        return repaint;
+    }
+
+    // 2. Embedded artwork: fast byte-offset range first, then tag reader, then WinRT thumbnail
+    if !s.embedded.is_empty() {
+        if read_embedded_offset(s, buf)
+            && let Some(repaint) = try_bytes_candidate(shared, epoch, &key, buf, resizer)
+        {
+            return repaint;
+        }
+        if let Ok(Some(bytes)) = string_core::tags::picture(std::path::Path::new(&s.embedded))
+            && let Some(repaint) = try_bytes_candidate(shared, epoch, &key, &bytes, resizer)
+        {
+            return repaint;
+        }
+        if let Some(bytes) = win_thumbnail(&s.embedded, px)
+            && let Some(repaint) = try_bytes_candidate(shared, epoch, &key, &bytes, resizer)
+        {
+            return repaint;
+        }
+    }
+
+    // 3. Folder fallback image (cover.jpg, folder.jpg, etc.)
+    if read_file_bytes(&s.fallback, buf)
+        && let Some(repaint) = try_bytes_candidate(shared, epoch, &key, buf, resizer)
+    {
+        return repaint;
+    }
+
+    // 4. Procedural pattern fallback (also deduplicated by seed + size + tint)
+    let content = content_key_pattern(&s.seed, key.size, key.tint);
+    match try_claim(shared, epoch, &key, content) {
+        Claim::Stale => false,
+        Claim::AlreadyHandled(repaint) => repaint,
+        Claim::Decode => {
+            let img = pattern(&s.seed);
+            let pixels = process_image(img, key.size, key.tint, resizer);
+            finish_decoded(shared, epoch, key, content, pixels)
+        }
+    }
+}
+
 fn win_thumbnail(path: &str, px: u32) -> Option<Vec<u8>> {
     let f = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))
         .ok()?
@@ -194,13 +674,11 @@ fn win_thumbnail(path: &str, px: u32) -> Option<Vec<u8>> {
     r.ReadBytes(&mut bytes).ok()?;
     Some(bytes)
 }
+
 fn image_bytes(bytes: Vec<u8>) -> Option<DynamicImage> {
-    ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()
+    decode_raw_bytes(&bytes)
 }
+
 fn file_image(path: &str) -> Option<DynamicImage> {
     if path.is_empty() {
         return None;
@@ -212,6 +690,7 @@ fn file_image(path: &str) -> Option<DynamicImage> {
         .decode()
         .ok()
 }
+
 fn embedded(s: &CoverSource, px: u32) -> Option<DynamicImage> {
     if s.embedded.is_empty() {
         return None;
@@ -227,14 +706,13 @@ fn embedded(s: &CoverSource, px: u32) -> Option<DynamicImage> {
             return Some(im);
         }
     }
-    // Opus and Ogg songs (the picture is base64 inside a comment) and anything the offsets missed; Windows' own
-    // thumbnail last, since it has no reader for Opus covers.
     string_core::tags::picture(std::path::Path::new(&s.embedded))
         .ok()
         .flatten()
         .and_then(image_bytes)
         .or_else(|| win_thumbnail(&s.embedded, px).and_then(image_bytes))
 }
+
 fn pattern(seed: &str) -> DynamicImage {
     let h = seed
         .encode_utf16()
@@ -259,19 +737,26 @@ fn pattern(seed: &str) -> DynamicImage {
         Rgba([v, v, v + 1, 255])
     }))
 }
+
 fn color(im: &RgbaImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([im.width() as usize, im.height() as usize], im.as_raw())
 }
+
 pub(crate) fn source_image(s: &CoverSource, px: u32) -> DynamicImage {
     file_image(&s.file)
         .or_else(|| embedded(s, px))
         .or_else(|| file_image(&s.fallback))
         .unwrap_or_else(|| pattern(&s.seed))
 }
-fn decode(key: &Key) -> Pixels {
-    let px = key.size.px();
-    let input = source_image(&key.source, px).into_rgba8();
-    use fast_image_resize::{PixelType, ResizeOptions, Resizer, images::Image};
+
+fn process_image(
+    source: DynamicImage,
+    size: Size,
+    tint: Option<Tint>,
+    resizer: &mut Resizer,
+) -> Pixels {
+    let px = size.px();
+    let input = source.into_rgba8();
     let src = Image::from_vec_u8(
         input.width(),
         input.height(),
@@ -280,7 +765,7 @@ fn decode(key: &Key) -> Pixels {
     )
     .expect("RGBA source buffer");
     let mut dst = Image::new(px, px, PixelType::U8x4);
-    Resizer::new()
+    resizer
         .resize(
             &src,
             &mut dst,
@@ -288,7 +773,7 @@ fn decode(key: &Key) -> Pixels {
         )
         .expect("matching RGBA formats");
     let mut im = RgbaImage::from_raw(px, px, dst.into_vec()).expect("RGBA thumbnail buffer");
-    if let Some(tint) = key.tint {
+    if let Some(tint) = tint {
         let [r, g, b] = tint.rgb();
         for p in im.pixels_mut() {
             let v = (0.213 * p[0] as f32 + 0.715 * p[1] as f32 + 0.072 * p[2] as f32) / 242.;
@@ -305,7 +790,7 @@ fn decode(key: &Key) -> Pixels {
         record: None,
         ambient: None,
     };
-    if key.size == Size::Large {
+    if size == Size::Large {
         let mut bg = image::imageops::blur(
             &image::imageops::resize(&im, 160, 96, FilterType::Triangle),
             13.,
@@ -359,5 +844,48 @@ mod tests {
             assert_eq!(covers.row_size(38.).px(), song);
             assert_eq!(covers.row_size(36.).px(), queue);
         }
+    }
+
+    #[test]
+    fn identical_cover_bytes_share_one_gpu_texture() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = RgbaImage::from_pixel(16, 16, Rgba([120, 40, 200, 255]));
+        let path_a = dir.path().join("a.png");
+        let path_b = dir.path().join("b.png");
+        img.save(&path_a).unwrap();
+        img.save(&path_b).unwrap();
+
+        let src_a = Arc::new(CoverSource {
+            file: path_a.to_string_lossy().into_owned(),
+            seed: "a".into(),
+            ..Default::default()
+        });
+        let src_b = Arc::new(CoverSource {
+            file: path_b.to_string_lossy().into_owned(),
+            seed: "b".into(),
+            ..Default::default()
+        });
+        let ctx = Context::default();
+        let mut covers = CoverCache::new(&ctx);
+        assert!(covers.get(&src_a, Size::Row(40), None).is_none());
+        assert!(covers.get(&src_b, Size::Row(40), None).is_none());
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (mut art_a, mut art_b) = (None, None);
+        while (art_a.is_none() || art_b.is_none()) && std::time::Instant::now() < deadline {
+            covers.poll(&ctx);
+            art_a = covers.get(&src_a, Size::Row(40), None);
+            art_b = covers.get(&src_b, Size::Row(40), None);
+            thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let a = art_a.expect("cover a loaded");
+        let b = art_b.expect("cover b loaded");
+        assert_eq!(
+            a.cover.id(),
+            b.cover.id(),
+            "identical bytes must share one TextureHandle"
+        );
+        assert_eq!(covers.textures.len(), 1);
+        assert_eq!(covers.entries.len(), 2);
     }
 }

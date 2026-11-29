@@ -15,22 +15,30 @@ static GLYPHS: LazyLock<HashMap<String, Vec<Path>>> = LazyLock::new(|| {
 pub fn draw(p: &Painter, rect: Rect, name: &str, ink: Color32) {
     let scale = rect.size().min_elem() / 24.;
     let o = rect.center() - egui::Vec2::splat(12. * scale);
+    let at = |[x, y]: [f32; 2]| pos2(o.x + x * scale, o.y + y * scale);
     for path in GLYPHS.get(name).unwrap_or(&GLYPHS["box"]) {
-        let points: Vec<_> = path
-            .points
-            .iter()
-            .map(|[x, y]| pos2(o.x + x * scale, o.y + y * scale))
-            .collect();
-        let stroke = Stroke::new(path.width * scale, ink);
-        if points.len() < 2 {
+        if path.points.len() < 2 {
             continue;
         }
+        let stroke = Stroke::new(path.width * scale, ink);
+        // most strokes are one segment or a dot: drawn without collecting their points first
+        if let [a, b] = path.points[..]
+            && !path.fill
+            && !path.closed
+        {
+            let (a, b) = (at(a), at(b));
+            if a.distance(b) < 0.1 {
+                p.circle_filled(a, stroke.width * 0.5, ink);
+            } else {
+                p.line_segment([a, b], stroke);
+            }
+            continue;
+        }
+        let points: Vec<_> = path.points.iter().map(|&q| at(q)).collect();
         if path.fill {
             p.add(Shape::convex_polygon(points, ink, Stroke::NONE));
         } else if path.closed {
             p.add(Shape::closed_line(points, stroke));
-        } else if points.len() == 2 && points[0].distance(points[1]) < 0.1 {
-            p.circle_filled(points[0], stroke.width * 0.5, ink);
         } else {
             p.add(Shape::line(points, stroke));
         }

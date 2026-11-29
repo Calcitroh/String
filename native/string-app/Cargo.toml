@@ -31,6 +31,8 @@ crossbeam-channel = "0"
 fast_image_resize = "*"
 zip = { version = "*", default-features = false, features = ["deflate"] }
 mimalloc = { version = "0.1", default-features = false }
+rustc-hash = "2"
+crc32fast = "1"
 
 [dev-dependencies]
 string-extras = { path = "../string-extras", features = ["test-feed"] }

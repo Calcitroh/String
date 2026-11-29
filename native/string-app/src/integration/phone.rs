@@ -146,6 +146,15 @@ impl Phone {
             let root = self.root.clone();
             store.with_profile(move |profile| {
                 let db = db.unwrap_or_else(phone::database_path);
+                // No Navidrome, and Stats already knows: nothing to import or say, so no staging copy of the library
+                // and no state.json write every five minutes.
+                if matches!(db.try_exists(), Ok(false)) && told_missing(&shared.lock().unwrap()) {
+                    let _ = tx.send(Ok(Some(Imported {
+                        report: SyncResult::default(),
+                        backup_warning: None,
+                    })));
+                    return;
+                }
                 let _ = tx.send(import(profile, &shared, &root, |stage| {
                     phone::sync(stage, &db)
                 }));
@@ -156,6 +165,13 @@ impl Phone {
         }
         error
     }
+}
+
+/// The last check found no Navidrome and couldn't fail to read one: another check without a database would write
+/// the same (only its time, which Stats shows just while a Navidrome is found or a read failed).
+fn told_missing(s: &Session) -> bool {
+    let phone = s.field("phone");
+    phone["found"] == false && phone["error"].as_str().is_none_or(str::is_empty)
 }
 
 pub(crate) struct Heard(Track, f64, NaiveDateTime);
@@ -391,5 +407,28 @@ mod tests {
         assert!(p.due(start + STARTUP_DELAY, true, false));
         assert!(!p.due(start + SYNC_INTERVAL + STARTUP_DELAY, false, false));
         assert!(p.due(start + SYNC_INTERVAL + STARTUP_DELAY, true, false));
+    }
+
+    #[test]
+    fn a_missing_navidrome_is_checked_in_full_until_stats_knows() {
+        let mut s = Session::new(Default::default(), Default::default(), Default::default());
+        assert!(!told_missing(&s), "never checked");
+        s.set_field("phone", serde_json::json!({"found": true, "error": ""}));
+        assert!(!told_missing(&s), "was found: it has to be told it's gone");
+        s.set_field(
+            "phone",
+            serde_json::json!({"found": false, "error": "locked"}),
+        );
+        assert!(
+            !told_missing(&s),
+            "a read failed: the error has to be cleared"
+        );
+        s.set_field("phone", serde_json::json!({"found": false, "error": ""}));
+        assert!(told_missing(&s));
+        s.set_field(
+            "phone",
+            serde_json::json!({"found": false, "after": 0, "plays": 0}),
+        );
+        assert!(told_missing(&s));
     }
 }

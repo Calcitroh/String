@@ -280,6 +280,8 @@ struct Worker<F> {
     wake: Sender<Msg>,
     on_event: F,
     now: Option<NowPlaying>,
+    /// What plays changed, or a cover came in, since the activity was last built.
+    changed: bool,
     covers: Covers,
     status: Option<Event>,
 }
@@ -293,6 +295,7 @@ impl<F: FnMut(Event)> Worker<F> {
             wake,
             on_event,
             now: None,
+            changed: false,
             covers,
             status: None,
         }
@@ -370,6 +373,10 @@ impl<F: FnMut(Event)> Worker<F> {
         let mut sent: Option<Option<String>> = None; // the activity last sent (None: nothing yet this connection)
         let mut said: Option<Sent> = None;
         let mut last_send: Option<Instant> = None;
+        // the activity as last built: made again when what plays changed, a cover came in, a song's time is up, or a
+        // second has passed (a cover lookup that failed is tried again after a while)
+        let mut built: Option<(Option<Value>, Option<String>, Sent)> = None;
+        let mut built_at = Instant::now();
         loop {
             // Discord's side: answer pings, notice errors and the pipe closing
             match pipe.poll() {
@@ -394,23 +401,36 @@ impl<F: FnMut(Event)> Worker<F> {
                 }
             }
             // ours: the newest state, at most once per interval
-            let (activity, summary) = self.build();
-            let text = activity.as_ref().map(Value::to_string);
+            let time_up = self
+                .now
+                .as_ref()
+                .is_some_and(|n| n.playing && n.ends_at > 0 && unix_ms() >= n.ends_at);
+            if std::mem::take(&mut self.changed)
+                || time_up
+                || built.is_none()
+                || built_at.elapsed() >= Duration::from_secs(1)
+            {
+                let (activity, summary) = self.build();
+                let text = activity.as_ref().map(Value::to_string);
+                built = Some((activity, text, summary));
+                built_at = Instant::now();
+            }
+            let (activity, text, summary) = built.as_ref().expect("built above");
             let due = last_send.is_none_or(|t| t.elapsed() >= self.o.min_interval);
-            if sent.as_ref() != Some(&text) && due {
+            if sent.as_ref() != Some(text) && due {
                 let mut args = json!({ "pid": std::process::id() });
                 if let Some(a) = activity {
-                    args["activity"] = a;
+                    args["activity"] = a.clone();
                 }
                 let message = json!({ "cmd": "SET_ACTIVITY", "args": args, "nonce": nonce() });
                 if pipe.send(ipc::FRAME, &message.to_string()).is_err() {
                     return End::Closed;
                 }
-                sent = Some(text);
+                sent = Some(text.clone());
                 last_send = Some(Instant::now());
-                if said.as_ref() != Some(&summary) {
+                if said.as_ref() != Some(summary) {
                     said = Some(summary.clone());
-                    (self.on_event)(Event::Sent(summary));
+                    (self.on_event)(Event::Sent(summary.clone()));
                 }
             }
             if self.wait(TICK) {
@@ -428,14 +448,19 @@ impl<F: FnMut(Event)> Worker<F> {
         })
     }
 
-    /// Waits up to `d` for a message, keeping up with what plays; true when told to stop.
+    /// Waits up to `d` for a message, keeping up with what plays (and noting a change); true when told to stop.
     fn wait(&mut self, d: Duration) -> bool {
         match self.rx.recv_timeout(d) {
             Ok(Msg::Set(now)) => {
+                self.changed |= self.now != now;
                 self.now = now;
                 false
             }
-            Ok(Msg::Wake) | Err(RecvTimeoutError::Timeout) => false,
+            Ok(Msg::Wake) => {
+                self.changed = true;
+                false
+            }
+            Err(RecvTimeoutError::Timeout) => false,
             Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => true,
         }
     }

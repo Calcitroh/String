@@ -269,7 +269,8 @@ at a time.
 - `string-audio`: decoding (Symphonia), the two decks, gapless and crossfade, loops, the output device.
 - `string-lyrics`: lyrics (.lrc, the song's own, LRCLIB) and translation through Ollama.
 - `string-extras`: duplicates, Edit info (writing tags), phone listening from Navidrome, and updates (the same feed and
-  key as the web version).
+  key as the web version). Without a Navidrome database, once a check has told Stats so (`phone.found` false, no
+  error), the next checks stop there: no staging copy of the library, no state.json write every five minutes.
 - Installed copies check for a release one minute after startup and every six hours thereafter when the daily switch
   is on and the last successful check was at least 24 hours ago. Manual and automatic checks share the worker.
   Both save `update.at` in epoch milliseconds. A quiet check announces each new version once using `update.told`.
@@ -280,7 +281,9 @@ at a time.
   client also supports automatic proxy discovery and configuration scripts (WPAD/PAC). On a PAC-only network,
   the native client connects directly unless an environment proxy is configured.
 - `string-platform`: Windows: one instance, media keys and taskbar buttons, Discord, files and the Recycle Bin,
-  backups, the error log.
+  backups, the error log. The Discord thread looks at the pipe ten times a second but builds the activity again only
+  when what plays changed, a cover came in, a song's time is up, or a second has passed (a failed cover lookup is
+  tried again after 30 s).
 - **Your own cover server** (Settings → Discord): Discord only shows pictures on the web, so a person can run
   `tools\cover-server` (a Cloudflare Worker with a KV namespace; `node tests\test-cover-server.js` checks it) and give
   String its address and upload key. They live in `<data>\cover-server.json` (`string-extras/src/cover_server.rs`),
@@ -351,6 +354,14 @@ at a time.
     can't start the window opens again with Vulkan and OpenGL, and `errors.log` says why. `WGPU_BACKEND` decides alone
     when it's set. In a self-test, `STRING_SMOKE_GRAPHICS=no-dx12` makes the first try fail, to check the way back.
   - The allocator is mimalloc: scanning, loading and drawing make many small, short-lived allocations.
+  - **Covers** (`ui\covers.rs`): two workers take the newest request first (a stack of at most 64; the oldest is
+    dropped and asked for again if it's still in view), so a fast scroll fills what's on screen first. A picture's
+    bytes are hashed before decoding: the same picture in another file (an album's songs carrying the same cover) is
+    decoded and uploaded once, and its rows share one texture; the cache's limits count textures. At most four small
+    covers' worth (a big one counts four) are uploaded per frame, so a burst never stalls one.
+  - Now Playing's record (`viz.rs`) works out its fixed geometry once: the circle's directions, the wobble's sines,
+    the meshes' triangle lists, and the sleeve's shadow until the record moves or changes size. The ticks and sparks
+    stay egui's own lines and circles: their soft edges keep the slowly turning ticks from shimmering.
 
 The `dist` profile is what people run: `tools\release-native.ps1` builds with it, and so should the String used day
 to day (`target\dist\String.exe`). It optimises the whole program at once (fat LTO, one codegen unit): a smaller
