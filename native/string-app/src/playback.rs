@@ -66,10 +66,13 @@ impl<T: std::borrow::Borrow<Player>> Transport for T {
 }
 
 pub type Shared = Arc<Mutex<Session>>;
-/// The song in the queue when a preview began: where it was, and whether it was playing.
+/// The song in the queue when a preview began: which, where it was, whether it was playing, and whether this play
+/// was already counted.
 struct Previewed {
+    id: Option<String>,
     position: f64,
     was_playing: bool,
+    counted: bool,
 }
 
 pub struct Session {
@@ -471,8 +474,10 @@ impl Session {
     pub fn preview(&mut self, p: &impl Transport, id: &str, from: f64, was_playing: bool) {
         if self.preview.is_none() {
             self.preview = Some(Previewed {
+                id: self.state.queue.current().map(str::to_owned),
                 position: self.state.queue.pos(),
                 was_playing,
+                counted: self.counted,
             });
         }
         let key = self.key();
@@ -480,11 +485,18 @@ impl Session {
             p.play_track(track, from);
         }
     }
-    /// Back to what was playing before the previews: the same song at the same place, playing or paused as it was.
+    /// Back to what was playing before the previews: the same song at the same place, playing or paused as it was,
+    /// its play still counted if it was. A queue that moved on to another song meanwhile keeps that song's own place.
     pub fn end_preview(&mut self, p: &impl Transport) {
         if let Some(before) = self.preview.take() {
-            self.state.queue.seek(before.position);
-            self.load_current(p, before.was_playing, before.position);
+            if before.id.as_deref() == self.state.queue.current() {
+                self.state.queue.seek(before.position);
+                self.load_current(p, before.was_playing, before.position);
+                self.counted = before.counted;
+            } else {
+                let pos = self.state.queue.pos();
+                self.load_current(p, before.was_playing, pos);
+            }
         }
     }
     /// The person chose something to play during the previews: keep it, put nothing back.
@@ -495,7 +507,8 @@ impl Session {
         self.preview.is_some()
     }
     pub fn load_current(&mut self, p: &impl Transport, start: bool, pos: f64) {
-
+        // The queue's song takes the sound back (a media key, a pick, the recap closing): no preview to put back.
+        self.preview = None;
         self.pending = None;
         self.superseded = None;
         self.active = self.key();
@@ -519,17 +532,20 @@ impl Session {
             p.stop()
         }
     }
-    pub fn play_ids(&mut self, p: &impl Transport, ids: &[String], index: isize, ctx: Value) {
-        if self.state.play_ids(
+    /// Play these songs from `index`; false when none of them can play, and nothing changed.
+    pub fn play_ids(&mut self, p: &impl Transport, ids: &[String], index: isize, ctx: Value) -> bool {
+        let started = self.state.play_ids(
             ids,
             index,
             ctx,
             &self.models.catalog,
             Local::now().timestamp_millis(),
-        ) {
+        );
+        if started {
             self.state_dirty = true;
             self.load_current(p, true, 0.);
         }
+        started
     }
     pub fn toggle(&mut self, p: &impl Transport) {
         if self.active != 0 && self.current().is_some() {
@@ -964,8 +980,11 @@ impl Host for QueueHost {
             }
             Event::Stopped => {
                 s.invalidate_plan();
-                s.state.queue.seek(0.);
-                s.state_dirty = true;
+                // a preview ending (or missing) stops only the preview: the queue's song keeps its place
+                if s.preview.is_none() {
+                    s.state.queue.seek(0.);
+                    s.state_dirty = true;
+                }
             }
             _ => {}
         }
@@ -1124,6 +1143,61 @@ mod player_tests {
         s.preview(&p, "a.wav", 10., false);
         s.end_preview(&p);
         assert_eq!(p.take(), ["play a.wav 10", "stop"]);
+    }
+
+    #[test]
+    fn a_preview_keeps_the_play_already_counted() {
+        let mut s = session(&["a.wav", "b.wav"]);
+        select(&mut s, &["a.wav"], 0);
+        s.counted = true;
+        let p = Calls::default();
+        s.preview(&p, "b.wav", 60., true);
+        s.end_preview(&p);
+        assert!(s.counted, "closing the recap doesn't count the same play again");
+    }
+
+    #[test]
+    fn a_song_changed_during_the_preview_keeps_its_own_place() {
+        let mut s = session(&["a.wav", "b.wav", "c.wav"]);
+        select(&mut s, &["a.wav", "b.wav"], 0);
+        s.state.queue.seek(90.);
+        let p = Calls::default();
+        s.preview(&p, "c.wav", 30., true);
+        // a media key's Next while the recap is open: that song is the person's choice now
+        s.next(&p);
+        assert_eq!(s.state.queue.current(), Some("b.wav"));
+        assert!(!s.previewing());
+        p.take();
+        s.end_preview(&p);
+        assert!(p.take().is_empty(), "the new song isn't moved to the old one's place");
+    }
+
+    #[test]
+    fn a_preview_stopping_leaves_the_queue_place() {
+        let mut s = session(&["a.wav", "b.wav"]);
+        select(&mut s, &["a.wav"], 0);
+        s.state.queue.seek(75.);
+        s.state_dirty = false;
+        s.preview(&Calls::default(), "b.wav", 60., false);
+        let shared = Arc::new(Mutex::new(s));
+        let mut host = QueueHost {
+            session: shared.clone(),
+            ctx: Context::default(),
+        };
+        // the preview's file was missing, or it played to its end
+        host.event(Event::Stopped);
+        let s = shared.lock().unwrap();
+        assert_eq!(s.state.queue.pos(), 75.);
+        assert!(!s.state_dirty, "nothing to save over the paused song's place");
+    }
+
+    #[test]
+    fn playing_songs_that_cannot_play_says_so() {
+        let mut s = session(&["a.wav"]);
+        s.models.catalog.tracks.get_mut("a.wav").unwrap().unplayable = true;
+        let p = Calls::default();
+        assert!(!s.play_ids(&p, &["a.wav".into()], 0, json!({"kind":"recap","key":"1"})));
+        assert!(p.take().is_empty());
     }
 
     #[test]

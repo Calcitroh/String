@@ -8,6 +8,7 @@ pub mod app;
 #[cfg(test)]
 mod checks;
 pub mod genres;
+pub mod graphics;
 pub mod integration;
 pub mod model;
 pub mod platform;
@@ -237,9 +238,10 @@ fn run() -> Result<i32, Error> {
                     .unwrap_or_default(),
             ),
     );
-    // A window whose graphics can't start fails before the app is made, so the second try still has everything.
+    // A window whose graphics can't start fails before the app is made, so the next try still has everything.
+    let root = args.root.clone();
     let pending = Rc::new(RefCell::new(Some((args, platform, adds, exit))));
-    let open = |backends| {
+    let open = |wgpu_options| {
         let pending = pending.clone();
         eframe::run_native(
             "String",
@@ -248,7 +250,7 @@ fn run() -> Result<i32, Error> {
                 centered: false,
                 persist_window: false,
                 viewport: viewport.clone(),
-                wgpu_options: graphics(backends),
+                wgpu_options,
                 ..Default::default()
             },
             Box::new(move |cc| {
@@ -260,53 +262,39 @@ fn run() -> Result<i32, Error> {
             }),
         )
     };
-    use egui_wgpu::wgpu::Backends;
-    // WGPU_BACKEND, when set, decides alone. A self-test can make DirectX 12 fail to try the way back.
-    let chosen = Backends::from_env();
-    let first = chosen.unwrap_or(
-        if auto && std::env::var_os("STRING_SMOKE_GRAPHICS").is_some_and(|v| v == "no-dx12") {
-            Backends::empty()
-        } else {
-            Backends::DX12
-        },
-    );
-    let mut outcome = open(first);
-    if let Err(eframe::Error::Wgpu(why)) = &outcome
-        && chosen.is_none()
-        && pending.borrow().is_some()
-    {
-        log.write(
-            "graphics",
-            format!("DirectX 12 didn't start ({why}); trying Vulkan and OpenGL"),
-        );
-        outcome = open(Backends::VULKAN | Backends::GL);
-    }
+    // WGPU_BACKEND, when set, decides alone. A self-test can make the first try fail to try the way back.
+    let outcome = if let Some(chosen) = egui_wgpu::wgpu::Backends::from_env() {
+        let mut options = graphics::config(graphics::Try::Dx12Any, None, false);
+        if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
+            setup.instance_descriptor.backends = chosen;
+        }
+        open(options)
+    } else {
+        let broken = auto && std::env::var_os("STRING_SMOKE_GRAPHICS").is_some_and(|v| v == "no-dx12");
+        let tries = graphics::tries(graphics::marked(&root, std::time::SystemTime::now()));
+        let mut outcome = Ok(());
+        for (n, &t) in tries.iter().enumerate() {
+            let watch = (t == graphics::Try::Dx12Card).then(|| graphics::Watch::new(&root, log.clone()));
+            outcome = open(graphics::config(t, watch, broken && n == 0));
+            match &outcome {
+                Err(eframe::Error::Wgpu(why)) if pending.borrow().is_some() => {
+                    if let Some(next) = tries.get(n + 1) {
+                        log.write(
+                            "graphics",
+                            format!("{} didn't start ({why}); trying {}", t.name(), next.name()),
+                        );
+                    }
+                }
+                _ => break,
+            }
+        }
+        outcome
+    };
     outcome.map_err(|e| {
         log.write("startup", &e);
         e.to_string()
     })?;
     Ok(result.load(Ordering::Acquire))
-}
-/// How the window asks for the graphics card. DirectX 12 first: on Windows it opens sooner than Vulkan (what wgpu
-/// picks on its own) and reserves far less memory; a PC where it can't start gets Vulkan or OpenGL. The rest is
-/// egui's own setup (the fastest card, its device limits), with the device told to favour memory over allocation speed.
-fn graphics(backends: egui_wgpu::wgpu::Backends) -> egui_wgpu::WgpuConfiguration {
-    use egui_wgpu::wgpu;
-    let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
-    setup.instance_descriptor.backends = backends;
-    let device = setup.device_descriptor.clone();
-    setup.device_descriptor = Arc::new(move |adapter| wgpu::DeviceDescriptor {
-        memory_hints: wgpu::MemoryHints::MemoryUsage,
-        ..device(adapter)
-    });
-    egui_wgpu::WgpuConfiguration {
-        surface: egui_wgpu::SurfaceConfig {
-            present_mode: wgpu::PresentMode::Fifo,
-            desired_maximum_frame_latency: Some(2),
-        },
-        wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
-        ..Default::default()
-    }
 }
 fn main() {
     match run() {

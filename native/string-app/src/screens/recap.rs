@@ -330,8 +330,10 @@ fn play_from(v: &mut View<'_>, r: &Recap, index: usize) {
         return;
     };
     let ctx = json!({"kind": "recap", "key": r.from.to_string(), "name": "Your week"});
-    chose(v);
-    v.s.play_ids(v.player, &ids, start as isize, ctx);
+    // only a pick that plays ends the previews: songs that can't play leave the recap putting back what was playing
+    if v.s.play_ids(v.player, &ids, start as isize, ctx) {
+        chose(v);
+    }
 }
 /// The person picked a song: it plays on after the recap closes, and the recap stops changing the music.
 fn chose(v: &mut View<'_>) {
@@ -1172,8 +1174,9 @@ fn find(
             None => {
                 let ctx = json!({"kind": "recap", "key": r.from.to_string(), "name": "Your week"});
                 if v.s.models.by_id.contains_key(&track.0) {
-                    chose(v);
-                    v.s.play_ids(v.player, std::slice::from_ref(&track.0), 0, ctx);
+                    if v.s.play_ids(v.player, std::slice::from_ref(&track.0), 0, ctx) {
+                        chose(v);
+                    }
                 }
             }
         }

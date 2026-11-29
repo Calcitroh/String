@@ -227,6 +227,11 @@ impl Transport {
         log: &ErrorLog,
         ctx: &Context,
     ) {
+        // The recap's previews play a song the queue doesn't hold: Windows and Discord keep showing the queue's song as
+        // they last did, rather than its name with the preview's sound, time and covers, until the queue plays again.
+        if s.previewing() {
+            return;
+        }
         let report = |r: io::Result<()>| {
             if let Err(e) = r {
                 log.write("media controls", e);

@@ -89,6 +89,65 @@ fn a_single_by_another_artist_is_not_put_in_an_album_of_its_name() {
 }
 
 #[test]
+fn a_single_still_opens_from_the_key_it_had_before() {
+    let tracks = [
+        flat("Lantern", "Oren", "Lantern"),
+        flat("Rust", "Tide", "Harbor"),
+        flat("Other", "Someone", "Elsewhere"),
+    ];
+    let m = model(&tracks);
+    let single = &m.by_id[&tracks[0].id()].album_key;
+    // 2.1.1 named it after its folder; nothing else in that folder is called "Lantern"
+    let old = format!("lantern\u{1}{}", norm(FLAT));
+    assert_ne!(single, &old);
+    assert_eq!(m.catalog.resolve_album_key(&old), single);
+}
+
+#[test]
+fn a_folder_key_another_album_still_has_stays_with_it() {
+    let tracks = [
+        flat("Quilt", "Mara", "Lantern"),
+        flat("Lantern", "Oren", "Lantern"),
+        flat("Rust", "Tide", "Harbor"),
+    ];
+    let m = model(&tracks);
+    let old = format!("lantern\u{1}{}", norm(FLAT));
+    assert_eq!(m.by_id[&tracks[0].id()].album_key, old);
+    assert_eq!(m.catalog.resolve_album_key(&old), &old);
+}
+
+#[test]
+fn an_untagged_copy_does_not_join_an_album_and_a_compilation() {
+    let tracks = [
+        tagged("1", "Hit", "North", "Greatest Hits", "North"),
+        tagged("2", "Guest Spot", "North", "Greatest Hits", "Various Artists"),
+        tagged("3", "Other Act", "South", "Greatest Hits", "Various Artists"),
+        flat("Loose Copy", "North", "Greatest Hits"),
+        flat("Other", "Someone", "Elsewhere"),
+    ];
+    let m = model(&tracks);
+    assert_eq!(
+        albums(&m, "Greatest Hits"),
+        [vec!["Guest Spot", "Other Act"], vec!["Hit", "Loose Copy"]]
+    );
+}
+
+#[test]
+fn an_untagged_copy_between_two_labels_joins_neither() {
+    let tracks = [
+        tagged("1", "Song A", "North", "Night Score", "Label One"),
+        tagged("2", "Song B", "North", "Night Score", "Label Two"),
+        flat("Loose Copy", "North", "Night Score"),
+        flat("Other", "Someone", "Elsewhere"),
+    ];
+    let m = model(&tracks);
+    assert_eq!(
+        albums(&m, "Night Score"),
+        [["Loose Copy"], ["Song A"], ["Song B"]]
+    );
+}
+
+#[test]
 fn a_title_track_stays_with_its_album() {
     let tracks = [
         // A folder holding one album keeps every song in it together, as before.
@@ -171,10 +230,7 @@ fn copies_of_one_album_in_several_folders_are_one_album() {
         [["Brass", "Copper", "Rain Gauge", "Tin Bell"]]
     );
     assert_eq!(albums(&m, "Milk Moon"), [["Glow", "Slot"]]);
-    assert_eq!(
-        albums(&m, "Glass Tower OST"),
-        [["Paper Road", "Velour"]]
-    );
+    assert_eq!(albums(&m, "Glass Tower OST"), [["Paper Road", "Velour"]]);
     // A shortcut saved with the folder's old key opens the joined album.
     let old = json!({"kind":"album","key":format!("iron garden\u{1}{}", norm(FLAT))});
     assert_eq!(m.context_ids(&old).len(), 4);

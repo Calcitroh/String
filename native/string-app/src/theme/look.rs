@@ -586,6 +586,9 @@ pub(crate) struct Spec {
     pub hi: Vec<Hi>,
     pub brand: Brand,
     pub main: Option<Layer>,
+    /// `#main`'s background picture set to none (`background-image: none`, or a `background` with no picture):
+    /// no picture behind the pages, not even a theme's.
+    pub main_off: bool,
 }
 impl Spec {
     /// The look's tint while String's own is `base`, if a `--hi` of the look's wins over String's own, as the
@@ -978,6 +981,12 @@ pub(crate) fn read(rules: &[Rule]) -> Spec {
         hide_name: name.hidden(),
     };
     spec.main = main.layer();
+    spec.main_off = spec.main.is_none()
+        && main.get("background-image").is_some_and(|v| {
+            split_top(v, b',')
+                .iter()
+                .all(|l| l.trim().eq_ignore_ascii_case("none"))
+        });
     spec
 }
 
@@ -1227,11 +1236,14 @@ pub(crate) fn pick_brand(look: Option<&Spec>, theme: Option<&Spec>) -> Option<So
         None
     }
 }
-/// Who draws the picture behind the pages: the person's look when it has one, else the theme's.
+/// Who draws the picture behind the pages: the person's look when it has one, nobody when it sets none, else the
+/// theme's.
 pub(crate) fn pick_main(look: Option<&Spec>, theme: Option<&Spec>) -> Option<Source> {
     let has = |s: Option<&Spec>| s.is_some_and(|s| s.main.is_some());
     if has(look) {
         Some(Source::Look)
+    } else if look.is_some_and(|s| s.main_off) {
+        None
     } else if has(theme) {
         Some(Source::Theme)
     } else {

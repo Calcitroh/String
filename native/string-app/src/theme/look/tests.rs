@@ -490,6 +490,21 @@ fn own_look_wins_part_by_part() {
 }
 
 #[test]
+fn a_look_can_take_the_theme_picture_away() {
+    let f = forest();
+    for css in [
+        "#main { background-image: none !important }",
+        "#main { background: none }",
+        "#main { background: #101010 }",
+    ] {
+        assert_eq!(pick_main(Some(&spec(css)), Some(&f)), None, "{css}");
+    }
+    // saying nothing about the picture keeps the theme's
+    let sized = spec("#main { background-size: contain }");
+    assert_eq!(pick_main(Some(&sized), Some(&f)), Some(Source::Theme));
+}
+
+#[test]
 fn plain_hi_loses_to_a_theme_tint() {
     let theme = Tint::Theme([91, 170, 231]);
     assert_eq!(spec(":root { --hi: 1 2 3 }").tint_over(theme), None);

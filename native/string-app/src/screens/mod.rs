@@ -254,7 +254,9 @@ fn track_rows(
                 ui::menus::Origin::list(ids.clone(), row, context),
             );
         }
-        Some(Action::Play(i)) => v.s.play_ids(v.player, ids, i as isize, context),
+        Some(Action::Play(i)) => {
+            v.s.play_ids(v.player, ids, i as isize, context);
+        }
         Some(Action::LikeOne(i)) => v.s.toggle_like(&ids[i..=i]),
         Some(Action::Toggle) => v.s.toggle(v.player),
         Some(Action::Album(i)) => v.go(Route::Album(v.s.models.by_id[&ids[i]].album_key.clone())),

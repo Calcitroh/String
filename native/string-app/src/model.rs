@@ -487,14 +487,29 @@ fn join_albums(
             union(&mut up, j, i);
         }
     }
-    // A song with an album artist joins songs without one whose lead artist is its album artist or its own.
+    // A song with an album artist joins songs without one whose lead artist is its album artist or, when no album of
+    // that name is that artist's own, its own lead artist (a label's or a compilation's album). Copies that two
+    // releases with different album artists would both claim join neither, so they never make those releases one.
+    let mut claims: HashMap<(&str, &str), (Vec<usize>, Vec<usize>)> = HashMap::new();
     for (i, e) in entries.iter().enumerate() {
         let Some(album_artist) = &e.album_artist else {
             continue;
         };
-        for lead in [album_artist, &e.lead] {
-            if let Some(&j) = by_lead.get(&(e.name.as_str(), lead.as_str())) {
-                union(&mut up, i, j);
+        let own = (e.name.as_str(), album_artist.as_str());
+        if by_lead.contains_key(&own) {
+            claims.entry(own).or_default().0.push(i);
+        }
+        let by = (e.name.as_str(), e.lead.as_str());
+        if e.lead != *album_artist && by_lead.contains_key(&by) {
+            claims.entry(by).or_default().1.push(i);
+        }
+    }
+    for (k, (own, by)) in &claims {
+        let pick = if own.is_empty() { by } else { own };
+        let first = &entries[pick[0]].album_artist;
+        if pick.iter().all(|&i| entries[i].album_artist == *first) {
+            for &i in pick {
+                union(&mut up, i, by_lead[k]);
             }
         }
     }
@@ -506,6 +521,13 @@ fn join_albums(
             .and_modify(|best| *best = (*best).min(own))
             .or_insert(own);
     }
+    // What each single's key was before it had one of its own (its folder's, as in 2.1.1).
+    let single_was: Vec<(usize, String)> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.kind == KeyKind::Single)
+        .map(|(i, e)| (i, by_id[&e.id].album_key.clone()))
+        .collect();
     let mut aliases = HashMap::new();
     for (i, e) in entries.iter().enumerate() {
         let key = album_key[&root(&mut up, i)].1;
@@ -521,6 +543,25 @@ fn join_albums(
             });
         }
     }
+    // That old key still opens the single, unless an album still has it, another key already leads elsewhere from
+    // it, or singles of more than one album had it.
+    let finals: std::collections::HashSet<&str> = album_key.values().map(|(_, k)| *k).collect();
+    let mut claimed: HashMap<String, Option<String>> = HashMap::new();
+    for (i, was) in single_was {
+        let now = album_key[&root(&mut up, i)].1;
+        if was == now || finals.contains(was.as_str()) || aliases.contains_key(&was) {
+            continue;
+        }
+        claimed
+            .entry(was)
+            .and_modify(|k| {
+                if k.as_deref() != Some(now) {
+                    *k = None
+                }
+            })
+            .or_insert_with(|| Some(now.to_owned()));
+    }
+    aliases.extend(claimed.into_iter().filter_map(|(was, now)| Some((was, now?))));
     aliases
 }
 

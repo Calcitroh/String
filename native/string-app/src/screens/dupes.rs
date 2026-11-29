@@ -1221,7 +1221,9 @@ fn row(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize, ci: usize) {
     let id = c.id.clone();
     match action {
         Some(0) if current => v.s.toggle(v.player),
-        Some(0) => v.s.play_ids(v.player, &[id], 0, Value::Null),
+        Some(0) => {
+            v.s.play_ids(v.player, &[id], 0, Value::Null);
+        }
         Some(1) => st.choose_keep(gi, id),
         Some(2) => st.choose_drop(id, !drop),
         Some(3) => {
