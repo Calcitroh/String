@@ -1222,7 +1222,7 @@ mod player_tests {
         }
     }
 
-    /// The owner's call (live try): Repeat One and a seek-bar loop repeat a song that ends by itself, but pressing
+    /// By design: Repeat One and a seek-bar loop repeat a song that ends by itself, but pressing
     /// Next on an album's last song goes on to the next album, as it does with Repeat off. (1.x stopped at 0:00.)
     #[test]
     fn next_on_an_albums_last_song_goes_on_to_the_next_album_with_a_loop_on() {
