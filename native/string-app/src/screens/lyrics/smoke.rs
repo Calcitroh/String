@@ -3,6 +3,9 @@ use crate::{smoke::Case, ui::covers::Size};
 use serde_json::json;
 
 fn cue(v: &mut View<'_>, title: &str, at: f64) {
+    cue_to(v, title, at, true);
+}
+fn cue_to(v: &mut View<'_>, title: &str, at: f64, play: bool) {
     let ids = v.s.models.songs.clone();
     if let Some(i) = ids
         .iter()
@@ -14,8 +17,19 @@ fn cue(v: &mut View<'_>, title: &str, at: f64) {
             json!({"kind":"songs","name":"All songs"}),
             &v.s.models.catalog,
         );
-        v.s.load_current(v.player, true, at);
+        v.s.load_current(v.player, play, at);
         v.views.overlay = Some(Overlay::Lyrics);
+    }
+}
+fn shift(v: &mut View<'_>, title: &str, seconds: f64) {
+    let id =
+        v.s.models
+            .by_id
+            .values()
+            .find(|s| s.title == title)
+            .map(|s| s.id.clone());
+    if let Some(id) = id {
+        timing::set(v.s, &id, seconds);
     }
 }
 fn ready(v: &mut View<'_>, source: Source, synced: bool) -> bool {
@@ -50,9 +64,36 @@ pub const CASES: &[Case] = &[
             ready(v, Source::File, true) && v.st.playing && (5.4..8.).contains(&v.st.position)
         },
     },
+    // Low Tide's lines are at 1, 3, 5, 8 and 12 s. Paused at 8.2 s and a second later, the five-second line is lit.
+    Case {
+        name: "15a-lyrics-timing",
+        prepare: |v| {
+            shift(v, "Low Tide", 1.);
+            cue_to(v, "Low Tide", 8.2, false);
+        },
+        ready: |v| {
+            let at = v.st.position;
+            ready(v, Source::File, true)
+                && !v.st.playing
+                && (8.1..8.3).contains(&at)
+                && v.views
+                    .lyrics
+                    .as_ref()
+                    .and_then(|s| s.page.as_ref())
+                    .is_some_and(|p| {
+                        let lines = &p.found.as_ref().unwrap().lines;
+                        lines::lit(lines, at, 0.) == Some(3)
+                            && lines::lit(lines, at, 1.) == Some(2)
+                            && p.scroll.active == Some(2)
+                    })
+        },
+    },
     Case {
         name: "15b-lyrics-plain",
-        prepare: |v| cue(v, "Northern Static", 0.),
+        prepare: |v| {
+            shift(v, "Low Tide", 0.);
+            cue(v, "Northern Static", 0.);
+        },
         ready: |v| ready(v, Source::File, false),
     },
     Case {

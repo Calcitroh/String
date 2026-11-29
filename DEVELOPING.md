@@ -347,6 +347,13 @@ at a time.
     sound, music collection, サウンドトラック, サントラ), Just added, Singles (one-song albums, smaller cards). Each row
     shows the cards that fit, paged with ‹ ›; See all opens `Route::Shelf` (`shelf/<row>`), the row as a grid with the
     sort bar. Listening totals are made once per library rebuild, Spotify history change and day, never per tick.
+  - **Lyrics timing** (`screens\lyrics\timing.rs`): synced lyrics timed for another release of a song (a longer or
+    shorter lead-in) come early or late all the way through. The Lyrics header's `‹ TIMING ›` box (only for synced
+    lyrics) moves them 0.1 s earlier or later, as do `,` and `.` while Lyrics is open; a click on the words puts
+    them back. Each song's shift is kept in state.json `lyricsShift` (`{ "<song id>": seconds }`, later is
+    positive, on the 0.1 s grid, at most 30 s either way, gone at zero); the lyrics and their cache stay as they
+    came. A line lights at `time + 0.15 - shift` (`lines::lit`: the 0.15 s lead is so it's lit as the singer
+    starts), and a click on a line seeks to its time plus the shift.
   - **Themes** (`theme\themes.rs`, Settings → Themes): String's own look and Forest (by awepollyon), saved as
     `set.theme` (`"string"`, the default for anything else, or `"forest"`). A theme is a `Palette` every screen
     draws with through `pal()` (surfaces, hairlines and the four text greys; String's holds the colours the screens

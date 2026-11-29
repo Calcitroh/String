@@ -1,5 +1,6 @@
 mod lines;
 pub(crate) mod smoke;
+mod timing;
 mod worker;
 
 use crate::{
@@ -198,6 +199,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     let page = state.page.as_mut().unwrap();
     let found = page.found.as_ref();
     let has = found.is_some_and(|r| !r.lines.is_empty() && !r.instrumental);
+    let synced = has && found.is_some_and(|r| r.synced);
+    let mut shift = timing::shift(v.s, &song.id);
     let enabled = v.s.setting("translate").as_bool() == Some(true);
     let mut options = LanguageModel::from_settings(v.s);
     let r = ui.available_rect_before_wrap();
@@ -275,6 +278,10 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                 v.s.set_setting("translate", (!enabled).into());
             }
         }
+        if synced && let Some(new) = timing::control(ui, v.tint, shift) {
+            timing::set(v.s, &song.id, new);
+            shift = new;
+        }
         let src = source(&song, found);
         if found.is_some_and(|r| r.source == Source::Lrclib) {
             ui.hyperlink_to(mono(&src, 10.5).color(pal().faint), "https://lrclib.net");
@@ -351,6 +358,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                 result,
                 &state.translator,
                 v.st.position,
+                shift,
                 v.tint,
             ) {
                 v.s.seek(v.player, t);

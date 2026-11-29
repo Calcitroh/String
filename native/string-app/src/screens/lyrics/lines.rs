@@ -7,12 +7,22 @@ use std::{
 };
 use string_lyrics::{Line, LyricsResult, line_at};
 
+/// A line lights this long before its time, so it's lit as the singer starts it.
+pub(super) const LEAD: f64 = 0.15;
+
+/// The line lit at `time` (seconds into the song) with the song's timing shift (later is positive).
+pub(super) fn lit(lines: &[Line], time: f64, shift: f64) -> Option<usize> {
+    line_at(lines, time + LEAD - shift)
+}
+
 #[derive(Default)]
 pub(super) struct Follow {
     offsets: Vec<f32>,
     layout: Option<(f32, f32, f32, u64)>,
     target: Option<Option<usize>>,
     manual_until: Option<Instant>,
+    /// The line lit in the last frame drawn.
+    pub(super) active: Option<usize>,
 }
 
 struct Row {
@@ -71,6 +81,7 @@ fn faded(p: &Painter, view: Rect, pos: Pos2, g: &Arc<Galley>, color: Color32) {
 }
 
 impl Follow {
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -78,6 +89,7 @@ impl Follow {
         lyrics: &LyricsResult,
         tr: &Translator,
         time: f64,
+        shift: f64,
         tint: Tint,
     ) -> Option<f64> {
         let view = ui.max_rect();
@@ -95,8 +107,9 @@ impl Follow {
         }
         let active = lyrics
             .synced
-            .then(|| line_at(&lyrics.lines, time + 0.15))
+            .then(|| lit(&lyrics.lines, time, shift))
             .flatten();
+        self.active = active;
         let screen = ui.ctx().content_rect();
         let size = (screen.width() * 0.023).clamp(20., 32.);
         let pad = screen.height() * 0.32;
@@ -185,7 +198,7 @@ impl Follow {
                             color = theme::pal().muted;
                         }
                         if res.clicked() {
-                            seek = lyrics.lines[i].t;
+                            seek = lyrics.lines[i].t.map(|t| (t + shift).max(0.));
                             self.target = None;
                             self.manual_until = None;
                         }
@@ -245,6 +258,36 @@ mod tests {
 
     #[test]
     fn clicking_a_wrapped_lyric_seeks_to_its_timestamp() {
+        assert_eq!(click_second_line(0.), Some(8.));
+    }
+
+    #[test]
+    fn clicking_a_lyric_seeks_to_where_its_moved_line_is_sung() {
+        assert_eq!(click_second_line(1.), Some(9.));
+        assert_eq!(click_second_line(-0.5), Some(7.5));
+        assert_eq!(
+            click_second_line(-10.),
+            Some(0.),
+            "never before the song starts"
+        );
+    }
+
+    #[test]
+    fn a_timing_shift_moves_the_lit_line_by_the_same_amount() {
+        let lines = parse_lrc("[00:01]One\n[00:08]Two\n[00:12]Three").lines;
+        // As they came: a line lights LEAD early.
+        assert_eq!(lit(&lines, 7.84, 0.), Some(0));
+        assert_eq!(lit(&lines, 7.86, 0.), Some(1));
+        // A second later: the same moment a second on.
+        assert_eq!(lit(&lines, 8.84, 1.), Some(0));
+        assert_eq!(lit(&lines, 8.86, 1.), Some(1));
+        assert_eq!(lit(&lines, 1.5, 1.), None, "the intro runs longer");
+        // Earlier.
+        assert_eq!(lit(&lines, 7.36, -0.5), Some(1));
+        assert_eq!(lit(&lines, 0.4, -0.5), Some(0));
+    }
+
+    fn click_second_line(shift: f64) -> Option<f64> {
         let ctx = Context::default();
         theme::install(&ctx);
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(360., 500.));
@@ -276,7 +319,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    seek = follow.show(ui, "sample", &lyrics, &tr, 1., Tint::Mono);
+                    seek = follow.show(ui, "sample", &lyrics, &tr, 1., shift, Tint::Mono);
                     at = pos2(40., screen.height() * 0.32 + follow.offsets[1] + 16.);
                 },
             );
@@ -292,6 +335,6 @@ mod tests {
             modifiers: Modifiers::NONE,
         };
         assert_eq!(frame(vec![button(true)]).1, None);
-        assert_eq!(frame(vec![button(false)]).1, Some(8.));
+        frame(vec![button(false)]).1
     }
 }
