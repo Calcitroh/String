@@ -243,6 +243,76 @@ fn wrong_fields_keep_their_siblings_and_dictionary_slots() {
 }
 
 #[test]
+fn listening_in_a_shape_this_version_cant_read_is_refused_not_emptied() {
+    let t = tempdir().unwrap();
+    let path = t.path().join("listening.json");
+    let f = DataFolder::new(t.path(), t.path().join("copies"));
+    let day = json!({"s":60,"h":vec![0;24],"a":{"0":60},"t":{"0":60}});
+    for doc in [
+        json!({"v":1,"days":[day],"tracks":[["a","A","Artist"]],"artists":["Artist"]}),
+        json!({"v":1,"days":"2026-02-01","tracks":[],"artists":[]}),
+        json!({"v":1,"days":{"2026-02-01":day},"tracks":{"0":["a","A","Artist"]},"artists":["Artist"]}),
+        json!({"v":1,"days":{"2026-02-01":day},"tracks":[["a","A","Artist"]],"artists":"Artist"}),
+    ] {
+        let text = doc.to_string();
+        fs::write(&path, &text).unwrap();
+        assert!(f.read::<Listening>().is_err(), "{text}");
+        assert!(f.open().is_err(), "{text}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+    // Missing or empty parts are a history that hasn't started.
+    for doc in [
+        json!({"v":1}),
+        json!({"v":1,"days":null,"tracks":null,"artists":null}),
+    ] {
+        fs::write(&path, doc.to_string()).unwrap();
+        assert!(f.read::<Listening>().unwrap().value.days().is_empty());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn an_old_backup_that_cant_be_deleted_doesnt_pile_up_copies_of_every_save() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = tempdir().unwrap();
+    let backup = t.path().join("copies");
+    fs::create_dir(&backup).unwrap();
+    let today = Local::now().date_naive();
+    for days in 1..=61 {
+        let date = today - Days::new(days);
+        fs::write(backup.join(format!("state-{date}.json")), b"old").unwrap();
+    }
+    let oldest = backup.join(format!("state-{}.json", today - Days::new(61)));
+    let held = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&oldest)
+        .unwrap();
+    let mut d = DataFolder::new(t.path(), &backup).read::<State>().unwrap();
+    for i in 0..4 {
+        d.value.fields.insert("sequence".into(), json!(i));
+        assert!(d.save().unwrap().backup_error.is_some());
+        assert_eq!(
+            fs::read(backup.join(format!("state-{today}.json"))).unwrap(),
+            fs::read(t.path().join("state.json")).unwrap()
+        );
+    }
+    let opened = backup.join("opened").join(today.to_string());
+    let copies = fs::read_dir(&opened).map_or(0, |entries| {
+        entries
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                name.to_string_lossy().starts_with("state-daily-")
+            })
+            .count()
+    });
+    assert_eq!(copies, 0, "this writer's own backup was kept again");
+    drop(held);
+    assert!(d.save().unwrap().backup_error.is_none());
+    assert!(!oldest.exists());
+}
+
+#[test]
 fn an_unrecognized_day_key_survives_a_listening_edit() {
     let tmp = tempdir().unwrap();
     let path = tmp.path().join("listening.json");
@@ -461,6 +531,103 @@ fn opening_copy_keeps_the_files_as_found_once_a_day() {
     let left = fs::read_dir(backup.join("opened")).unwrap().count();
     assert_eq!(left, 10);
     assert!(today.exists());
+}
+
+#[test]
+fn damaged_state_daily_is_kept_privately_without_blocking_other_backups() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let backup = tmp.path().join("backup");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&backup).unwrap();
+    let folder = DataFolder::new(&root, &backup);
+    let date = Local::now().date_naive().to_string();
+    let name = format!("state-{date}.json");
+    let damaged = br#"{"set":{"lfmKey":"test-credential""#;
+    fs::write(backup.join(&name), damaged).unwrap();
+    fs::write(root.join("state.json"), b"{}").unwrap();
+    fs::write(root.join("listening.json"), b"{}").unwrap();
+    folder.keep_opening_copy().unwrap();
+    let opening = backup.join("opened").join(date);
+    assert!(opening.join("listening.json").is_file());
+    assert!(!opening.join(&name).exists());
+    assert!(
+        folder
+            .read::<Listening>()
+            .unwrap()
+            .save()
+            .unwrap()
+            .backup_error
+            .is_none()
+    );
+    assert!(
+        folder
+            .read::<State>()
+            .unwrap()
+            .save()
+            .unwrap()
+            .backup_error
+            .is_none()
+    );
+    assert!(
+        !fs::read_to_string(backup.join(name))
+            .unwrap()
+            .contains("test-credential")
+    );
+    let mut private = fs::read_dir(&root)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("state-private-recovery-")
+        });
+    assert_eq!(fs::read(private.next().unwrap().path()).unwrap(), damaged);
+    assert!(private.next().is_none());
+}
+
+#[test]
+fn lastfm_key_stays_in_the_live_profile_across_backup_paths() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let backup = tmp.path().join("backup");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&backup).unwrap();
+    let folder = DataFolder::new(&root, &backup);
+    let live = root.join("state.json");
+    let date = Local::now().date_naive().to_string();
+    let daily = backup.join(format!("state-{date}.json"));
+    let opened = backup.join("opened").join(&date);
+    let before = r#"{ "set":{"lfmKey":"sample-key","mode":"daily","ext":{"lfmKey":"unrelated"}}, "title":"lfmKey","other":{"lfmKey":"also-unrelated"} }"#;
+    fs::write(&live, before).unwrap();
+    let inherited = r#"{"set":{"lfm\u004bey":"old-one","lfmKey":"old-two"},"route":"home"}"#;
+    fs::write(&daily, inherited).unwrap();
+    folder.keep_opening_copy().unwrap();
+    assert_eq!(fs::read_to_string(&live).unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(opened.join("state.json")).unwrap(),
+        before.replace("sample-key", "")
+    );
+    assert_eq!(
+        fs::read_to_string(opened.join(daily.file_name().unwrap())).unwrap(),
+        inherited.replace("old-one", "").replace("old-two", "")
+    );
+    let later = r#"{"set":{"lfmKey":"later-key"},"route":"later"}"#;
+    fs::write(&daily, later).unwrap();
+    let mut state = folder.read::<State>().unwrap();
+    assert!(state.save().unwrap().backup_error.is_none());
+    let restored: serde_json::Value = serde_json::from_slice(&fs::read(&daily).unwrap()).unwrap();
+    assert_eq!(restored["set"]["lfmKey"], "");
+    assert_eq!(restored["set"]["mode"], "daily");
+    assert!(fs::read_to_string(&live).unwrap().contains("sample-key"));
+    assert!(
+        fs::read_dir(&opened)
+            .unwrap()
+            .any(|e| fs::read_to_string(e.unwrap().path()).unwrap()
+                == later.replace("later-key", ""))
+    );
+    let removed = folder.set_aside::<State>("1").unwrap().unwrap();
+    assert!(!fs::read_to_string(removed).unwrap().contains("sample-key"));
 }
 #[test]
 fn opening_copy_keeps_todays_backups_and_refuses_a_file_in_its_place() {

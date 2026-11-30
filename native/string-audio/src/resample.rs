@@ -9,6 +9,10 @@ use rubato::{Fft, FixedSync, Indexing, Resampler as _};
 /// Input frames per resampler call: about 21 ms at 48 kHz, in sub-chunks of a few hundred.
 const CHUNK: usize = 1024;
 
+/// The sample rates String plays, from telephone sound to the highest studio rates. A file claiming another (a rate of
+/// a few hertz would make the resampler's buffers enormous) is refused like any song that can't be played.
+pub(crate) const RATES: std::ops::RangeInclusive<u32> = 8_000..=768_000;
+
 pub(crate) struct Resampler {
     fft: Option<Fft<f32>>,
     in_rate: u32,
@@ -22,19 +26,24 @@ pub(crate) struct Resampler {
 }
 
 impl Resampler {
-    pub fn new(in_rate: u32, out_rate: u32) -> Resampler {
-        let fft = (in_rate != out_rate).then(|| {
-            Fft::<f32>::new(
-                in_rate as usize,
-                out_rate as usize,
-                CHUNK,
-                2,
-                FixedSync::Input,
-            )
-            .expect("sample rates are positive")
-        });
+    pub fn new(in_rate: u32, out_rate: u32) -> Result<Resampler, String> {
+        if !RATES.contains(&in_rate) || !RATES.contains(&out_rate) {
+            return Err(format!("a sample rate of {in_rate} Hz isn't one String plays"));
+        }
+        let fft = (in_rate != out_rate)
+            .then(|| {
+                Fft::<f32>::new(
+                    in_rate as usize,
+                    out_rate as usize,
+                    CHUNK,
+                    2,
+                    FixedSync::Input,
+                )
+            })
+            .transpose()
+            .map_err(|e| format!("can't convert {in_rate} Hz: {e}"))?;
         let max_out = fft.as_ref().map(|f| f.output_frames_max()).unwrap_or(0);
-        Resampler {
+        Ok(Resampler {
             fft,
             in_rate,
             out_rate,
@@ -42,7 +51,7 @@ impl Resampler {
             out: vec![0.0; max_out * 2],
             fed: 0,
             made: 0,
-        }
+        })
     }
 
     pub fn rates(&self) -> (u32, u32) {
@@ -163,7 +172,7 @@ mod tests {
 
     #[test]
     fn passes_through_when_rates_match() {
-        let mut r = Resampler::new(48_000, 48_000);
+        let mut r = Resampler::new(48_000, 48_000).unwrap();
         let input = sine(48_000, 1000.0, 1000);
         let mut out = Vec::new();
         r.process(&input, &mut out);
@@ -173,12 +182,22 @@ mod tests {
     }
 
     #[test]
+    fn rates_outside_what_sound_uses_are_refused() {
+        for rate in [0, 1, 4, 7_999, 768_001, 2_000_000, u32::MAX] {
+            assert!(Resampler::new(rate, 48_000).is_err(), "{rate} Hz");
+        }
+        for rate in [8_000, 11_025, 44_100, 48_000, 96_000, 192_000, 384_000, 768_000] {
+            assert!(Resampler::new(rate, 48_000).is_ok(), "{rate} Hz");
+        }
+    }
+
+    #[test]
     fn lands_every_frame_where_it_belongs() {
         // 44.1 kHz to 48 kHz: after dropping the lead-in, output frame k is input time k / ratio
         let (a, b) = (44_100u32, 48_000u32);
         let frames = 44_100;
         let input = sine(a, 997.0, frames);
-        let mut r = Resampler::new(a, b);
+        let mut r = Resampler::new(a, b).unwrap();
         let mut out = Vec::new();
         for chunk in input.chunks(2 * 777) {
             r.process(chunk, &mut out);

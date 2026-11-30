@@ -50,6 +50,8 @@ pub struct State {
     cover_address: Option<String>,
     cover_key: Option<String>,
     cover_note: Option<&'static str>,
+    /// `cover-server.json` as last read: the revision it was read at, when, and what it held.
+    cover_saved: Option<(u64, Instant, Option<string_extras::cover_server::CoverServer>)>,
     /// The Last.fm key box while it's edited, saved once the typing pauses.
     lfm_key: Option<String>,
     lfm_due: Option<Instant>,
@@ -282,16 +284,6 @@ impl State {
             self.models_task = None;
             self.models = Some(answer);
         }
-        if self.id_due.is_some_and(|due| Instant::now() >= due) {
-            self.id_due = None;
-            let id: String = self
-                .discord_id
-                .as_deref()
-                .unwrap_or("")
-                .split_whitespace()
-                .collect();
-            set(v, "discordId", id.into());
-        }
         let u = &mut self.updates;
         // Until a check has answered, what is known can still change (the app may connect its updater late).
         if u.checking.is_none() && !u.busy && u.info.as_ref().is_none_or(|i| i.latest.is_empty()) {
@@ -315,7 +307,10 @@ impl State {
                         u.started = Some(Instant::now());
                         ctx.request_repaint_after(Duration::from_secs(91));
                     }
-                    Ok(false) => u.msg = "Downloaded and checked".into(),
+                    Ok(false) => {
+                        u.busy = false;
+                        u.msg = "Downloaded and checked".into();
+                    }
                     Err(e) => {
                         u.busy = false;
                         u.msg = format!("Not installed: {e}");
@@ -966,7 +961,7 @@ fn discord(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     };
     fine(
         ui,
-        "Discord only shows pictures that are on the web. With your own cover server (below), each song's own cover goes there, the picture only, and Discord shows it. Otherwise, with this switch on, the song and artist name go to Apple's iTunes search to find the cover.",
+        "Discord only shows pictures that are on the web. With your own cover server (below), each song's own cover goes there, the picture only, and Discord shows it. Otherwise, with this switch on, the song and artist name go to Apple's iTunes search to find the cover, then to Deezer's if Apple has none.",
     );
     own_cover_server(ui, v, st);
     fine(
@@ -1360,7 +1355,11 @@ pub(crate) fn save_cover_server(root: &Path, address: &str, key: &str) -> Result
         return Err("Fill in both the address and the key");
     }
     if !string_extras::cover_server::allowed(address) {
-        return Err("That address has to start with https://");
+        return Err(if address.contains(['?', '#', '@']) {
+            "Discord shows the address to everyone: leave out names, passwords and ?… parts"
+        } else {
+            "That address has to start with https://"
+        });
     }
     let server = string_extras::cover_server::CoverServer {
         address: address.into(),
@@ -1371,6 +1370,22 @@ pub(crate) fn save_cover_server(root: &Path, address: &str, key: &str) -> Result
     crate::integration::own_covers::COVER_SERVER_REVISION
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(())
+}
+/// The key to save with `address`: the one typed, else the saved one, but only for the same address. The key box starts
+/// empty, so a server moved to a new address never gets the old server's key without the person typing it.
+fn cover_key_for(
+    saved: Option<&string_extras::cover_server::CoverServer>,
+    address: &str,
+    typed: &str,
+) -> Result<String, &'static str> {
+    if !typed.trim().is_empty() {
+        return Ok(typed.into());
+    }
+    match saved {
+        Some(s) if s.address == address.trim().trim_end_matches('/') => Ok(s.key.clone()),
+        Some(_) => Err("Type the upload key for the new address"),
+        None => Ok(String::new()),
+    }
 }
 pub(crate) fn remove_cover_server(root: &Path) -> Result<(), &'static str> {
     string_extras::cover_server::save(root, None)
@@ -1387,11 +1402,26 @@ fn due_key(st: &mut State, now: Instant) -> Option<String> {
     st.lfm_due = None;
     Some(st.lfm_key.as_deref().unwrap_or("").trim().to_string())
 }
-/// Every frame, wherever the person is: a key typed in Settings is saved even if they left the page straight away.
+fn due_discord_id(st: &mut State, now: Instant) -> Option<String> {
+    if !st.id_due.is_some_and(|due| now >= due) {
+        return None;
+    }
+    st.id_due = None;
+    Some(st.discord_id.as_deref().unwrap_or("").split_whitespace().collect())
+}
+/// Every frame, wherever the person is: a key or Discord ID typed in Settings is saved even if they left the page
+/// straight away.
 pub fn flush_pending(v: &mut View<'_>) {
-    let key = due_key(&mut state(), Instant::now());
+    let (key, id) = {
+        let mut st = state();
+        let now = Instant::now();
+        (due_key(&mut st, now), due_discord_id(&mut st, now))
+    };
     if let Some(key) = key {
         set(v, "lfmKey", key.into());
+    }
+    if let Some(id) = id {
+        set(v, "discordId", id.into());
     }
 }
 /// Settings → Discord: the address and key of the person's own cover server, Save and Remove, and how uploads go.
@@ -1399,7 +1429,18 @@ fn own_cover_server(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     use crate::integration::own_covers::OwnCoverStatus;
     let tint = v.tint;
     let root = v.platform.root().to_path_buf();
-    let saved = string_extras::cover_server::load(&root);
+    // read again when Settings changed it, or a second on (it may have been edited by hand), not every frame
+    let revision = crate::integration::own_covers::COVER_SERVER_REVISION
+        .load(std::sync::atomic::Ordering::Relaxed);
+    if st
+        .cover_saved
+        .as_ref()
+        .is_none_or(|(r, at, _)| *r != revision || at.elapsed() > Duration::from_secs(1))
+    {
+        let saved = string_extras::cover_server::load(&root);
+        st.cover_saved = Some((revision, Instant::now(), saved));
+    }
+    let saved = st.cover_saved.as_ref().and_then(|(_, _, s)| s.clone());
     Frame::new()
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
@@ -1420,18 +1461,22 @@ fn own_cover_server(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                 w,
             );
             ui.add_space(6.);
-            let key = st
-                .cover_key
-                .get_or_insert_with(|| saved.as_ref().map(|s| s.key.clone()).unwrap_or_default());
-            panel::secret_field(ui, key, "the upload key you gave it", "Mono", w);
+            // never filled in from the saved server: the saved key stays with the saved address
+            let key = st.cover_key.get_or_insert_with(String::new);
+            let hint = if saved.is_some() {
+                "saved: type a new key to change it"
+            } else {
+                "the upload key you gave it"
+            };
+            panel::secret_field(ui, key, hint, "Mono", w);
             ui.add_space(8.);
             ui.horizontal(|ui| {
                 if panel::Btn::new("Save", tint).sm().show(ui).clicked() {
-                    let (a, k) = (
-                        st.cover_address.clone().unwrap_or_default(),
-                        st.cover_key.clone().unwrap_or_default(),
-                    );
-                    st.cover_note = save_cover_server(&root, &a, &k).err();
+                    let a = st.cover_address.clone().unwrap_or_default();
+                    let typed = st.cover_key.clone().unwrap_or_default();
+                    st.cover_note = cover_key_for(saved.as_ref(), &a, &typed)
+                        .and_then(|k| save_cover_server(&root, &a, &k))
+                        .err();
                     if st.cover_note.is_none() {
                         st.cover_address = None;
                         st.cover_key = None;
@@ -1479,6 +1524,18 @@ mod tests {
         st.lfm_due = Some(Instant::now() - Duration::from_millis(1));
         assert_eq!(due_key(&mut st, Instant::now()), Some("key".into()));
         assert_eq!(due_key(&mut st, Instant::now()), None, "once");
+    }
+    #[test]
+    fn a_pending_discord_id_is_handed_over_once_due() {
+        let mut st = State {
+            discord_id: Some(" 12 34 ".into()),
+            id_due: Some(Instant::now() + Duration::from_secs(60)),
+            ..Default::default()
+        };
+        assert_eq!(due_discord_id(&mut st, Instant::now()), None, "still typing");
+        st.id_due = Some(Instant::now() - Duration::from_millis(1));
+        assert_eq!(due_discord_id(&mut st, Instant::now()), Some("1234".into()));
+        assert_eq!(due_discord_id(&mut st, Instant::now()), None, "once");
     }
     #[test]
     fn a_failed_remove_says_so() {
@@ -1537,6 +1594,40 @@ mod tests {
                 > before
         );
         assert_eq!(remove_cover_server(dir.path()), Ok(()));
+        assert!(cover_server::load(dir.path()).is_none());
+    }
+    #[test]
+    fn a_new_address_never_takes_the_saved_key() {
+        let saved = cover_server::CoverServer {
+            address: "https://old.test/covers".into(),
+            key: "old-key".into(),
+        };
+        assert_eq!(
+            cover_key_for(Some(&saved), " https://old.test/covers/ ", ""),
+            Ok("old-key".into())
+        );
+        assert_eq!(
+            cover_key_for(Some(&saved), "https://new.test/covers", "  "),
+            Err("Type the upload key for the new address")
+        );
+        assert_eq!(
+            cover_key_for(Some(&saved), "https://new.test/covers", "new"),
+            Ok("new".into())
+        );
+        assert_eq!(cover_key_for(None, "https://new.test/covers", ""), Ok(String::new()));
+    }
+    #[test]
+    fn save_refuses_an_address_that_would_publish_a_secret() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        for address in [
+            "https://me:secret@x.test/p",
+            "https://x.test/p?token=secret",
+            "https://x.test/p#secret",
+        ] {
+            assert!(save_cover_server(dir.path(), address, "k").unwrap_err().contains("everyone"));
+            assert!(!cover_server::allowed(address), "{address}");
+        }
         assert!(cover_server::load(dir.path()).is_none());
     }
     #[test]

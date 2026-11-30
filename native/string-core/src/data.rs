@@ -11,7 +11,10 @@ use std::{
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
+mod backup;
+mod guard;
 pub(crate) mod text;
+use backup::public_bytes;
 use serde_json::{Value, json};
 
 #[cfg(test)]
@@ -163,6 +166,9 @@ fn read_existing(path: &Path) -> io::Result<Option<Vec<u8>>> {
 fn hash(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
+fn hash_name(bytes: &[u8]) -> String {
+    hash(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
 fn invalid(message: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -260,7 +266,9 @@ impl DataFolder {
     }
     /// `Ok(Some(error))`: everything but the Spotify history was copied.
     fn keep_opening_copy_for(&self, date: NaiveDate) -> io::Result<Option<io::Error>> {
-        let days = self.backup.join("opened");
+        let root = guard::resolve(&self.root)?;
+        let backup = guard::backup_folder(&self.root, &self.backup)?;
+        let days = guard::subfolder(&backup, "opened")?;
         let today = days.join(date.to_string());
         if today.is_dir() {
             return Ok(None);
@@ -271,18 +279,21 @@ impl DataFolder {
                 format!("{} is in the way", today.display()),
             ));
         }
-        fs::create_dir_all(&days)?;
         let staging = tempfile::Builder::new()
             .prefix(".copying-")
             .tempdir_in(&days)?;
         let dir = staging.path();
         let copy = |name: &str| -> io::Result<()> {
-            if let Some(bytes) = read_existing(&self.root.join(format!("{name}.json")))? {
-                replace(dir, &dir.join(format!("{name}.json")), &bytes)?;
+            if let Some(bytes) = guard::read_inside(&root, format!("{name}.json"))?
+                && let Some(export) = self.recovery_bytes(name, &bytes)?
+            {
+                replace(dir, &dir.join(format!("{name}.json")), &export)?;
             }
             let daily = format!("{name}-{date}.json");
-            if let Some(bytes) = read_existing(&self.backup.join(&daily))? {
-                replace(dir, &dir.join(daily), &bytes)?;
+            if let Some(bytes) = guard::read_inside(&backup, &daily)?
+                && let Some(export) = self.recovery_bytes(name, &bytes)?
+            {
+                replace(dir, &dir.join(daily), &export)?;
             }
             Ok(())
         };
@@ -315,6 +326,33 @@ impl DataFolder {
         }
         Ok(spotify)
     }
+    /// A damaged state with an ambiguous credential cannot be exported. Keep its original
+    /// bytes in the local profile and continue backing up the intact documents.
+    fn recovery_bytes<'a>(
+        &self,
+        name: &str,
+        bytes: &'a [u8],
+    ) -> io::Result<Option<std::borrow::Cow<'a, [u8]>>> {
+        match public_bytes(name, bytes) {
+            Ok(export) => Ok(Some(export)),
+            Err(_) => {
+                fs::create_dir_all(&self.root)?;
+                let path = self
+                    .root
+                    .join(format!("state-private-recovery-{}.json", hash_name(bytes)));
+                match stage(&self.root, bytes)?.persist_noclobber(&path) {
+                    Ok(_) => Ok(None),
+                    Err(e)
+                        if e.error.kind() == io::ErrorKind::AlreadyExists
+                            && fs::read(path)? == bytes =>
+                    {
+                        Ok(None)
+                    }
+                    Err(e) => Err(e.error),
+                }
+            }
+        }
+    }
     /// Moves a model's file into the backup folder as `<name>-removed-<stamp>.json`, or `None` when there is no
     /// file. An existing target is never overwritten: that fails with `AlreadyExists`. Takes the lock saves take.
     pub fn set_aside<T: Model>(&self, stamp: &str) -> io::Result<Option<PathBuf>> {
@@ -330,35 +368,45 @@ impl DataFolder {
         let Some(bytes) = read_existing(&from)? else {
             return Ok(None);
         };
-        fs::create_dir_all(&self.backup)?;
-        let to = self.backup.join(format!("{}-removed-{stamp}.json", T::NAME));
+        let exported = public_bytes(T::NAME, &bytes)?;
+        // written through the folder as Windows resolves it (checked to be the profile's own), named as configured
+        let backup = guard::backup_folder(&self.root, &self.backup)?;
+        let name = format!("{}-removed-{stamp}.json", T::NAME);
+        let to = backup.join(&name);
         // A hard link fails if the target exists (rename would replace it on Windows), so nothing is overwritten
         // even when two callers race. Where a link can't be made (another volume), copy into a new file instead.
         // Any failure after the target appears removes it again while the original is still intact, so a retry works.
-        let moved = match fs::hard_link(&from, &to) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
-            Err(_) => (|| {
-                let mut copy = OpenOptions::new().write(true).create_new(true).open(&to)?;
-                let written = copy.write_all(&bytes).and_then(|()| copy.sync_all());
-                drop(copy);
-                if let Err(e) = written {
-                    let _ = fs::remove_file(&to);
-                    return Err(e);
-                }
-                if fs::read(&to).ok().as_deref() != Some(&bytes[..]) {
-                    let _ = fs::remove_file(&to);
-                    return Err(io::Error::other("the copy differs from the original"));
-                }
-                Ok(())
-            })(),
+        let moved = if exported.as_ref() != bytes.as_slice() {
+            stage(&backup, &exported)?
+                .persist_noclobber(&to)
+                .map(|_| ())
+                .map_err(|e| e.error)
+        } else {
+            match fs::hard_link(&from, &to) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+                Err(_) => (|| {
+                    let mut copy = OpenOptions::new().write(true).create_new(true).open(&to)?;
+                    let written = copy.write_all(&bytes).and_then(|()| copy.sync_all());
+                    drop(copy);
+                    if let Err(e) = written {
+                        let _ = fs::remove_file(&to);
+                        return Err(e);
+                    }
+                    if fs::read(&to).ok().as_deref() != Some(&bytes[..]) {
+                        let _ = fs::remove_file(&to);
+                        return Err(io::Error::other("the copy differs from the original"));
+                    }
+                    Ok(())
+                })(),
+            }
         };
         moved?;
         if let Err(e) = fs::remove_file(&from) {
             let _ = fs::remove_file(&to);
             return Err(e);
         }
-        Ok(Some(to))
+        Ok(Some(self.backup.join(name)))
     }
     /// Load the whole profile before enabling saves in the application.
     pub fn open(&self) -> io::Result<Profile> {
@@ -408,7 +456,12 @@ fn validate_locations(fields: &crate::Fields) -> io::Result<()> {
     }
     // One list lost and the other empty would prune every cached song; neither version writes that next to a cache
     // that still holds songs (this check runs only then), so it's damage, not a library the person emptied.
-    let empty = |key: &str| fields.get(key).and_then(Value::as_array).is_some_and(|a| a.is_empty());
+    let empty = |key: &str| {
+        fields
+            .get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.is_empty())
+    };
     if (!has("roots") && empty("files")) || (!has("files") && empty("roots")) {
         return Err(invalid(
             "A library location list is missing. Restore state.json from backup before scanning.",
@@ -441,8 +494,14 @@ fn replace(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 fn backup(dir: &Path, name: &str, date: NaiveDate, bytes: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
+    replace(
+        dir,
+        &dir.join(format!("{name}-{date}.json")),
+        &public_bytes(name, bytes)?,
+    )
+}
+fn prune_backups(dir: &Path, name: &str) -> io::Result<()> {
     let prefix = format!("{name}-");
-    replace(dir, &dir.join(format!("{prefix}{date}.json")), bytes)?;
     let mut dates = vec![];
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -470,25 +529,31 @@ impl<T: Model> Document<T> {
             return Ok(());
         }
         let name = format!("{}-{date}.json", T::NAME);
-        let Some(bytes) = read_existing(&self.folder.backup.join(&name))? else {
+        let backup = guard::backup_folder(&self.folder.root, &self.folder.backup)?;
+        let Some(bytes) = guard::read_inside(&backup, &name)? else {
             return Ok(());
         };
         // A Spotify history that couldn't be copied doesn't touch this document's copy, checked below.
         let _ = self.folder.keep_opening_copy_for(date)?;
-        let opened = self.folder.backup.join("opened").join(date.to_string());
-        if read_existing(&opened.join(name))?.as_deref() == Some(&bytes)
-            || read_existing(&opened.join(format!("{}.json", T::NAME)))?.as_deref() == Some(&bytes)
+        let Some(bytes) = self.folder.recovery_bytes(T::NAME, &bytes)? else {
+            return Ok(());
+        };
+        let opened = guard::subfolder(&guard::subfolder(&backup, "opened")?, date.to_string())?;
+        if guard::read_inside(&opened, &name)?.as_deref() == Some(bytes.as_ref())
+            || guard::read_inside(&opened, format!("{}.json", T::NAME))?.as_deref()
+                == Some(bytes.as_ref())
         {
             return Ok(());
         }
         // Another writer may have made a different daily backup since the morning's
         // snapshot. Both the live file and today's backup are about to be replaced.
-        let hex: String = hash(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-        let kept = opened.join(format!("{}-daily-{hex}.json", T::NAME));
-        match stage(&opened, &bytes)?.persist_noclobber(&kept) {
+        let hex = hash_name(&bytes);
+        let kept = format!("{}-daily-{hex}.json", T::NAME);
+        match stage(&opened, &bytes)?.persist_noclobber(opened.join(&kept)) {
             Ok(_) => Ok(()),
             Err(e)
-                if e.error.kind() == io::ErrorKind::AlreadyExists && fs::read(kept)? == bytes =>
+                if e.error.kind() == io::ErrorKind::AlreadyExists
+                    && guard::read_inside(&opened, &kept)?.as_deref() == Some(bytes.as_ref()) =>
             {
                 Ok(())
             }
@@ -538,11 +603,15 @@ impl<T: Model> Document<T> {
         replace(dir, &path, &bytes)?;
         self.previous = Some(digest);
         let backup_error = protect_daily
-            .and_then(|()| backup(&self.folder.backup, T::NAME, date, &bytes))
+            .and_then(|()| {
+                let dir = guard::backup_folder(&self.folder.root, &self.folder.backup)?;
+                backup(&dir, T::NAME, date, &bytes)?;
+                // Today's backup is this writer's now, even if an old one can't be deleted: kept again as an
+                // inherited copy, every later save would leave one more file.
+                self.daily_written = Some(date);
+                prune_backups(&dir, T::NAME)
+            })
             .err();
-        if backup_error.is_none() {
-            self.daily_written = Some(date);
-        }
         Ok(SaveResult {
             bytes_changed,
             backup_error,

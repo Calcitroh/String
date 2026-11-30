@@ -185,3 +185,43 @@ fn confirmed_actions_merge_only_completed_copies_and_preserve_the_current_place(
         assert_ne!(serde_json::to_value(s).unwrap()["queue"], Value::Null);
     }
 }
+#[test]
+fn a_merge_leaves_other_playlist_rows_alone_in_either_shape() {
+    let mut s: State = serde_json::from_value(json!({"v":1,"playlists":[
+        {"items":["a","b",{"id":"d","at":3},"c","k","a"]},
+        {"items":["d","x"]},
+        {"items":["a","a",{"id":"x"}]}]})).unwrap();
+    let copy =
+        CopyToMerge::new(&song("K", "", "", 0., "", 0), &song("D", "", "", 0., "", 0)).unwrap();
+    merge_copy(&mut s, &mut Listening::default(), &copy, Disposition::Hide, 77);
+    let items = |i: usize| s.fields["playlists"][i]["items"].clone();
+    assert_eq!(items(0), json!(["a","b",{"id":"k","at":3},"c","a"]));
+    assert_eq!(items(1), json!(["k","x"]));
+    assert_eq!(items(2), json!(["a","a",{"id":"x"}]));
+    assert_eq!(s.fields["playlists"][2]["updated"], Value::Null);
+}
+
+/// Two songs of one title by one artist on two albums are different recordings (an "Intro" on each): listed as possible
+/// copies, never ticked for removal. A single, a loose copy without an album, or the same album stays a sure copy.
+#[test]
+fn one_title_on_two_albums_is_never_ticked_for_removal() {
+    let on = |id: &str, title: &str, album: &str, d: f64| {
+        let mut t = song(id, title, "Ena", d, "mp3", 4_000_000);
+        t.tags.album = album.into();
+        t
+    };
+    let lib = library(vec![
+        on(r"C:\m\intro.mp3", "Intro", "First Light", 62.),
+        on(r"C:\m\intro.mp3", "Intro", "Second Wind", 63.),
+    ]);
+    let groups = duplicates(&lib, &State::default());
+    assert_eq!(groups.len(), 1);
+    assert!(!groups[0].sure);
+    assert_eq!(groups[0].suggested_drops(0).count(), 0);
+    for (album_a, album_b) in [("Ember - Single", "Cinderfall"), ("", "Cinderfall"), ("Cinderfall", "Cinderfall (Deluxe)")] {
+        let lib = library(vec![on(r"C:\m\ember.flac", "Ember", album_a, 200.), on(r"C:\m\ember.mp3", "Ember", album_b, 201.)]);
+        let groups = duplicates(&lib, &State::default());
+        assert!(groups[0].sure, "{album_a} / {album_b}");
+        assert_eq!(groups[0].suggested_drops(0).count(), 1);
+    }
+}

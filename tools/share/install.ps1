@@ -33,8 +33,14 @@ $new = "$To.new-$tag"
 $old = "$To.old-$tag"
 $unzipAgain = 'String.zip did not unzip completely. Unzip it again (right-click it, Extract All) and run "Install String" from the new folder.'
 
+$madeNew = $false
+
 function Say([string]$text) { Write-Host "  $text" }
-function Fail([string]$text) { if ($backupDirs) { Close-Backups }; Write-Host ''; Write-Host "  $text" -ForegroundColor Yellow; Write-Host ''; exit 1 }
+function Fail([string]$text) {
+    if ($backupDirs) { Close-Backups }
+    if ($madeNew -and (Has $new)) { try { Remove-Tree $new } catch { } }
+    Write-Host ''; Write-Host "  $text" -ForegroundColor Yellow; Write-Host ''; exit 1
+}
 function Has([string]$path) { Test-Path -LiteralPath $path }
 function Under([string]$path, [string]$dir) { $path -and $path.StartsWith($dir + '\', [StringComparison]::OrdinalIgnoreCase) }
 function IsLink([string]$path) { (Has $path) -and ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0 }
@@ -63,9 +69,10 @@ function Check-BackupPath([string]$path) {
 # The entries of a folder's setup\files.txt: hash, size, relative path (cleaned up), full path; only paths inside the
 # folder. With -Strict (the unzipped copy), any odd line, an entry outside the folder, or a missing or wrong "#end"
 # count line means the list itself is damaged, and nothing is returned.
-function Listed([string]$root, [switch]$Strict) {
+function Listed([string]$root, [switch]$Strict, [string[]]$Lines = $null) {
     $out = @(); $end = -1
-    foreach ($line in [IO.File]::ReadAllLines((Join-Path $root 'setup\files.txt'))) {
+    if ($null -eq $Lines) { $Lines = [IO.File]::ReadAllLines((Join-Path $root 'setup\files.txt')) }
+    foreach ($line in $Lines) {
         $p = $line.Split("`t")
         if ($p.Count -eq 2 -and $p[0] -eq '#end') { $end = [int]$p[1]; continue }
         if ($p.Count -ne 3 -or $p[0] -notmatch '^[0-9A-F]{64}$' -or $p[1] -notmatch '^\d+$') { if ($Strict) { return @() } else { continue } }
@@ -111,6 +118,34 @@ function Sha256([string]$path) {
     $s = [IO.File]::OpenRead($path)
     try { [BitConverter]::ToString($sha.ComputeHash($s)) -replace '-', '' } finally { $s.Dispose() }
 }
+# a file's lines from bytes already read, split the way [IO.File]::ReadAllLines splits them
+function Lines([byte[]]$bytes) {
+    $r = New-Object IO.StreamReader ([IO.MemoryStream]::new($bytes)), ([Text.Encoding]::UTF8), $true
+    try { while ($null -ne ($l = $r.ReadLine())) { $l } } finally { $r.Dispose() }
+}
+# Copies a listed file into the new copy, checking the bytes on their way through: the unzipped file is read once,
+# with writers kept out, so what gets installed is exactly what matched setup\files.txt (never a second reading of a
+# file that could have changed after it was checked).
+function Copy-Checked($f, [string]$dst) {
+    [void][IO.Directory]::CreateDirectory((Split-Path $dst -Parent))
+    $h = [Security.Cryptography.SHA256]::Create()
+    $total = [int64]0
+    $in = New-Object IO.FileStream $f.Full, ([IO.FileMode]::Open), ([IO.FileAccess]::Read), ([IO.FileShare]::Read)
+    try {
+        $out = New-Object IO.FileStream $dst, ([IO.FileMode]::CreateNew), ([IO.FileAccess]::Write), ([IO.FileShare]::None)
+        try {
+            $buf = New-Object byte[] 1048576
+            while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+                $total += $n
+                if ($total -gt $f.Size) { break }
+                [void]$h.TransformBlock($buf, 0, $n, $null, 0)
+                $out.Write($buf, 0, $n)
+            }
+            [void]$h.TransformFinalBlock($buf, 0, 0)
+        } finally { $out.Dispose() }
+    } finally { $in.Dispose() }
+    if ($total -ne $f.Size -or ([BitConverter]::ToString($h.Hash) -replace '-', '') -ne $f.Hash) { throw (New-Object IO.InvalidDataException "$($f.Rel) does not match the file list") }
+}
 # Parse only the bytes that match the helper's manifest row. Keep them for the
 # installed uninstaller too, since the extracted ZIP may change during setup.
 function Read-BackupHelper($f) {
@@ -133,6 +168,50 @@ function WebView2Version {
         if ($v -and $v -ne '0.0.0.0') { return $v }
     }
     return $null
+}
+
+# String 2.2.0's in-app updater (and the 2.x ones before it) hands this installer a lock on String's data folder that
+# also keeps String from saving into it: asked to close, String couldn't save and stayed open. Once everything is
+# copied and checked, that lock is let go: only folder handles with exactly the updater's access (list and read
+# attributes), to exactly that folder. Returns how many were closed; a manual install has none.
+function Release-FolderLock([string]$folder) {
+    if (-not ('StringSetup.Locks' -as [type])) {
+        Add-Type -Namespace StringSetup -Name Locks -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+[DllImport("kernel32.dll")] static extern uint GetFileType(IntPtr handle);
+[DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+static extern uint GetFinalPathNameByHandleW(IntPtr handle, System.Text.StringBuilder path, uint size, uint flags);
+[DllImport("kernel32.dll")] static extern bool GetFileInformationByHandle(IntPtr handle, byte[] info);
+[DllImport("ntdll.dll")] static extern int NtQueryObject(IntPtr handle, int infoClass, byte[] info, int length, out int returned);
+[DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+static string FinalPath(IntPtr handle) {
+    var path = new System.Text.StringBuilder(32768);
+    uint n = GetFinalPathNameByHandleW(handle, path, 32768, 0);
+    return n == 0 || n >= 32768 ? null : path.ToString();
+}
+public static int Release(string folder) {
+    IntPtr own = CreateFileW(folder, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+    if (own == new IntPtr(-1)) return 0;
+    string want = FinalPath(own);
+    CloseHandle(own);
+    if (want == null) return 0;
+    int closed = 0, returned;
+    byte[] basic = new byte[56], info = new byte[52];
+    for (long value = 4; value < 0x40000; value += 4) {
+        IntPtr handle = new IntPtr(value);
+        if (GetFileType(handle) != 1) continue;
+        if (NtQueryObject(handle, 0, basic, basic.Length, out returned) < 0) continue;
+        if ((BitConverter.ToUInt32(basic, 4) & 0xFFEFFFFF) != 0x81) continue;
+        if (!GetFileInformationByHandle(handle, info) || (BitConverter.ToUInt32(info, 0) & 0x10) == 0) continue;
+        string at = FinalPath(handle);
+        if (at != null && String.Equals(at, want, StringComparison.OrdinalIgnoreCase) && CloseHandle(handle)) closed++;
+    }
+    return closed;
+}
+'@
+    }
+    return [StringSetup.Locks]::Release($folder)
 }
 
 function CheckNativeImports([string]$list) {
@@ -173,31 +252,58 @@ Say 'Installing String...'
 $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 $build = [Environment]::OSVersion.Version.Build
 if ($arch -ne 'AMD64' -and -not ($arch -eq 'ARM64' -and $build -ge 22000)) { Fail "String needs 64-bit Windows 10 or 11 on an Intel or AMD PC, or Windows 11 on an ARM PC. This PC is $arch, Windows build $build." }
+if (-not [Environment]::Is64BitProcess) {
+    # A 32-bit shell would check the 32-bit Windows DLLs. Windows' own 64-bit PowerShell, by its full path.
+    $ps64 = Join-Path ([Environment]::GetFolderPath('Windows')) 'Sysnative\WindowsPowerShell\v1.0\powershell.exe'
+    $options = @('-To', $To, '-Menu', $Menu, '-Desktop', $Desktop, '-AppsKey', $AppsKey)
+    if ($NoStart) { $options += '-NoStart' }
+    & $ps64 -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @options
+    exit $LASTEXITCODE
+}
 if ($from -ieq $To -or (Under $from $To) -or (Under $To $from)) { Fail "Run the installer from the unzipped folder, not from $To." }
 if ((Has $To) -and -not (Has (Join-Path $To 'setup\files.txt')) -and [IO.Directory]::GetFileSystemEntries($To).Count) { Fail "$To already holds something that isn't String, so nothing was changed." }
 if (IsLink $To) { Fail "$To is a folder link, so nothing was changed." }
 try { Check-BackupPath "$To edits" } catch { Fail "$($_.Exception.Message) Nothing was changed." }
 
-Say 'Checking the unzipped files...'
+# The unzipped files are checked as they are copied into the new copy beside the installed one, and everything after
+# this reads the new copy (or bytes already checked), never the unzipped folder again.
+Say 'Checking and copying the unzipped files...'
 try {
-    $files = @(Listed $from -Strict)
+    $listBytes = [IO.File]::ReadAllBytes((Join-Path $from 'setup\files.txt'))
+    $files = @(Listed $from -Strict -Lines @(Lines $listBytes))
     foreach ($required in 'String.exe', 'setup\install.ps1', 'setup\uninstall.ps1', 'setup\version.txt') {
         if ($files.Rel -notcontains $required) { Fail $unzipAgain }
     }
+    if (@($files | Where-Object { $_.Rel -ieq 'setup\uninstall.ps1' }).Count -ne 1) { Fail $unzipAgain }
+    $madeNew = $true
+    [void][IO.Directory]::CreateDirectory($new)
     $helper = $null
     foreach ($f in $files) {
+        $dst = Join-Path $new $f.Rel
         if ($f.Rel -ieq 'setup\uninstall.ps1') {
-            if ($helper) { Fail $unzipAgain }
             $helper = Read-BackupHelper $f
-            continue
+            [void][IO.Directory]::CreateDirectory((Split-Path $dst -Parent))
+            $w = New-Object IO.FileStream $dst, ([IO.FileMode]::CreateNew), ([IO.FileAccess]::Write), ([IO.FileShare]::None)
+            try { $w.Write($helper.Bytes, 0, $helper.Bytes.Length) } finally { $w.Dispose() }
         }
-        if (-not [IO.File]::Exists($f.Full) -or (New-Object IO.FileInfo $f.Full).Length -ne $f.Size -or (Sha256 $f.Full) -ne $f.Hash) { Fail $unzipAgain }
+        else { Copy-Checked $f $dst }
     }
-    $version = [version]([IO.File]::ReadAllText((Join-Path $from 'setup\version.txt')).Trim())
+    [IO.File]::WriteAllBytes((Join-Path $new 'setup\files.txt'), $listBytes)
+    # the mark of an installed copy (the unzipped one has none), so the uninstaller never runs anywhere else
+    [IO.File]::WriteAllText((Join-Path $new 'setup\installed.txt'), $To)
+    $version = [version]([IO.File]::ReadAllText((Join-Path $new 'setup\version.txt')).Trim())
     $needsWebView = $version.Major -lt 2
     if ($needsWebView -and -not ($files.Rel -like 'wwwroot\*')) { Fail $unzipAgain }
 }
-catch { Fail "$unzipAgain ($($_.Exception.Message))" }
+catch {
+    # a file that isn't what the list says: a damaged unzip; anything else (a full disk, a file held open) is copying
+    $e = $_.Exception
+    while ($e -is [Management.Automation.MethodInvocationException] -and $e.InnerException) { $e = $e.InnerException }
+    if ($e -is [IO.IOException] -and -not ($e -is [IO.FileNotFoundException] -or $e -is [IO.DirectoryNotFoundException])) {
+        Fail "Copying String failed, so nothing was changed. Make sure the disk has 1 GB free and nothing has String's files open, then try again. ($($e.Message))"
+    }
+    Fail "$unzipAgain ($($e.Message))"
+}
 
 # Load the backup functions from the incoming, manifest-checked setup scripts.
 # Reject an incomplete or mixed package before closing the old player.
@@ -207,46 +313,29 @@ Initialize-Backup
 
 if (-not $needsWebView) {
     if ($files.Rel -notcontains 'setup\imports.txt') { Fail $unzipAgain }
-    if (-not [Environment]::Is64BitProcess) {
-        # A 32-bit shell would check the 32-bit Windows DLLs.
-        $ps64 = Join-Path ([Environment]::GetFolderPath('Windows')) 'Sysnative\WindowsPowerShell\v1.0\powershell.exe'
-        $options = @('-To', $To, '-Menu', $Menu, '-Desktop', $Desktop, '-AppsKey', $AppsKey)
-        if ($NoStart) { $options += '-NoStart' }
-        & $ps64 -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @options
-        exit $LASTEXITCODE
-    }
-    try { CheckNativeImports (Join-Path $from 'setup\imports.txt') }
+    try { CheckNativeImports (Join-Path $new 'setup\imports.txt') }
     catch { Fail "This Windows installation cannot load String $version. $($_.Exception.Message) Update Windows and try again. Your existing player has not been changed." }
 }
 
-# An open String saves and closes when asked (String.exe --quit); started directly, so Windows asks nothing.
+# Run by an in-app update, the unzipped release is <data>\updates\String-<version>\app: let go of the updater's lock on
+# <data> (see Release-FolderLock) so String can save as it closes. Everything from the release is copied and checked.
+$updates = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($from))
+if ($updates -and [IO.Path]::GetFileName($updates) -ieq 'updates') {
+    try { [void](Release-FolderLock ([IO.Path]::GetDirectoryName($updates))) } catch { }
+}
+
+# An open String (1.x or 2.x) saves and closes when its quit signal is set, which is all "String.exe --quit" does.
+# Setting the signal here starts no program at all: nothing from the unzipped folder, or wherever a running String.exe
+# came from, runs before the checked copy is in place.
 $running = Running
 if ($running.Count) {
     Say 'Closing String first (it saves everything)...'
-    $psi = New-Object Diagnostics.ProcessStartInfo $running[0].Path, '--quit'
-    $psi.UseShellExecute = $false
-    try { [void][Diagnostics.Process]::Start($psi).WaitForExit(15000) } catch { }
-    for ($i = 0; $i -lt 60 -and (Running).Count; $i++) { Start-Sleep -Milliseconds 250 }
+    try { $quit = [Threading.EventWaitHandle]::OpenExisting('StringApp.Quit'); try { [void]$quit.Set() } finally { $quit.Dispose() } } catch { }
+    for ($i = 0; $i -lt 120 -and (Running).Count; $i++) { Start-Sleep -Milliseconds 250 }
     if ((Running).Count) { Fail 'String is still open. Close it (right-click it on the taskbar, Close window), then run "Install String" again.' }
 }
 
-Say "Copying String to $To"
-try {
-    foreach ($f in $files) {
-        $dst = Join-Path $new $f.Rel
-        [void][IO.Directory]::CreateDirectory((Split-Path $dst -Parent))
-        if ($f.Rel -ieq 'setup\uninstall.ps1') { [IO.File]::WriteAllBytes($dst, $helper.Bytes) }
-        else { [IO.File]::Copy($f.Full, $dst, $true) }
-        if ((New-Object IO.FileInfo $dst).Length -ne $f.Size) { throw "incomplete: $($f.Rel)" }
-    }
-    [IO.File]::Copy((Join-Path $from 'setup\files.txt'), (Join-Path $new 'setup\files.txt'), $true)
-    # the mark of an installed copy (the unzipped one has none), so the uninstaller never runs anywhere else
-    [IO.File]::WriteAllText((Join-Path $new 'setup\installed.txt'), $To)
-}
-catch {
-    if (Has $new) { try { Remove-Tree $new } catch { } }
-    Fail "Copying String failed, so nothing was changed. Make sure the disk has 1 GB free and nothing has String's files open, then try again. ($($_.Exception.Message))"
-}
+Say "Installing String in $To"
 # Files unzipped from a download carry a "came from the internet" mark, and Windows would warn about String.exe on
 # every start. The installed copy is the one the person chose to install, so the mark comes off there.
 # A drive that can't hold the mark (or a file that won't let go of it) isn't a reason to stop: String still works.
@@ -391,7 +480,8 @@ else {
     Set-ItemProperty -LiteralPath $AppsKey -Name DisplayVersion -Value $version
     Set-ItemProperty -LiteralPath $AppsKey -Name DisplayIcon -Value "$exe,0"
     Set-ItemProperty -LiteralPath $AppsKey -Name InstallLocation -Value $To
-    Set-ItemProperty -LiteralPath $AppsKey -Name UninstallString -Value ('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $To 'setup\uninstall.ps1') + '"')
+    $ps = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    Set-ItemProperty -LiteralPath $AppsKey -Name UninstallString -Value ('"' + $ps + '" -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $To 'setup\uninstall.ps1') + '"')
     Set-ItemProperty -LiteralPath $AppsKey -Name EstimatedSize -Value $kb -Type DWord
     Set-ItemProperty -LiteralPath $AppsKey -Name NoModify -Value 1 -Type DWord
     Set-ItemProperty -LiteralPath $AppsKey -Name NoRepair -Value 1 -Type DWord

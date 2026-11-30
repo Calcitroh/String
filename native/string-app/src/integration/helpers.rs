@@ -498,7 +498,11 @@ mod tests {
     use std::path::Path;
 
     fn base() -> tempfile::TempDir {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-runs/helper-checks");
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap();
+        let base = repo.join("test-runs").join("helper-checks");
         fs::create_dir_all(&base).unwrap();
         tempfile::tempdir_in(base).unwrap()
     }

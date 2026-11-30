@@ -278,6 +278,9 @@ fn year(value: &str) -> u32 {
 }
 
 // String 1.x uses the original 80 ID3 genre names and spellings.
+/// The largest embedded picture read whole (the cover loader allows no more from any source).
+pub const MAX_PICTURE: u32 = 32 << 20;
+
 const GENRES: [&str; 80] = [
     "Blues",
     "Classic Rock",
@@ -598,6 +601,9 @@ impl Id3 {
             };
             let is_pic = matches!(id, b"APIC" | b"PIC");
             let limit = match id {
+                // A picture frame is read whole only when it's wanted, and never past the size every other way to a
+                // cover allows: a frame claiming more is passed over, not allocated.
+                b"APIC" | b"PIC" if !self.front_cover && want_picture && n > MAX_PICTURE => continue,
                 b"APIC" | b"PIC" if !self.front_cover => {
                     if want_picture {
                         n
@@ -909,6 +915,35 @@ mod tests {
         }
         bytes.extend_from_slice(tail);
         bytes
+    }
+
+    /// An embedded picture bigger than any cover source allows is passed over, never read whole into memory.
+    #[test]
+    fn an_oversized_embedded_picture_is_not_read() {
+        fn with_picture(len: usize) -> Vec<u8> {
+            let mut body = b" image/jpeg  ".to_vec();
+            body.extend([0xff, 0xd8, 0xff]);
+            body.resize(body.len() + len, 0);
+            let size = 10 + body.len() as u32;
+            let mut bytes = b"ID3  ".to_vec();
+            bytes.extend([21, 14, 7, 0].map(|shift| ((size >> shift) & 0x7f) as u8));
+            bytes.extend_from_slice(b"APIC");
+            bytes.extend((body.len() as u32).to_be_bytes());
+            bytes.extend([0, 0]);
+            bytes.extend(body);
+            let mut audio = [0; 417];
+            audio[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0]);
+            for _ in 0..10 {
+                bytes.extend(audio);
+            }
+            bytes
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("art.mp3");
+        fs::write(&path, with_picture(1 << 20)).unwrap();
+        assert!(picture(&path).unwrap().is_some_and(|p| p.len() > 1 << 20));
+        fs::write(&path, with_picture(MAX_PICTURE as usize + 1)).unwrap();
+        assert!(picture(&path).map(|p| p.is_none()).unwrap_or(true));
     }
 
     #[test]

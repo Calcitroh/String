@@ -78,7 +78,9 @@ fn file_id(file: &File) -> Option<FileId> {
 struct ReadLease {
     file: OwnedHandle,
     event: OwnedHandle,
-    request: Box<Overlapped>,
+    /// From `Box::into_raw`: Windows holds this pointer until the request completes, so no
+    /// Rust reference to it is made in the meantime. Freed in Drop.
+    request: *mut Overlapped,
 }
 
 // Moving these owned kernel handles between threads does not move the boxed
@@ -110,12 +112,12 @@ impl ReadLease {
                 return None;
             }
             let event = OwnedHandle::from_raw_handle(raw);
-            let mut request = Box::new(Overlapped {
+            let request = Box::into_raw(Box::new(Overlapped {
                 internal: 0,
                 internal_high: 0,
                 offsets: [0; 2],
                 event: event.as_raw_handle(),
-            });
+            }));
             let ok = DeviceIoControl(
                 file.as_raw_handle(),
                 FSCTL_REQUEST_OPLOCK_LEVEL_2,
@@ -124,7 +126,7 @@ impl ReadLease {
                 ptr::null_mut(),
                 0,
                 ptr::null_mut(),
-                request.as_mut(),
+                request,
             );
             if ok == 0 && io::Error::last_os_error().raw_os_error() == Some(ERROR_IO_PENDING) {
                 Some(Self {
@@ -133,6 +135,8 @@ impl ReadLease {
                     request,
                 })
             } else {
+                // completed or refused at once: Windows no longer holds it
+                drop(Box::from_raw(request));
                 None
             }
         }
@@ -148,14 +152,10 @@ impl Drop for ReadLease {
     fn drop(&mut self) {
         // The kernel owns the OVERLAPPED until the break or cancellation completes.
         unsafe {
-            CancelIoEx(self.file.as_raw_handle(), self.request.as_mut());
+            CancelIoEx(self.file.as_raw_handle(), self.request);
             let mut bytes = 0;
-            GetOverlappedResult(
-                self.file.as_raw_handle(),
-                self.request.as_mut(),
-                &mut bytes,
-                1,
-            );
+            GetOverlappedResult(self.file.as_raw_handle(), self.request, &mut bytes, 1);
+            drop(Box::from_raw(self.request));
         }
     }
 }
@@ -172,17 +172,24 @@ const REOPEN_WINDOW: Duration = Duration::from_secs(2);
 
 fn expire_idle() {
     loop {
-        let next = {
+        let (next, gone) = {
             let mut items = RECENT.lock().unwrap();
             let now = Instant::now();
-            items.retain_mut(|item| {
+            let mut gone = Vec::new();
+            for mut item in std::mem::take(&mut *items) {
                 if Arc::strong_count(&item.index) > 1 {
                     item.expires = now + REOPEN_WINDOW;
                 }
-                item.expires > now && item.lease.intact()
-            });
-            items.iter().map(|item| item.expires).min()
+                if item.expires > now && item.lease.intact() {
+                    items.push_back(item);
+                } else {
+                    gone.push(item);
+                }
+            }
+            (items.iter().map(|item| item.expires).min(), gone)
         };
+        // let go outside the lock: dropping a lease waits for Windows to finish with it
+        drop(gone);
         let Some(next) = next else { return };
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
     }
@@ -207,12 +214,18 @@ pub(super) fn index(file: &mut File, track: &Track, rate: u32) -> Result<Arc<Ind
     if let Some((id, lease)) = lease
         && lease.intact()
     {
+        let mut gone = Vec::new();
         let mut items = RECENT.lock().unwrap();
         // Only the expiry thread empties the cache. Start it for the first
         // entry in a burst, and let it exit when the last entry expires.
         let start = items.is_empty();
-        items.retain(|item| item.id != id && item.lease.intact());
-        items.truncate(3);
+        for item in std::mem::take(&mut *items) {
+            if item.id != id && item.lease.intact() && items.len() < 3 {
+                items.push_back(item);
+            } else {
+                gone.push(item);
+            }
+        }
         items.push_front(Cached {
             id,
             lease,
@@ -220,8 +233,11 @@ pub(super) fn index(file: &mut File, track: &Track, rate: u32) -> Result<Arc<Ind
             expires: Instant::now() + REOPEN_WINDOW,
         });
         if start && std::thread::Builder::new().spawn(expire_idle).is_err() {
-            items.clear();
+            gone.extend(items.drain(..));
         }
+        // let go outside the lock: dropping a lease waits for Windows to finish with it
+        drop(items);
+        drop(gone);
     }
     Ok(index)
 }

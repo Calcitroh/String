@@ -708,3 +708,76 @@ fn an_import_beyond_its_limits_is_refused_before_anything_changes() {
         4
     );
 }
+
+/// History search reads each real folder once, however many links lead to it (a folder of links to the next folder,
+/// again and again, can't multiply the work at every level), and still finds the file once.
+#[cfg(windows)]
+#[test]
+fn history_search_reads_each_real_folder_once() {
+    let junction = |link: &std::path::Path, target: &std::path::Path| {
+        let ok = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "could not make a junction for the test");
+    };
+    let dir = tempdir().unwrap();
+    let levels: Vec<_> = (1..=4).map(|n| dir.path().join(format!("d{n}"))).collect();
+    for d in &levels {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(levels[3].join("Streaming_History_Audio_2024.json"), "[]").unwrap();
+    let mut links = vec![];
+    for n in 1..levels.len() {
+        for name in ["a", "b", "c", "e", "f"] {
+            let link = levels[n - 1].join(name);
+            junction(&link, &levels[n]);
+            links.push(link);
+        }
+    }
+    let found = find_history(std::slice::from_ref(&levels[0])).unwrap();
+    for link in &links {
+        std::fs::remove_dir(link).unwrap();
+    }
+    assert_eq!(found.len(), 1);
+}
+
+/// Sorting a drop follows each real folder once too, and still finds what's there.
+#[cfg(windows)]
+#[test]
+fn sorting_a_drop_follows_each_linked_folder_once() {
+    let junction = |link: &std::path::Path, target: &std::path::Path| {
+        let ok = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "could not make a junction for the test");
+    };
+    let dir = tempdir().unwrap();
+    let levels: Vec<_> = (1..=6).map(|n| dir.path().join(format!("d{n}"))).collect();
+    for d in &levels {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(levels[5].join("song.mp3"), [0u8; 4]).unwrap();
+    let mut links = vec![];
+    for n in 1..levels.len() {
+        for name in ["a", "b", "c", "e", "f", "g"] {
+            let link = levels[n - 1].join(name);
+            junction(&link, &levels[n]);
+            links.push(link);
+        }
+    }
+    let found = holds(&levels[0]);
+    for link in &links {
+        std::fs::remove_dir(link).unwrap();
+    }
+    assert!(found.music && !found.history && !found.unreadable, "{found:?}");
+}

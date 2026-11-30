@@ -70,6 +70,23 @@ const at = p => 'https://covers.test' + p;
   r = await call('PUT', `${PREFIX}/${name(big)}`, { body: big, auth: 'Bearer ' + KEY });
   check('a picture over 1 MiB is 413', r.status === 413, r.status);
 
+  // A chunked transfer has no declared length. Stop reading when the next byte crosses the boundary.
+  let cancelled = false, pulls = 0;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (pulls++ === 0) controller.enqueue(big.subarray(0, 1024 * 1024));
+      else if (pulls === 2) controller.enqueue(big.subarray(1024 * 1024));
+      else controller.close();
+    },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 });
+  const chunked = new Request(at(good), { method: 'PUT', headers: { Authorization: 'Bearer ' + KEY }, body: stream, duplex: 'half' });
+  r = await worker.fetch(chunked, env);
+  check('a chunked upload stops at the byte limit', r.status === 413 && cancelled && pulls === 2);
+  const exact = big.subarray(0, 1024 * 1024);
+  r = await call('PUT', '' + PREFIX + '/' + name(exact), { body: exact, auth: 'Bearer ' + KEY, e: { ...env, COVERS: fakeKv() } });
+  check('a picture exactly at the limit is accepted', r.status === 201);
+
   r = await call('GET', `${PREFIX}/`);
   check('no listing', r.status === 404, r.status);
   r = await call('GET', `/other/${name(jpeg)}`);

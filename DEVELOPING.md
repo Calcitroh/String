@@ -1,6 +1,10 @@
 # Developing String
 
-String is a WPF + WebView2 app (.NET 10, Windows): a small host window (`src\App.cs`) around a web page
+String 2.x, the version people install, is the native Rust program in `native\`: see
+[String 2.0 (native)](#string-20-native) below. Everything before that section describes String 1.x, the web player in
+`src\`, which is still built for the 1.x → 2.x upgrade test (`tests\test-update-20.ps1`).
+
+String 1.x is a WPF + WebView2 app (.NET 10, Windows): a small host window (`src\App.cs`) around a web page
 (`src\wwwroot\`) that is the whole player. The page talks to the host through `window.belt` (`src\wwwroot\host.js`).
 Dark and monochrome on purpose: contrast and weight do the work colour would do.
 
@@ -86,7 +90,8 @@ Dark and monochrome on purpose: contrast and weight do the work colour would do.
     meaning, the song's tone and its swearing; changing it means raising `CACHE_VERSION` in both, so translations
     made with the old one are redone.
   - `dupes.js`: `duplicates()` for the Duplicates page (route `dupes`, Library → Find duplicates): copies are *sure*
-    (same title once "(Official Video)"-like brackets are gone, same artist, length within 2 s) or *maybe* (same title
+    (same title once "(Official Video)"-like brackets are gone, same artist, length within 2 s, and the same album, no
+    album on one side, or a single named after the song: an "Intro" on each of two albums is only a maybe) or *maybe* (same title
     before any brackets / " - " / "feat.", same length, another or no credit); best copy first (lossless, bitrate, then
     the page's `prefer`: the folder holding most songs, then liked / in a playlist / played). The page lets you play
     each copy, pick the one to keep (sure copies of it are ticked, maybe ones not), then Hide in String (`S.hidden`, the
@@ -107,7 +112,8 @@ Dark and monochrome on purpose: contrast and weight do the work colour would do.
     redraws and clears when you leave it; a filtered list keeps `positions` (each shown row's place in the whole
     list), so Delete, menus and playing act on the rows shown, and a playlist can't be reordered while filtered.
 - `presence\`: the Discord helper `string-presence.exe` (published into `app-new\presence\`). It follows
-  `presence.json` and talks to Discord's `discord-ipc-N` pipe with the person's own application ID: activity type 2,
+  `presence.json` and talks to Discord's `discord-ipc-N` pipe (only one whose server runs as the same Windows user in
+  the same session: pipe names are shared by everyone signed in) with the person's own application ID: activity type 2,
   `status_display_type` from the setting, at most one update per 4.2 s, cleared on pause and when a stale song's time
   bar has run out; optional covers (song + artist only, off by default) from Apple's iTunes search, then Deezer's,
   remembered in `discord-covers.json` ("v2" keys). String closes its stdin at once, so it watches its parent process
@@ -226,9 +232,15 @@ native licences and the same `app\setup` scripts and manifest. Both updaters mus
 Without a key, the builder produces an unsigned zip for manual testing. Full native publishing is disabled.
 
 The installer (per user, no admin): `%LOCALAPPDATA%\Programs\String`, Start menu and desktop shortcuts, an HKCU Apps
-entry that runs `setup\uninstall.ps1`; the installed copy loses Windows' downloaded-file mark. It checks the unzipped
-copy against `files.txt` (hashes through .NET: Get-FileHash vanishes when Windows PowerShell 5.1 inherits pwsh's
-PSModulePath, so the .cmd clears it), copies into a sibling `String.new-*`, swaps, and writes `setup\installed.txt`;
+entry that runs `setup\uninstall.ps1` (Windows PowerShell by its full path, as in `Install String.cmd`); the installed
+copy loses Windows' downloaded-file mark. It copies each file listed in `files.txt` into a sibling `String.new-*`,
+reading it once with writers kept out and checking its size and SHA-256 on the way (`Copy-Checked`; hashes through
+.NET: Get-FileHash vanishes when Windows PowerShell 5.1 inherits pwsh's PSModulePath, so the .cmd clears it), so what
+is installed is what was checked; files.txt, version.txt and imports.txt are read from checked bytes or the new copy,
+never the unzipped folder again. A running String is closed by setting its `StringApp.Quit` event (no program is
+started); before that, an in-app update lets go of the lock String 2.2.0 and older 2.x updaters hand it on the data
+folder (`Release-FolderLock`: only a folder handle with their exact access), which kept String from saving as it
+closed. The 2.x updater now pins its folders sharing writes, so saves go on while an update is prepared. Then it swaps and writes `setup\installed.txt`;
 the next update and the uninstaller remove only listed files inside the folder, never through a link, and the
 uninstaller runs only where that mark names its folder. An update keeps the person's own changes: every file in the
 installed copy that isn't listed-and-unchanged is copied to `<install> edits\<date time>\` first, then carried into
@@ -262,11 +274,18 @@ at a time.
 
 - `string-core`: the library scan and tag reading (lofty), the saved documents (state.json, listening.json,
   library.json: guarded reads, atomic writes, the daily backup and, the first time a profile opens each day, a copy as
-  it was found in `<backup>\opened\<date>\`), the queue and the listening model. `stringctl` inspects, round-trips or
+  it was found in `<backup>\opened\<date>\`), the queue and the listening model. Backups go through `data\guard.rs`:
+  the backup folder is resolved once (configured inside the data folder, as with `--data`, it must resolve there), and
+  a file copied into a backup is read through one handle whose final path lies directly in its folder with no other
+  name, so links in a shared profile can't copy another file in or send the cleanup elsewhere. A scan (and, in
+  string-extras, the Spotify history search and the drop sorter) follows each real folder a link leads to once, so
+  many links to one folder can't multiply the work. `stringctl` inspects, round-trips or
   scans a data folder. Unlike 1.x, Next pressed on a list's last song goes on to the next list even with Repeat One or
   a seek-bar loop on (those repeat a song that ends by itself); only Repeat All wraps, and with "keep playing" off it
   stops at 0:00.
-- `string-audio`: decoding (Symphonia), the two decks, gapless and crossfade, loops, the output device.
+- `string-audio`: decoding (Symphonia), the two decks, gapless and crossfade, loops, the output device. Songs play
+  at 8–768 kHz (`resample::RATES`); a file claiming another rate is refused like an unplayable song, before the
+  playing one is let go.
 - `string-lyrics`: lyrics (.lrc, the song's own, LRCLIB) and translation through Ollama.
 - `string-extras`: duplicates, Edit info (writing tags), phone listening from Navidrome, and updates (the same feed and
   key as the web version). Without a Navidrome database, once a check has told Stats so (`phone.found` false, no
@@ -297,7 +316,9 @@ at a time.
 - **Genres** (Home's Genres row, Settings → Genres, Edit info's Genre box): a song's genres are, in order, Edit info's
   (`edits[id].genre`, saved in String), its own genre tag when that is a real genre (`string-extras/src/genres/clean.rs`
   leaves out catch-all words like "Music" or "People & Blogs", piles of more than four keywords, and merges spellings),
-  then what Last.fm's listeners tagged the song, then its lead artist; at most three. With `lfmKey` and `lfmGenres`
+  then what Last.fm's listeners tagged the song, then its lead artist; at most three. State backups clear `set.lfmKey`.
+  If an old, damaged state could contain the key, its recovery copy stays in the local profile as `state-private-recovery-<hash>.json`.
+  With `lfmKey` and `lfmGenres`
   set, `integration/genre_lookup.rs` asks Last.fm (`track.getTopTags`, a title's brackets dropped on a second try,
   then `artist.getTopTags` once per artist) on a thread of its own, at least 1.1 s after the previous answer, only
   artist and title sent; answers go into `<data>\genres.json` (nothing found: asked again after 30 days; a failed ask
@@ -384,7 +405,9 @@ at a time.
     dropped and asked for again if it's still in view), so a fast scroll fills what's on screen first. A picture's
     bytes are hashed before decoding: the same picture in another file (an album's songs carrying the same cover) is
     decoded and uploaded once, and its rows share one texture; the cache's limits count textures. At most four small
-    covers' worth (a big one counts four) are uploaded per frame, so a burst never stalls one.
+    covers' worth (a big one counts four) are uploaded per frame, so a burst never stalls one. A picture over 32 MiB
+    (`tags::MAX_PICTURE`) isn't read, and none over 10,000 px a side or 400 MiB decoded is decoded: Windows' thumbnail,
+    the folder's picture or the pattern takes over. A folder picture that is a link isn't used.
   - Now Playing's record (`viz.rs`) works out its fixed geometry once: the circle's directions, the wobble's sines,
     the meshes' triangle lists, and the sleeve's shadow until the record moves or changes size. The ticks and sparks
     stay egui's own lines and circles: their soft edges keep the slowly turning ticks from shimmering.

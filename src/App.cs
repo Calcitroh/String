@@ -225,7 +225,8 @@ public sealed partial class MainWindow : Window
         core.WebResourceRequested += Serve;
         core.WebMessageReceived += OnMessage;
         core.NewWindowRequested += (_, e) => { e.Handled = true; OpenExternal(e.Uri); };
-        core.NavigationStarting += (_, e) => { if (!e.Uri.StartsWith(Origin, StringComparison.OrdinalIgnoreCase)) e.Cancel = true; };
+        core.NavigationStarting += (_, e) => { if (!ProfileSecurity.IsPlayerDocument(e.Uri, Origin)) e.Cancel = true; };
+        core.FrameNavigationStarting += (_, e) => e.Cancel = true;
         core.Navigate(Origin + "index.html");
         WatchLook();
     }
@@ -368,7 +369,7 @@ public sealed partial class MainWindow : Window
         string? full = null;
         rel = LookRev.Replace(rel, "", 1);
         try { if (!Path.IsPathRooted(rel)) full = Path.GetFullPath(Path.Combine(LookDir, rel.Replace('/', '\\'))); } catch { }
-        if (full is null || !Inside(full, LookDir) || !LookExt.Contains(Path.GetExtension(full)) || LinkInside(LookDir, full))
+        if (full is null || !Inside(full, LookDir) || !LookExt.Contains(Path.GetExtension(full)) || LinkInside(dataDir, full))
         {
             e.Response = env!.CreateWebResourceResponse(null, 404, "Not Found", "");
             return;
@@ -383,13 +384,7 @@ public sealed partial class MainWindow : Window
         // read whole and closed at once: an editor saving the file a moment later must never find it held open
         try
         {
-            var ms = new MemoryStream();
-            using (var fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            {
-                if (fs.Length > 64L << 20) throw new IOException("Too big for a look file");
-                fs.CopyTo(ms);
-            }
-            ms.Position = 0;
+            var ms = GuardedPath.ReadResource(dataDir, full, 64 << 20);
             e.Response = env!.CreateWebResourceResponse(ms, 200, "OK", $"Content-Type: {Mime(full)}\r\nCache-Control: no-store");
         }
         catch { e.Response = env!.CreateWebResourceResponse(null, 404, "Not Found", ""); }
@@ -419,13 +414,7 @@ public sealed partial class MainWindow : Window
         }
         try
         {
-            var ms = new MemoryStream();
-            using (var fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            {
-                if (fs.Length > 16L << 20) throw new IOException("Too big for an add-on file");
-                fs.CopyTo(ms);
-            }
-            ms.Position = 0;
+            var ms = GuardedPath.ReadResource(dataDir, full, 16 << 20);
             e.Response = env!.CreateWebResourceResponse(ms, 200, "OK", $"Content-Type: {Mime(full)}\r\nCache-Control: no-store");
         }
         catch { e.Response = env!.CreateWebResourceResponse(null, 404, "Not Found", ""); }
@@ -446,7 +435,9 @@ public sealed partial class MainWindow : Window
                 if (!AddonId.IsMatch(id) || LinkInside(dataDir, d) || !File.Exists(manifest) || LinkInside(dataDir, manifest)) continue;
                 try
                 {
-                    var j = JsonNode.Parse(File.ReadAllText(manifest)) as JsonObject;
+                    using var manifestBytes = GuardedPath.ReadResource(dataDir, manifest, 1 << 20);
+                    using var reader = new StreamReader(manifestBytes, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                    var j = JsonNode.Parse(reader.ReadToEnd()) as JsonObject;
                     if (j is null) continue;
                     List<string> Files(string key, string ext) => (j[key] as JsonArray ?? new JsonArray())
                         .Select(x => (string?)x ?? "").Where(f => f.Length > 0 && !f.Contains("..") && !Path.IsPathRooted(f) && f.EndsWith(ext, StringComparison.OrdinalIgnoreCase)
@@ -529,7 +520,7 @@ public sealed partial class MainWindow : Window
     /* ---------- messages from the page (wwwroot\host.js) ---------- */
     void OnMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
-        if (!e.Source.StartsWith(Origin, StringComparison.OrdinalIgnoreCase)) return;
+        if (!ProfileSecurity.IsPlayerDocument(e.Source, Origin)) return;
         JsonDocument doc;
         try { doc = JsonDocument.Parse(e.WebMessageAsJson); } catch { return; }
         using (doc)
@@ -622,20 +613,16 @@ public sealed partial class MainWindow : Window
     // A whole file at once: written beside it under a name of its own, then swapped in. Writes of the same file wait for
     // each other (two at once would otherwise trip over the swap), each with its own temporary name.
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> writeLocks = new(StringComparer.OrdinalIgnoreCase);
-    static long tmpSeq;
-    static void WriteAtomic(string path, string text)
+    static void WriteAtomic(string path, string text, bool keepPrevious = true)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         lock (writeLocks.GetOrAdd(Path.GetFullPath(path), _ => new object()))
         {
-            var tmp = $"{path}.{Environment.ProcessId}-{Interlocked.Increment(ref tmpSeq)}.tmp";
-            try
+            ProfileSecurity.WriteSibling(path, file =>
             {
-                File.WriteAllText(tmp, text);
-                if (File.Exists(path)) File.Replace(tmp, path, path + ".bak");
-                else File.Move(tmp, path);
-            }
-            finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
+                using var writer = new StreamWriter(file, new UTF8Encoding(false), leaveOpen: true);
+                writer.Write(text);
+            }, keepPrevious);
         }
     }
 
@@ -662,7 +649,7 @@ public sealed partial class MainWindow : Window
         try
         {
             Directory.CreateDirectory(backupDir);
-            File.WriteAllText(Path.Combine(backupDir, $"{name}-{DateTime.Now:yyyy-MM-dd}.json"), json);
+            WriteAtomic(Path.Combine(backupDir, $"{name}-{DateTime.Now:yyyy-MM-dd}.json"), ProfileSecurity.BackupJson(name, json), keepPrevious: false);
             foreach (var old in Directory.GetFiles(backupDir, $"{name}-*.json").OrderByDescending(f => f).Skip(60))
                 File.Delete(old);
         }
@@ -762,7 +749,8 @@ public sealed partial class MainWindow : Window
             {
                 // the models Ollama has downloaded (starting Ollama if it isn't running)
                 await EnsureOllama();
-                var j = JsonNode.Parse(await http.GetStringAsync(ollamaBase + "/api/tags"));
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                var j = JsonNode.Parse(await ollamaHttp.GetStringAsync(ollamaBase + "/api/tags", timeout.Token));
                 // each model checked at the same time (one after another took longer with every model installed)
                 var names = (j?["models"]?.AsArray() ?? new JsonArray()).Select(tag => (string?)tag?["name"]).OfType<string>().ToList();
                 var local = await Task.WhenAll(names.Select(IsLocalModel));
@@ -815,9 +803,11 @@ public sealed partial class MainWindow : Window
             case "list":
             {
                 var dir = P("path");
+                // A folder that isn't there (an unplugged drive) is an error, not an empty folder: the scan keeps the
+                // songs it knew under it instead of dropping them.
                 return await Task.Run(() => Directory.Exists(dir)
                     ? new DirectoryInfo(dir).EnumerateFileSystemInfos().Take(20000).Select(f => new { name = f.Name, dir = f is DirectoryInfo, size = f is FileInfo fi ? fi.Length : 0, mtime = Ms(f.LastWriteTimeUtc) }).ToList<object>()
-                    : new List<object>());
+                    : throw new DirectoryNotFoundException("That folder isn't there"));
             }
             case "readText":
             {
@@ -832,7 +822,11 @@ public sealed partial class MainWindow : Window
                 var p = P("path");
                 if (!Inside(p, dataDir)) throw new UnauthorizedAccessException("Writing is only allowed inside String's data folder");
                 var text = S("text");
-                await Task.Run(() => WriteAtomic(p, text));
+                await Task.Run(() => {
+                    using var guard = new GuardedPath(dataDir, p, createParents: true);
+                    if (LinkInside(dataDir, p)) throw new UnauthorizedAccessException("The destination is a link");
+                    WriteAtomic(p, text);
+                });
                 return true;
             }
             case "copy":
@@ -840,7 +834,11 @@ public sealed partial class MainWindow : Window
                 // a file into the data folder (self-test songs, an add-on's files)
                 string src = P("src"), dst = P("dst");
                 if (!Inside(dst, dataDir)) throw new UnauthorizedAccessException("Copying is only allowed into String's data folder");
-                await Task.Run(() => { Directory.CreateDirectory(Path.GetDirectoryName(dst)!); File.Copy(src, dst, true); });
+                await Task.Run(() => {
+                    using var guard = new GuardedPath(dataDir, dst, createParents: true);
+                    if (LinkInside(dataDir, dst)) throw new UnauthorizedAccessException("The destination is a link");
+                    ProfileSecurity.CopySibling(src, dst);
+                });
                 return dst;
             }
             case "replaceSong":
@@ -858,12 +856,10 @@ public sealed partial class MainWindow : Window
                 var backup = Path.Combine(backupDir, $"{tag} {Path.GetFileName(p)}");
                 await Task.Run(() =>
                 {
-                    Directory.CreateDirectory(backupDir);
+                    using var guard = new GuardedPath(dataDir, backup, createParents: true);
+                    if (LinkInside(dataDir, backup)) throw new UnauthorizedAccessException("The backup is a link");
                     if (!File.Exists(backup)) File.Copy(p, backup);
-                    var tmp = p + ".string-new";
-                    File.WriteAllBytes(tmp, bytes);
-                    try { File.Replace(tmp, p, null); }
-                    catch { try { File.Delete(tmp); } catch { } throw; }
+                    ProfileSecurity.WriteSibling(p, file => file.Write(bytes), mustExist: true);
                 });
                 return new { path = p, backup };
             }
@@ -931,10 +927,11 @@ public sealed partial class MainWindow : Window
                 // the person's own look: <data>\look\, made the first time with a starter look.css (examples, all switched
                 // off), then shown in Explorer with look.css selected (not in a self-test, or with quiet)
                 var css = Path.Combine(LookDir, "look.css");
+                using var guard = new GuardedPath(dataDir, css, createParents: true);
+                if (LinkInside(dataDir, css)) throw new UnauthorizedAccessException("The stylesheet is a link");
                 var made = false;
                 if (!File.Exists(css))
                 {
-                    Directory.CreateDirectory(LookDir);
                     File.Copy(Path.Combine(webRoot, "look-starter.css"), css);
                     made = true;
                 }
@@ -949,8 +946,12 @@ public sealed partial class MainWindow : Window
                 var p = P("path");
                 if (!smoke)
                 {
-                    if (File.Exists(p)) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{p}\"") { UseShellExecute = true });
-                    else if (Directory.Exists(p)) Process.Start(new ProcessStartInfo("explorer.exe", $"\"{p}\"") { UseShellExecute = true });
+                    // Neither can start a program: Windows' own Explorer (by its full path) only selects a file, and a
+                    // folder opens with the "explore" verb, which only folders have, so a folder swapped for a program
+                    // after the check fails to open instead of running.
+                    if (File.Exists(p))
+                        Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), $"/select,\"{p}\"") { UseShellExecute = false });
+                    else if (Directory.Exists(p)) Process.Start(new ProcessStartInfo(p) { Verb = "explore", UseShellExecute = true });
                     else throw new FileNotFoundException("It isn't there any more");
                 }
                 return true;
@@ -1069,6 +1070,8 @@ public sealed partial class MainWindow : Window
         var full = Path.GetFullPath(Path.IsPathFullyQualified(exe) ? exe : Path.Combine(AppContext.BaseDirectory, exe));
         if (!Inside(full, AppContext.BaseDirectory) && !Inside(full, dataDir)) throw new UnauthorizedAccessException("String only runs programs from its own folders");
         if (!full.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(full)) throw new FileNotFoundException("Program not found: " + exe);
+        using var guard = new GuardedPath(Inside(full, AppContext.BaseDirectory) ? AppContext.BaseDirectory : dataDir, full);
+        using var program = GuardedPath.ReadFile(full, FileShare.Read);
         var psi = new ProcessStartInfo(full)
         {
             UseShellExecute = false, CreateNoWindow = true,
@@ -1129,7 +1132,7 @@ public sealed partial class MainWindow : Window
         try
         {
             using var c = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500));
-            using var r = await http.GetAsync(ollamaBase + "/api/version", c.Token);
+            using var r = await ollamaHttp.GetAsync(ollamaBase + "/api/version", c.Token);
             return r.IsSuccessStatusCode;
         }
         catch { return false; }

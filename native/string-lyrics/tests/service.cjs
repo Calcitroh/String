@@ -48,6 +48,20 @@ http.createServer = handler => {
           res.on('close', () => clearTimeout(timeout));
           return; // leave the socket open until the client cancels
         }
+        if (scenario === 'endless') {
+          // a line that never ends (64 MiB at most, so a failing test still finishes)
+          res.write(event('1| First\n'));
+          const chunk = 'x'.repeat(65536);
+          let sent = 0;
+          const more = () => {
+            while (!res.destroyed && sent < 64 << 20) {
+              sent += chunk.length;
+              if (!res.write(chunk)) return res.once('drain', more);
+            }
+            if (!res.destroyed) res.end();
+          };
+          return more();
+        }
         res.write('malformed event\n' + event('<thi') + event('nk>hidden\n') + event('</think>**1**) “ONE”\n2: Two\n'));
         if (scenario === 'four') res.write(event('3 - Three\n4– Four'));
         res.end('{"error":"fixture ended"}\n');

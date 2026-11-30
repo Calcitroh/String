@@ -26,11 +26,14 @@ mod ipc;
 use covers::Covers;
 use ipc::Pipe;
 use serde_json::{Value, json};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fmt, thread};
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::IO::CancelSynchronousIo;
 
 thread_local! { static PRIVATE_PIPE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 fn private_pipe_name() -> String {
@@ -260,6 +263,16 @@ impl Drop for Presence {
     fn drop(&mut self) {
         let _ = self.tx.send(Msg::Stop);
         if let Some(t) = self.thread.take() {
+            // a Discord that has stopped reading holds a write up for ever: after a moment that write is cancelled
+            let asked = Instant::now();
+            while !t.is_finished() {
+                if asked.elapsed() >= Duration::from_millis(500) {
+                    unsafe {
+                        let _ = CancelSynchronousIo(HANDLE(t.as_raw_handle()));
+                    }
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
             let _ = t.join();
         }
     }

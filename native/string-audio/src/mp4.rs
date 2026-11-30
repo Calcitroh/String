@@ -124,7 +124,8 @@ fn walk(
         } else if size == 0 {
             size = end - at;
         }
-        if size < body - at || at + size > end {
+        // (a 64-bit size can run past the end of numbers: compare it with what's left)
+        if size < body - at || size > end - at {
             break;
         }
         let box_end = at + size;
@@ -140,8 +141,9 @@ fn walk(
             }
         } else if CONTAINERS.contains(&&kind) {
             walk(f, body, box_end, depth + 1, found, trak)?;
-        } else if &kind == b"meta" {
-            // an MP4 `meta` is a full box (4 bytes of version and flags); QuickTime's isn't
+        } else if &kind == b"meta" && box_end - body >= 8 {
+            // an MP4 `meta` is a full box (4 bytes of version and flags); QuickTime's isn't (one
+            // too short to hold a box is passed over: reading on could end the file)
             let mut peek = [0u8; 8];
             f.read_exact(&mut peek)?;
             let skip = if &peek[4..8] == b"hdlr" || &peek[4..8] == b"ilst" {
@@ -275,5 +277,81 @@ mod tests {
         v1.extend_from_slice(&2112i64.to_be_bytes());
         v1.extend_from_slice(&0x0001_0000u32.to_be_bytes());
         assert_eq!(first_edit(&v1), Some((52_000, 2112)));
+    }
+
+    fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut b = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+        b.extend_from_slice(kind);
+        b.extend_from_slice(body);
+        b
+    }
+
+    /// A movie with one sound track whose edit list skips 2112 frames of priming.
+    fn movie(extra: &[u8]) -> Vec<u8> {
+        let mut mvhd = vec![0; 12];
+        mvhd.extend_from_slice(&1000u32.to_be_bytes());
+        mvhd.extend_from_slice(&[0; 4]);
+        let mut mdhd = vec![0; 12];
+        mdhd.extend_from_slice(&44_100u32.to_be_bytes());
+        mdhd.extend_from_slice(&(44_100u32 + 2112).to_be_bytes());
+        let mut hdlr = vec![0; 8];
+        hdlr.extend_from_slice(b"soun");
+        hdlr.extend_from_slice(&[0; 12]);
+        let mut elst = vec![0, 0, 0, 0, 0, 0, 0, 1];
+        elst.extend_from_slice(&1000u32.to_be_bytes());
+        elst.extend_from_slice(&2112i32.to_be_bytes());
+        elst.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        let mdia = [boxed(b"mdhd", &mdhd), boxed(b"hdlr", &hdlr)].concat();
+        let trak = [
+            boxed(b"mdia", &mdia),
+            boxed(b"edts", &boxed(b"elst", &elst)),
+        ]
+        .concat();
+        let moov = [boxed(b"mvhd", &mvhd), boxed(b"trak", &trak), extra.to_vec()].concat();
+        boxed(b"moov", &moov)
+    }
+
+    const WANT: Gapless = Gapless {
+        delay: 2112,
+        length: Some(44_100),
+    };
+
+    /// Reads a made-up file's gapless facts on a thread of its own, giving up after a while.
+    fn gapless_of(name: &str, bytes: &[u8]) -> Option<Option<Gapless>> {
+        let path =
+            std::env::temp_dir().join(format!("string-audio-mp4-{}-{name}", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = path.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(gapless(&p, 44_100));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(10)).ok();
+        let _ = std::fs::remove_file(&path);
+        got
+    }
+
+    #[test]
+    fn reads_a_made_up_movie() {
+        assert_eq!(gapless_of("plain.m4a", &movie(&[])), Some(Some(WANT)));
+    }
+
+    #[test]
+    fn a_box_claiming_more_than_any_file_holds_ends_the_walk() {
+        // after the movie, a box of 8 bytes and one whose 64-bit size runs past the end of
+        // numbers: added to its place, it would wrap round to the box before it
+        let mut file = movie(&[]);
+        file.extend(boxed(b"free", &[]));
+        file.extend(1u32.to_be_bytes());
+        file.extend(b"junk");
+        file.extend((u64::MAX - 7).to_be_bytes());
+        assert_eq!(gapless_of("huge.m4a", &file), Some(Some(WANT)));
+    }
+
+    #[test]
+    fn an_empty_meta_at_the_end_of_the_file_keeps_what_was_found() {
+        // the movie last in the file, its last box an empty `meta` (version and flags only)
+        let udta = boxed(b"udta", &boxed(b"meta", &[0; 4]));
+        assert_eq!(gapless_of("meta.m4a", &movie(&udta)), Some(Some(WANT)));
     }
 }

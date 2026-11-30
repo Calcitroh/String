@@ -156,6 +156,52 @@ fn the_first_song_starts_at_the_set_volume() {
 }
 
 #[test]
+fn a_volume_that_isnt_a_number_is_passed_over() {
+    let dir = scratch("volume-nan");
+    let song = dir.join("dc.wav");
+    write_wav(&song, SR, &level(0.5, SR as usize * 2));
+    let t = Track::new(1, &song);
+    let (mut p, _) = player(SR, Config::default(), vec![t.clone()]);
+    p.play_track(t, 0.0);
+    p.render_secs(0.2);
+    p.set_volume(f32::NAN);
+    p.render_secs(0.2);
+    p.set_volume(0.5);
+    let out = p.render_secs(0.5);
+    assert!(out.iter().all(|v| v.is_finite()), "the sound stays numbers");
+    let last = out[out.len() - 2];
+    assert!(
+        (last - 0.125).abs() < 1e-3,
+        "follows the next volume: {last}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_song_that_breaks_while_playing_is_reported_once() {
+    let dir = scratch("breaks");
+    let song = dir.join("dc.wav");
+    write_wav(&song, SR, &level(0.5, SR as usize * 4));
+    let t = Track::new(1, &song);
+    let (mut p, events) = player(SR, Config::default(), vec![t.clone()]);
+    p.play_track(t, 0.0);
+    p.render_secs(0.5);
+    // another program locks the whole file for a moment: reads from here on fail
+    let lock = std::fs::File::open(&song).unwrap();
+    lock.lock().unwrap();
+    p.render_secs(0.3);
+    drop(lock);
+    p.render_secs(4.0);
+    let names = names(&events);
+    let failed = names.iter().filter(|e| e.starts_with("failed")).count();
+    assert_eq!(failed, 1, "{names:?}");
+    assert!(
+        names.ends_with(&["ended 1".into(), "stopped".into()]),
+        "{names:?}"
+    );
+}
+
+#[test]
 fn wav_songs_hand_over_without_a_gap() {
     let dir = scratch("gapless-wav");
     let whole = signal(SR, SR as usize * 3);

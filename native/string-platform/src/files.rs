@@ -133,13 +133,15 @@ fn choose(
     }
 }
 
-/// Explorer at the file, selected; a folder opens itself.
+/// Explorer at the file, selected; a folder opens itself. Neither can start a program: a file is only ever selected,
+/// and a folder is opened with Explorer's own "explore" verb, which only folders have, so a folder swapped for a program
+/// after the check fails to open instead of running it.
 pub fn reveal(path: &Path) -> io::Result<()> {
     let meta = fs::metadata(path)
         .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "It isn't there any more"))?;
     com::init();
     if meta.is_dir() {
-        return shell_open(path.as_os_str());
+        return shell_execute(w!("explore"), path.as_os_str());
     }
     let full = std::path::absolute(path)?;
     let pidl = unsafe { ILCreateFromPathW(&wide(full.as_os_str())) };
@@ -176,14 +178,14 @@ pub fn open_web_link(url: &str) -> io::Result<()> {
             "Only web links (http, https) open",
         ));
     }
-    shell_open(OsStr::new(url))
+    shell_execute(w!("open"), OsStr::new(url))
 }
 
-fn shell_open(target: &OsStr) -> io::Result<()> {
+fn shell_execute(verb: PCWSTR, target: &OsStr) -> io::Result<()> {
     let r = unsafe {
         ShellExecuteW(
             None,
-            w!("open"),
+            verb,
             &wide(target),
             PCWSTR::null(),
             PCWSTR::null(),
@@ -339,6 +341,18 @@ mod tests {
             reveal(&dir.path().join("gone.mp3")).unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    /// A folder swapped for a program between the check and the opening: "explore" only opens folders, so it fails.
+    #[test]
+    fn explore_never_runs_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("Album.cmd");
+        fs::write(&program, "@echo off\r\necho ran> \"%~dp0marker.txt\"\r\n").unwrap();
+        com::init();
+        assert!(shell_execute(w!("explore"), program.as_os_str()).is_err());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!dir.path().join("marker.txt").exists());
     }
 
     #[test]

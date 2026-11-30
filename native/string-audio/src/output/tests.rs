@@ -16,12 +16,15 @@ impl Host for HostEvents {
 struct Song(std::path::PathBuf);
 impl Song {
     fn new(name: &str) -> Self {
+        Self::at(name, 8000)
+    }
+
+    fn at(name: &str, rate: u32) -> Self {
         // Four seconds of nonzero mono PCM. Only an in-memory mixer sees these samples.
         let dir =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-runs/device-change");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{name}-{}.wav", std::process::id()));
-        let rate = 8000u32;
         let data_bytes = rate * 4 * 2;
         let mut wav = b"RIFF".to_vec();
         wav.extend((36 + data_bytes).to_le_bytes());
@@ -84,7 +87,9 @@ fn check_blocked_open(skip_again: bool) {
     let (finished, done) = mpsc::channel();
     engine.set_preload_opener(move |path| {
         entered.send(()).unwrap();
-        gate.lock().unwrap().recv_timeout(Duration::from_secs(3))
+        gate.lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(3))
             .expect("source open blocked the engine until the deadline");
         let result = Source::open(path);
         finished.send(()).unwrap();
@@ -190,7 +195,10 @@ fn late_preload_plays_the_resampled_tail_and_can_be_superseded() {
     engine.set_preload_opener(move |path| {
         if path == blocked_path {
             entered.send(()).unwrap();
-            gate.lock().unwrap().recv_timeout(Duration::from_secs(3)).unwrap();
+            gate.lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap();
             finished.send(()).unwrap();
         }
         crate::source::Source::open(path)
@@ -515,6 +523,96 @@ fn stream_sleeps_after_pause_and_queue_end_and_wakes_on_play() {
         buf[0],
         buf[1599]
     );
+}
+
+#[test]
+fn a_seek_on_the_other_deck_during_a_rate_change_leaves_that_deck_free() {
+    // A, then B at another rate (so B plays on the other deck), then C back at A's rate
+    struct Three(Vec<Track>);
+    impl Host for Three {
+        fn next_after(&mut self, current: &Track) -> Option<Track> {
+            let i = self.0.iter().position(|t| t.key == current.key)?;
+            self.0.get(i + 1).cloned()
+        }
+        fn event(&mut self, _: Event) {}
+    }
+    let (a, b, c) = (
+        Song::new("deck-a"),
+        Song::at("deck-b", 16_000),
+        Song::new("deck-c"),
+    );
+    let tracks = vec![
+        Track::new(1, &a.0),
+        Track::new(2, &b.0),
+        Track::new(3, &c.0),
+    ];
+    let epoch = Instant::now();
+    let position = Arc::new(Position::new());
+    let (fa, ar) = deck::rings(48_000);
+    let (fb, br) = deck::rings(48_000);
+    let (mixer, link) = Mixer::new(48_000, [ar, br], Spectrum::new().shared, position.clone());
+    let mixer = Arc::new(Mutex::new(mixer));
+    let mut engine = Engine::new(
+        Box::new(Three(tracks.clone())),
+        Config::default(),
+        [fa, fb],
+        link,
+        position.clone(),
+    );
+    engine.offline();
+    let mut out = Output::<()>::new(mixer.clone(), epoch);
+    let open = |out: &mut Output<()>, engine: &mut Engine, ms, rate| {
+        out.update_with(
+            epoch + Duration::from_millis(ms),
+            engine,
+            |_| Ok(((), rate)),
+            |_| Ok(format!("Output {rate}")),
+        );
+    };
+    engine.command(Command::Play {
+        track: tracks[0].clone(),
+        from: 3.0,
+        start: true,
+    });
+    open(&mut out, &mut engine, 0, 48_000);
+    let mut block = [0.; 960];
+    for _ in 0..150 {
+        engine.pump();
+        mixer.lock().unwrap().render(&mut block, 0);
+    }
+    assert_eq!(engine::status(&position, None).key, Some(2), "B took over");
+
+    // the output is lost; the decoding tops up while nothing plays, then a seek in B
+    out.broken.store(true, Ordering::Relaxed);
+    out.update_with(
+        epoch + Duration::from_secs(2),
+        &mut engine,
+        |_| Err(Error::Output("no device".into())),
+        |_| unreachable!(),
+    );
+    for _ in 0..5 {
+        engine.pump();
+    }
+    engine.command(Command::Seek(1.0));
+    engine.command(Command::Volume(0.5));
+    // another device, at another rate
+    open(&mut out, &mut engine, 3_000, 44_100);
+    assert!(out.stream.is_some());
+    let mut heard = Vec::new();
+    for _ in 0..(3.5 * 44_100. / 480.) as usize {
+        engine.pump();
+        mixer.lock().unwrap().render(&mut block, 0);
+        heard.extend_from_slice(&block);
+    }
+    let st = engine::status(&position, None);
+    assert!(st.playing && st.key == Some(3), "{st:?}");
+    // B from the seek, at the volume set meanwhile (0.25 heard as 0.5 squared), then C at once
+    let at = |secs: f64| heard[(secs * 44_100.) as usize * 2];
+    assert!((at(1.0) - 0.0625).abs() < 1e-3, "{}", at(1.0));
+    let from = (0.3 * 44_100.) as usize;
+    let to = (3.4 * 44_100.) as usize;
+    let gap = (from..to).find(|&i| heard[i * 2].abs() < 0.02);
+    assert_eq!(gap, None, "a gap between B and C");
 }
 
 #[test]

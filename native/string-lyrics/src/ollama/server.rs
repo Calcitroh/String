@@ -23,9 +23,31 @@ use ureq::Agent;
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> *mut c_void;
+    fn SetInformationJobObject(job: *mut c_void, class: i32, info: *const c_void, len: u32) -> i32;
     fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
     fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
 }
+/// JOBOBJECT_EXTENDED_LIMIT_INFORMATION, with JOBOBJECT_BASIC_LIMIT_INFORMATION and IO_COUNTERS inside.
+#[repr(C)]
+#[derive(Default)]
+struct JobLimits {
+    per_process_user_time: i64,
+    per_job_user_time: i64,
+    flags: u32,
+    min_working_set: usize,
+    max_working_set: usize,
+    active_processes: u32,
+    affinity: usize,
+    priority_class: u32,
+    scheduling_class: u32,
+    io: [u64; 6],
+    process_memory: usize,
+    job_memory: usize,
+    peak_process_memory: usize,
+    peak_job_memory: usize,
+}
+const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
 struct OwnedServer {
     child: Child,
     job: OwnedHandle,
@@ -38,6 +60,20 @@ impl OwnedServer {
         }
         // CreateJobObjectW returned a fresh, non-null owned handle.
         let job = unsafe { OwnedHandle::from_raw_handle(handle) };
+        // Should String end without closing the service (a crash), Windows closes this handle, the job's only one
+        // (it isn't inherited), and that ends the server too. If this fails, closing the service still ends it.
+        let limits = JobLimits {
+            flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            ..Default::default()
+        };
+        let _ = unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                (&raw const limits).cast(),
+                size_of::<JobLimits>() as u32,
+            )
+        };
         let mut child = command
             .creation_flags(0x08000000)
             .stdin(Stdio::null())
@@ -153,7 +189,15 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
-    fn only_the_starter_owns_the_fake_server() {
+    #[cfg(target_pointer_width = "64")]
+    fn job_limits_have_windows_layout() {
+        assert_eq!(size_of::<JobLimits>(), 144);
+        assert_eq!(std::mem::offset_of!(JobLimits, flags), 16);
+        assert_eq!(std::mem::offset_of!(JobLimits, io), 64);
+    }
+
+    /// A server that starts the fake Ollama (with a model runner of its own) on a free port.
+    fn fake() -> Server {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         let mut owner = Server::external(&format!("http://{addr}"));
@@ -165,6 +209,47 @@ mod tests {
             Ok(cmd)
         }));
         drop(listener);
+        owner
+    }
+
+    fn runner(owner: &Server, http: &Agent) -> (&'static str, u16) {
+        let port = http
+            .get(format!("{}/_runner", owner.base))
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_json()
+            .unwrap();
+        ("127.0.0.1", port)
+    }
+
+    #[test]
+    fn a_started_server_ends_with_string_even_without_a_goodbye() {
+        // String ending without closing the service (a crash, or killed): Windows closes its handles, and the job's
+        // last handle closing must take the server and its runners with it
+        let owner = fake();
+        let http = local_http();
+        owner.ensure(&http, || false).unwrap();
+        let runner = runner(&owner, &http);
+        let started = std::mem::ManuallyDrop::new(owner.owned.lock().unwrap().take().unwrap());
+        // the fields moved out by hand, so the job's handle closes without its Drop (which ends the job itself)
+        let mut child = unsafe { ptr::read(&started.child) };
+        drop(unsafe { ptr::read(&started.job) });
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= end {
+                let _ = child.kill();
+                panic!("the server outlived its job");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!owner.up(&http));
+        assert!(std::net::TcpStream::connect(runner).is_err());
+    }
+
+    #[test]
+    fn only_the_starter_owns_the_fake_server() {
+        let owner = fake();
         let http = local_http();
         owner.ensure(&http, || false).unwrap();
         let id = owner.owned.lock().unwrap().as_ref().unwrap().child.id();
@@ -175,14 +260,7 @@ mod tests {
         guest.ensure(&http, || false).unwrap();
         guest.close();
         assert!(owner.up(&http));
-        let runner: u16 = http
-            .get(format!("{}/_runner", owner.base))
-            .call()
-            .unwrap()
-            .body_mut()
-            .read_json()
-            .unwrap();
-        let runner = ("127.0.0.1", runner);
+        let runner = runner(&owner, &http);
         assert!(std::net::TcpStream::connect(runner).is_ok());
         owner.close();
         assert!(!owner.up(&http));

@@ -17,7 +17,7 @@ use windows::Win32::Foundation::{CloseHandle, ERROR_NO_DATA, ERROR_PIPE_CONNECTE
 use windows::Win32::Storage::FileSystem::{PIPE_ACCESS_DUPLEX, ReadFile, WriteFile};
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_NOWAIT, PIPE_READMODE_BYTE,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows::core::HSTRING;
 
@@ -724,6 +724,89 @@ fn a_refused_application_id_stops_it() {
     );
     thread::sleep(Duration::from_millis(500));
     assert_eq!(d.seen.lock().unwrap().handshakes, 1, "never tries again");
+}
+
+/// A Discord that says hello, sends one big ping and then never reads again: the pong can't be written.
+fn deaf_discord(name: &str) -> (Arc<AtomicUsize>, mpsc::Sender<()>, thread::JoinHandle<()>) {
+    let path = format!(r"\\.\pipe\{name}");
+    let h = unsafe {
+        CreateNamedPipeW(
+            &HSTRING::from(path),
+            PIPE_ACCESS_DUPLEX,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            1,
+            1 << 20,
+            4096,
+            0,
+            None,
+        )
+    };
+    assert!(!h.is_invalid(), "the test's pipe");
+    let h = h.0 as isize;
+    let pinged = Arc::new(AtomicUsize::new(0));
+    let done = pinged.clone();
+    let (stop, stopped) = mpsc::channel::<()>();
+    let thread = thread::spawn(move || {
+        let h = HANDLE(h as _);
+        let read = |want: usize| {
+            let mut out = vec![0u8; want];
+            let mut at = 0;
+            while at < want {
+                let mut n = 0u32;
+                if unsafe { ReadFile(h, Some(&mut out[at..]), Some(&mut n), None) }.is_err() {
+                    break;
+                }
+                at += n as usize;
+            }
+            out
+        };
+        unsafe {
+            let _ = ConnectNamedPipe(h, None);
+        }
+        let head = read(8);
+        let len = u32::from_le_bytes(head[4..8].try_into().unwrap()) as usize;
+        read(len); // the handshake
+        send(
+            h,
+            1,
+            &json!({ "cmd": "DISPATCH", "evt": "READY", "data": { "user": { "username": "deaf" } } }),
+        );
+        send(h, 3, &json!({ "ping": "x".repeat(512 * 1024) }));
+        done.store(1, Ordering::SeqCst);
+        let _ = stopped.recv();
+        unsafe {
+            let _ = CloseHandle(h);
+        }
+    });
+    (pinged, stop, thread)
+}
+
+#[test]
+fn a_discord_that_stops_reading_does_not_hold_up_stopping() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("string-platform-deaf-discord-{}", std::process::id());
+    let (pinged, stop, server) = deaf_discord(&name);
+    let (events, on_event) = recorder();
+    let p = Presence::start(options(dir.path(), &name, None), on_event).unwrap();
+    assert!(
+        wait_for(6000, || has(&events, &Event::Connected("deaf".into()))
+            .then_some(()))
+        .is_some()
+    );
+    assert!(wait_for(6000, || (pinged.load(Ordering::SeqCst) == 1).then_some(())).is_some());
+    thread::sleep(Duration::from_millis(500)); // the pong is being written, and stays stuck
+    let (dropped, done) = mpsc::channel();
+    thread::spawn(move || {
+        drop(p);
+        let _ = dropped.send(());
+    });
+    let stopped = done.recv_timeout(Duration::from_secs(5));
+    drop(stop);
+    server.join().unwrap();
+    assert!(
+        stopped.is_ok(),
+        "stopping waited on a write Discord never read"
+    );
 }
 
 #[test]

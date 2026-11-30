@@ -81,6 +81,16 @@
     q.items = q.items.map((x, i) => typeof x === 'string' ? { id: x, m: man.has(i) ? 1 : 0 } : x).filter(x => x && x.id);
     delete q.man;
     if (q.at >= q.items.length) q.at = q.items.length - 1;
+    // A saved state is String's own file, but a copied or damaged one must put nothing but numbers where the screens
+    // write numbers straight into the page: the crossfade, the volume and each song's [plays, last played].
+    const num = (v, lo, hi, d) => typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d;
+    out.set.fade = Math.round(num(out.set.fade, 0, 12, 0));
+    out.vol = num(out.vol, 0, 1, base.vol);
+    const plays = {};
+    if (out.plays && typeof out.plays === 'object' && !Array.isArray(out.plays))
+      for (const [id, p] of Object.entries(out.plays))
+        if (Array.isArray(p) && typeof p[0] === 'number' && p[0] >= 1 && p[0] <= Number.MAX_SAFE_INTEGER) plays[id] = [Math.floor(p[0]), num(p[1], 0, 8.64e15, 0)];
+    out.plays = plays;
     return out;
   }
 
@@ -95,7 +105,7 @@
     const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
     return h ? `${h} hr ${m} min` : m ? `${m} min ${s % 60} sec` : `${s} sec`;
   }
-  const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
+  const plural = (n, w) => { n = Number(n) || 0; return `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`; };
   function when(ts) {
     if (!ts) return '';
     const { calendarDay } = StringStats;
@@ -897,12 +907,21 @@
     // tie (they move over to whichever copy stays)
     const prefer = t => 4 * (per.get(t.dir) || 0) / Math.max(1, all.length) + (s.liked[t.id] ? 1 : 0) + (inPl.has(t.id) ? 1 : 0) + ((s.plays[t.id] || [0])[0] ? 0.5 : 0);
     const apart = (a, b) => !!(s.notDupes || {})[pairKey(a.id, b.id)];
+    // The list is made again when the library changes (a rescan when String comes back into view): the copies you
+    // picked to keep, and the boxes you ticked or unticked yourself, stay as you left them, so a copy you chose to keep
+    // is never ticked behind your back. Only "Look again" goes back to String's own picks.
+    const kept = DUP.kept || new Set(), picked = DUP.picked || new Map();
     DUP.groups = N.dupes.duplicates(all, { prefer, apart });
     DUP.ver = L.version;
-    DUP.keep = DUP.groups.map(g => g[0].id);
+    DUP.keep = DUP.groups.map(g => (g.find(t => kept.has(t.id)) || g[0]).id);
     DUP.drop = new Set();
-    DUP.groups.forEach((g, gi) => tickGroup(gi));
+    DUP.groups.forEach((g, gi) => {
+      tickGroup(gi);
+      for (const t of g) if (t.id !== DUP.keep[gi] && picked.has(t.id)) { if (picked.get(t.id)) DUP.drop.add(t.id); else DUP.drop.delete(t.id); }
+    });
+    DUP.kept = kept; DUP.picked = picked;
   }
+  function lookAgain() { DUP.kept = null; DUP.picked = null; findDupes(); }
   const pairKey = (a, b) => a < b ? a + '\u0001' + b : b + '\u0001' + a;
   // "Not the same" on a maybe group: its copies that aren't surely the same stop being linked, for good
   function notSame(gi) {
@@ -939,7 +958,7 @@
     const head = pageTitle('Duplicates', 'Songs you have more than once', `<button class="btn sm" id="dpAgain">${belt.icon('reload')}Look again</button>`);
     if (!G.length) {
       v.innerHTML = head + `<div class="empty-note">No duplicates: every song is here once</div>` + hiddenNote() + apartNote();
-      $('#dpAgain', v).addEventListener('click', () => { findDupes(); render({ keep: true }); });
+      $('#dpAgain', v).addEventListener('click', () => { lookAgain(); render({ keep: true }); });
       return;
     }
     const extra = G.reduce((n, g) => n + g.length - 1, 0), maybes = G.filter(g => !g.sure).length;
@@ -964,9 +983,20 @@
       `<p class="dp-fine">Either way, the copy you keep takes over their likes, plays, loops, listening time and playlist places.</p></div>` +
       G.map((g, gi) => `<div class="dp-group${g.sure ? '' : ' maybe'}"><div class="dp-h"><b class="ellip">${esc(g[0].T)}</b><span class="ellip">${esc([...new Set(g.map(t => t.A).filter(Boolean))].join(' / '))}</span>` +
         `<em>${g.sure ? `${g.length} copies` : 'Maybe the same'}</em>${g.sure ? '' : `<button class="btn sm ghost" data-dp-apart="${gi}" title="They're different songs or versions: stop listing them">Not the same</button>`}</div>${g.map((t, i) => row(t, i, g, gi)).join('')}</div>`).join('') + hiddenNote() + apartNote();
-    $('#dpAgain', v).addEventListener('click', () => { findDupes(); render({ keep: true }); });
-    $$('[data-dp-keep]', v).forEach(r => r.addEventListener('change', () => { const gi = +r.dataset.dpKeep; DUP.keep[gi] = r.value; tickGroup(gi); render({ keep: true }); }));
-    $$('[data-dp-drop]', v).forEach(c => c.addEventListener('change', () => { if (c.checked) DUP.drop.add(c.dataset.dpDrop); else DUP.drop.delete(c.dataset.dpDrop); render({ keep: true }); }));
+    $('#dpAgain', v).addEventListener('click', () => { lookAgain(); render({ keep: true }); });
+    $$('[data-dp-keep]', v).forEach(r => r.addEventListener('change', () => {
+      const gi = +r.dataset.dpKeep, g = G[gi];
+      if (DUP.groups !== G || !g.some(t => t.id === r.value)) { render({ keep: true }); return; }   // a list made again meanwhile
+      for (const t of g) { DUP.kept.delete(t.id); DUP.picked.delete(t.id); }
+      DUP.kept.add(r.value); DUP.keep[gi] = r.value; tickGroup(gi); render({ keep: true });
+    }));
+    $$('[data-dp-drop]', v).forEach(c => c.addEventListener('change', () => {
+      const id = c.dataset.dpDrop;
+      if (DUP.groups !== G || DUP.keep.includes(id)) { render({ keep: true }); return; }
+      DUP.picked.set(id, c.checked);
+      if (c.checked) DUP.drop.add(id); else DUP.drop.delete(id);
+      render({ keep: true });
+    }));
     $$('[data-dp-play]', v).forEach(b => b.addEventListener('click', () => { const id = b.dataset.dpPlay; if ((P.current() || {}).id === id) P.toggle(); else P.playIds([id], 0, null); }));
     $$('[data-dp-fix]', v).forEach(b => b.addEventListener('click', () => fixDupes(b.dataset.dpFix).catch(e => belt.toast(e.message))));
     $$('[data-dp-apart]', v).forEach(b => b.addEventListener('click', () => notSame(+b.dataset.dpApart)));
@@ -1003,11 +1033,22 @@
     N.emit('merged', { from: d, to: k });   // for add-ons that keep records of their own about songs
   }
   async function fixDupes(mode) {
-    const plan = [];
-    DUP.groups.forEach((g, gi) => { const k = L.get(DUP.keep[gi]); if (k) for (const t of g) if (t.id !== k.id && DUP.drop.has(t.id)) plan.push([k, t]); });
+    let plan = [];
+    const keeping = new Set(DUP.keep);
+    DUP.groups.forEach((g, gi) => { const k = L.get(DUP.keep[gi]); if (k) for (const t of g) if (t.id !== k.id && !keeping.has(t.id) && DUP.drop.has(t.id)) plan.push([k, t]); });
     if (!plan.length) return;
     const mb = (plan.reduce((n, [, d]) => n + (d.size || 0), 0) / 1048576).toFixed(1);
     if (mode === 'recycle' && !await ask({ title: `Move ${copies(plan.length)} to the Recycle Bin?`, text: `${mb} MB of song files. You can put them back from the Recycle Bin; the copies you keep take over their likes, plays and playlist places.`, ok: 'Move to the Recycle Bin', danger: true })) return;
+    // Only files still as they were when the list was made: one replaced or changed since (another song saved under
+    // that name) is left alone, never recycled unseen.
+    let changed = 0;
+    if (mode === 'recycle') {
+      const now = await belt.native.stats(plan.map(([, d]) => d.path));
+      const before = plan.length;
+      plan = plan.filter(([, d], i) => now[i] && now[i].exists && !now[i].dir && now[i].size === d.size && now[i].mtime === d.mtime);
+      changed = before - plan.length;
+      if (!plan.length) { belt.toast('Those files changed since the list was made: nothing was moved. Press Look again.'); findDupes(); render({ keep: true }); return; }
+    }
     // a copy that's playing right now hands over to the kept one, at the same moment of the song
     const res = mode === 'recycle' ? await belt.native.recycle(plan.map(([, d]) => d.path)) : null;
     const moved = res && new Set(res.done.map(p => p.toLowerCase()));
@@ -1031,7 +1072,8 @@
       for (const p of res.done) delete (S().hidden || {})[p.toLowerCase()];
       N.save();
       await L.scan().catch(() => { });
-      belt.toast(res.failed.length ? `${copies(res.done.length)} moved to the Recycle Bin; ${res.failed.length} couldn't be: ${res.failed[0].error}` : `${copies(res.done.length)} moved to the Recycle Bin`);
+      belt.toast((res.failed.length ? `${copies(res.done.length)} moved to the Recycle Bin; ${res.failed.length} couldn't be: ${res.failed[0].error}` : `${copies(res.done.length)} moved to the Recycle Bin`) +
+        (changed ? ` · ${copies(changed)} changed since the list was made, so left alone` : ''));
     }
     findDupes();
     if (route() === 'dupes' || route() === 'settings') render({ keep: true });
@@ -1084,7 +1126,7 @@
       `<label class="f dc-id"><span class="lbl">Application ID</span><input class="field mono" id="dcId" value="${attr(s.discordId || '')}" placeholder="a long number from Discord's developer site" spellcheck="false" autocomplete="off" inputmode="numeric"></label>` +
       `<div class="set-row"><span>Your status line shows</span><div class="seg" id="dcShow">${[['song', 'Song'], ['artist', 'Artist'], ['app', 'App name']].map(([k, n]) => `<button data-k="${k}" class="${(s.dcShow || 'song') === k ? 'on' : ''}">${n}</button>`).join('')}</div></div>` +
       `<label class="switch"><span>Covers from Apple's iTunes search</span><input type="checkbox" id="dcCovers"${s.dcCovers ? ' checked' : ''}></label>` +
-      `<p class="dc-note">Discord only shows pictures that are on the web, so your own cover files can't appear there. With this on, the song and artist name go to Apple's iTunes search to find the cover; off, there's no picture.</p>` +
+      `<p class="dc-note">Discord only shows pictures that are on the web, so your own cover files can't appear there. With this on, the song and artist name go to Apple's iTunes search to find the cover (then to Deezer's if Apple has none); off, there's no picture.</p>` +
       `<div class="dc-status" id="dcStatus"></div>` +
       `<details class="dc-how"${s.discordId ? '' : ' open'}><summary>Getting an application ID (once)</summary><ol>` +
       `<li>Open <a class="link" data-ext="https://discord.com/developers/applications">Discord's developer site</a> and sign in with your Discord account.</li>` +

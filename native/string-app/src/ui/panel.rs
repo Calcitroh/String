@@ -649,16 +649,14 @@ pub fn ask(
         ui.add_space(14.);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let kind = if danger { Kind::Danger } else { Kind::Primary };
-            if Btn::new(ok, tint).kind(kind).show(ui).clicked()
-                || ui.input(|i| i.key_pressed(Key::Enter))
+            let yes = Btn::new(ok, tint).kind(kind).show(ui);
+            let no = Btn::new("Cancel", tint).kind(Kind::Ghost).show(ui);
+            // Enter on a focused Cancel is Cancel's click, never the answer.
+            if no.clicked() {
+                Some(false)
+            } else if yes.clicked() || (!no.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
             {
                 Some(true)
-            } else if Btn::new("Cancel", tint)
-                .kind(Kind::Ghost)
-                .show(ui)
-                .clicked()
-            {
-                Some(false)
             } else {
                 None
             }
@@ -722,5 +720,45 @@ mod tests {
         let (_, on, selected) = frame(1., over_second, true, "b");
         assert_eq!(on, (off.0 + 18., tint.ink(1.)));
         assert_eq!(selected.1, tint.ink(1.));
+    }
+
+    /// The answers of `ask` over a few frames, pressing these keys one frame each after the first.
+    fn ask_with_keys(keys: &[Key]) -> Option<bool> {
+        let ctx = Context::default();
+        crate::theme::install(&ctx);
+        let mut answer = None;
+        let frames = std::iter::once(None).chain(keys.iter().copied().map(Some));
+        for (i, key) in frames.enumerate() {
+            let events = key
+                .map(|key| {
+                    vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }]
+                })
+                .unwrap_or_default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800., 600.))),
+                time: Some(i as f64 * 0.1),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                answer = answer.or(ask(ui.ctx(), "Delete", "Sure?", "Delete", true, Tint::Mono));
+            });
+            out.drop_without_applying_deltas();
+        }
+        answer
+    }
+
+    #[test]
+    fn enter_answers_yes_but_on_a_focused_cancel_it_cancels() {
+        assert_eq!(ask_with_keys(&[Key::Enter]), Some(true));
+        // Tab reaches the answer button, then Cancel
+        assert_eq!(ask_with_keys(&[Key::Tab, Key::Enter]), Some(true));
+        assert_eq!(ask_with_keys(&[Key::Tab, Key::Tab, Key::Enter]), Some(false));
     }
 }

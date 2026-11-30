@@ -6,7 +6,7 @@
 //! runs there too.
 
 use crate::glyphs::{self, Glyph};
-use crate::{Hwnd, com};
+use crate::{Hwnd, com, no_unwind};
 use std::cell::{Cell, RefCell};
 use std::io;
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, LRESULT, WPARAM};
@@ -19,7 +19,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, DestroyIcon, HICON, IsWindowVisible, MSGFLT_ALLOW,
-    RegisterWindowMessageW, SM_CXSMICON, WM_COMMAND, WM_DPICHANGED, WM_SETTINGCHANGE,
+    RegisterWindowMessageW, SM_CXSMICON, WM_COMMAND, WM_DPICHANGED, WM_NCDESTROY, WM_SETTINGCHANGE,
 };
 use windows::core::{PCWSTR, w};
 
@@ -116,23 +116,27 @@ impl ThumbButtons {
 
 impl Drop for ThumbButtons {
     fn drop(&mut self) {
-        // buttons can't be taken off a window again: hidden instead
-        self.inner.update(true);
+        // unhooked first: while the taskbar takes the call below, this thread can be handed the window's messages
         unsafe {
             let _ = RemoveWindowSubclass(self.inner.hwnd, Some(subclass), SUBCLASS);
         }
+        // buttons can't be taken off a window again: hidden instead
+        self.inner.update(true);
     }
 }
 
 impl Inner {
+    /// The taskbar's list, made on first use. The cell isn't held while it's made: making it may hand this thread a
+    /// message that comes back here.
     fn list(&self) -> Option<ITaskbarList3> {
-        let mut list = self.list.borrow_mut();
-        if list.is_none() {
-            let made: Option<ITaskbarList3> =
-                unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER) }.ok();
-            *list = made.filter(|l| unsafe { l.HrInit() }.is_ok());
+        if let Some(list) = self.list.borrow().clone() {
+            return Some(list);
         }
-        list.clone()
+        let made: Option<ITaskbarList3> =
+            unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER) }.ok();
+        let made = made.filter(|l| unsafe { l.HrInit() }.is_ok());
+        self.list.replace(made.clone());
+        made
     }
 
     fn buttons(&self, hidden: bool) -> [THUMBBUTTON; 3] {
@@ -200,28 +204,35 @@ unsafe extern "system" fn subclass(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-    _id: usize,
+    id: usize,
     data: usize,
 ) -> LRESULT {
     let inner = unsafe { &*(data as *const Inner) };
-    if msg == inner.created {
+    if msg == WM_NCDESTROY {
+        // the window's last message: nothing comes here after it
+        unsafe {
+            let _ = RemoveWindowSubclass(hwnd, Some(subclass), id);
+        }
+    } else if msg == inner.created {
         // a new taskbar button (the window was shown, or Explorer started again): a fresh list, the buttons again
-        inner.list.replace(None);
-        inner.add();
+        no_unwind(|| {
+            inner.list.replace(None);
+            inner.add();
+        });
     } else if msg == WM_COMMAND && (wparam.0 >> 16) & 0xffff == THBN_CLICKED as usize {
         if let Some(b) = pressed((wparam.0 & 0xffff) as u32) {
             if let Ok(mut f) = inner.on_press.try_borrow_mut() {
-                f(b);
+                no_unwind(|| f(b));
             }
             return LRESULT(0);
         }
     } else if msg == WM_SETTINGCHANGE && is_colour_change(lparam) {
         if light_taskbar() != inner.light.get() {
-            inner.redraw();
+            no_unwind(|| inner.redraw());
         }
     } else if msg == WM_DPICHANGED {
         let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
-        inner.redraw();
+        no_unwind(|| inner.redraw());
         return r;
     }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
@@ -386,6 +397,31 @@ mod tests {
                 .iter()
                 .all(|b| !b.hIcon.is_invalid())
         );
+    }
+
+    #[test]
+    fn a_panicking_callback_does_not_end_the_program() {
+        // a panic unwinding into Windows would end the process; it stays in the callback instead
+        let w = TestWindow::new();
+        let calls = Rc::new(Cell::new(0));
+        let seen = calls.clone();
+        let thumbs = ThumbButtons::new(w.hwnd, move |_| {
+            seen.set(seen.get() + 1);
+            panic!("the test's own panic");
+        })
+        .unwrap();
+        press(&w, IDS[1], THBN_CLICKED);
+        press(&w, IDS[1], THBN_CLICKED);
+        assert_eq!(calls.get(), 2, "still hooked, and called again");
+        drop(thumbs);
+    }
+
+    #[test]
+    fn the_window_can_go_first() {
+        let w = TestWindow::new();
+        let thumbs = ThumbButtons::new(w.hwnd, |_| {}).unwrap();
+        drop(w);
+        drop(thumbs);
     }
 
     #[test]

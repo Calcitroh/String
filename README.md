@@ -59,10 +59,14 @@ String doesn't upload your library or listening history. These features make onl
 - **Lyrics** (off until you say yes): sends song title, artist, album, and length to [LRCLIB](https://lrclib.net).
 - **Discord covers** (off until you turn it on): sends song and artist name to Apple's iTunes search, then Deezer as a
   fallback.
+- **Genres** (off until you add your own Last.fm API key and turn it on): sends song title and artist to
+  [Last.fm](https://www.last.fm) to look up the genres its listeners tagged.
+- **Your own cover server** (only if you set one up for Discord): uploads the playing song's cover picture, and
+  nothing else, to the address you gave it.
 - **Updates** (on by default; disable in `Library → Updates`): checks GitHub once a day for the latest release.
 
 Your library, likes, playlists, and stats stay on your PC in `%LOCALAPPDATA%\String`, with a daily backup in
-`Documents\String Backup`.
+`Documents\String Backup`. New state backups omit the Last.fm API key. Enter it again in Settings after restoring a backup.
 
 ## Add-ons & Building
 

@@ -286,3 +286,75 @@ fn wide_filenames_are_discovered_and_changed_tags_are_reread() {
             .contains(r"\ud800.webm")
     );
 }
+
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) {
+    let ok = std::process::Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .unwrap()
+        .status
+        .success();
+    assert!(ok, "could not make a junction for the test");
+}
+
+/// A profile opened with --data keeps its backups inside it. A file there that is really another file (a hard link to
+/// something private) is never copied into the opening copy, and nothing is copied out of the profile through links.
+#[cfg(windows)]
+#[test]
+fn opening_copy_never_copies_a_linked_private_file() {
+    let shared = tempdir().unwrap();
+    let private = tempdir().unwrap();
+    let secret = private.path().join("notes.json");
+    fs::write(&secret, br#"{"private":"words"}"#).unwrap();
+    let date = Local::now().date_naive();
+    let copies = shared.path().join("backup");
+    fs::create_dir(&copies).unwrap();
+    fs::hard_link(&secret, copies.join(format!("listening-{date}.json"))).unwrap();
+    fs::hard_link(&secret, shared.path().join("spotify.json")).unwrap();
+    let folder = DataFolder::new(shared.path(), &copies);
+    folder.open().unwrap();
+    assert!(folder.keep_opening_copy().is_err());
+    let opened = copies.join("opened");
+    let mut found = vec![];
+    for entry in fs::read_dir(&opened).into_iter().flatten().flatten() {
+        for file in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+            found.push(fs::read(file.path()).unwrap());
+        }
+    }
+    assert!(!found.iter().any(|b| b.windows(5).any(|w| w == b"words")));
+    assert_eq!(fs::read(&secret).unwrap(), br#"{"private":"words"}"#);
+}
+
+/// An "opened" folder that is a link elsewhere gets no copies and no cleanup: the dated folders it points at stay.
+#[cfg(windows)]
+#[test]
+fn opening_copy_cleanup_never_follows_a_redirected_folder() {
+    let shared = tempdir().unwrap();
+    let elsewhere = tempdir().unwrap();
+    for day in 1..=12 {
+        fs::create_dir(elsewhere.path().join(format!("2020-01-{day:02}"))).unwrap();
+    }
+    let copies = shared.path().join("backup");
+    fs::create_dir(&copies).unwrap();
+    junction(&copies.join("opened"), elsewhere.path());
+    let folder = DataFolder::new(shared.path(), &copies);
+    let mut p = folder.open().unwrap();
+    assert!(folder.keep_opening_copy().is_err());
+    p.state.value.fields.insert("route".into(), "songs".into());
+    p.state.save().unwrap();
+    assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 12);
+    fs::remove_dir(copies.join("opened")).unwrap();
+    // a backup folder inside the profile that is itself a link is refused too, and the save still lands
+    let other = tempdir().unwrap();
+    fs::remove_dir_all(&copies).unwrap();
+    junction(&copies, other.path());
+    let mut p = folder.open().unwrap();
+    p.state.value.fields.insert("route".into(), "liked".into());
+    assert!(p.state.save().unwrap().backup_error.is_some());
+    assert_eq!(folder.read::<State>().unwrap().value.fields["route"], "liked");
+    assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
+    fs::remove_dir(&copies).unwrap();
+}

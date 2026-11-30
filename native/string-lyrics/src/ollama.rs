@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use server::Server;
 use std::{
-    io::{self, BufRead, BufReader},
+    io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -46,6 +46,8 @@ impl Job {
 
 /// The translations folder is shared with 1.x (translate.js), which keeps the same number.
 const CACHE_VERSION: u32 = 2;
+/// Far longer than any line of a streamed chat (one event: a few words).
+const LONGEST_LINE: u64 = 1 << 20;
 
 #[derive(Deserialize, Serialize)]
 struct Record {
@@ -351,11 +353,27 @@ impl Ollama {
             )));
         }
         let mut error = None;
-        for line in BufReader::new(res.body_mut().as_reader()).lines() {
+        let mut reader = BufReader::new(res.body_mut().as_reader());
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            // a line is one small event: one that never ends is cut off, not read for ever
+            if (&mut reader)
+                .take(LONGEST_LINE)
+                .read_until(b'\n', &mut line)?
+                == 0
+            {
+                break;
+            }
             if job.stopped() {
                 break;
             }
-            let Ok(event) = serde_json::from_str::<Value>(&line?) else {
+            if line.len() as u64 == LONGEST_LINE && line.last() != Some(&b'\n') {
+                return Err(io::Error::other("Ollama sent a line too long to read"));
+            }
+            let line = std::str::from_utf8(&line)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let Ok(event) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
             if let Some(e) = event["error"].as_str().filter(|e| !e.is_empty()) {

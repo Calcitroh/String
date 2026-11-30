@@ -230,6 +230,8 @@ impl Engine {
                     self.seek(position);
                 }
             }
+            // not a number: passed over (the sound thread would glide to it and stay there)
+            Command::Volume(v) if v.is_nan() => {}
             Command::Volume(v) => {
                 self.config.volume = v.clamp(0.0, 1.0);
                 if v > 0.0 {

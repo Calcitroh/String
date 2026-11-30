@@ -209,7 +209,10 @@ unsafe fn window(class: &HSTRING) -> io::Result<HWND> {
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
-        WM_COPYDATA => LRESULT(isize::from(unsafe { take(lparam) })),
+        // a panic taking them turns the paths down
+        WM_COPYDATA => LRESULT(isize::from(
+            crate::no_unwind(|| unsafe { take(lparam) }).unwrap_or(false),
+        )),
         WM_NCCREATE => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
         _ => LRESULT(0),
     }
@@ -520,6 +523,31 @@ mod tests {
             assert!(
                 !PeekMessageW(&mut MSG::default(), None, WM_QUIT, WM_QUIT, PM_REMOVE).as_bool()
             );
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_panic_while_taking_paths_turns_them_down() {
+        // a panic unwinding into Windows would end the process; the paths are refused instead
+        std::thread::spawn(|| {
+            let router = Router {
+                accept: Some(Box::new(|_, _, _| panic!("the test's own panic"))),
+                ..Router::new(Default::default())
+            };
+            ROUTER.with(|r| *r.borrow_mut() = Some(Arc::new(Mutex::new(router))));
+            let part = encode(&[PathBuf::from(r"C:\Music\a.wav")]).remove(0);
+            let cd = CopyData {
+                tag: MAGIC,
+                bytes: (part.len() * 2) as u32,
+                data: part.as_ptr().cast(),
+            };
+            let lparam = LPARAM(&cd as *const CopyData as isize);
+            for _ in 0..2 {
+                let r = unsafe { proc(HWND::default(), WM_COPYDATA, WPARAM(0), lparam) };
+                assert_eq!(r, LRESULT(0));
+            }
         })
         .join()
         .unwrap();

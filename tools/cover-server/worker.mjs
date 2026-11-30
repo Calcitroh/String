@@ -38,8 +38,8 @@ export default {
     }
     const declared = Number(request.headers.get('Content-Length') || 0);
     if (declared > LIMIT) return new Response(null, { status: 413 });
-    const body = new Uint8Array(await request.arrayBuffer());
-    if (body.length > LIMIT) return new Response(null, { status: 413 });
+    const body = await readPicture(request.body);
+    if (!body) return new Response(null, { status: 413 });
     if (body.length < 3 || body[0] !== 0xff || body[1] !== 0xd8 || body[2] !== 0xff) {
       return new Response(null, { status: 415 });
     }
@@ -49,6 +49,35 @@ export default {
     return new Response(null, { status: 201 });
   },
 };
+
+// Enforce the limit while reading, including uploads without a declared length.
+async function readPicture(stream) {
+  if (!stream) return new Uint8Array();
+  const reader = stream.getReader();
+  let picture = new Uint8Array(0);
+  let size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const end = size + value.byteLength;
+      if (end > LIMIT) {
+        await reader.cancel();
+        return null;
+      }
+      if (end > picture.byteLength) {
+        const next = new Uint8Array(Math.min(LIMIT, Math.max(end, 4096, picture.byteLength * 2)));
+        next.set(picture);
+        picture = next;
+      }
+      picture.set(value, size);
+      size = end;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return picture.subarray(0, size);
+}
 
 /** The upload key, compared in time that doesn't depend on where the two differ. No key set: nothing is allowed. */
 async function allowed(header, key) {

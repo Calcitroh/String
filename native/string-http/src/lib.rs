@@ -72,9 +72,13 @@ impl Client {
                 return Err(Error::TooManyRedirects);
             }
             redirects_left -= 1;
-            url = url
+            let next = url
                 .join(location.to_str().map_err(io::Error::other)?)
                 .map_err(io::Error::other)?;
+            if !redirect_allowed(&url, &next) {
+                return Err(io::Error::other("a redirect left https").into());
+            }
+            url = next;
         }
     }
 
@@ -97,6 +101,11 @@ impl Client {
             .build()
             .send(body)
     }
+}
+
+/// What was asked over https never goes on in plain http.
+fn redirect_allowed(from: &Url, to: &Url) -> bool {
+    from.scheme() != "https" || to.scheme() == "https"
 }
 
 #[cfg(test)]
