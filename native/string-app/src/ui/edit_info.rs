@@ -213,23 +213,20 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
         );
         ui.add_space(12.);
         ui.horizontal(|ui| {
-            if Btn::new("Reset all", tint)
-                .kind(Kind::Ghost)
-                .show(ui)
-                .clicked()
-            {
+            let reset = Btn::new("Reset all", tint).kind(Kind::Ghost).show(ui);
+            if reset.clicked() {
                 form.info = Info::default();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                save = Btn::new("Save", tint)
-                    .kind(Kind::Primary)
-                    .show(ui)
-                    .clicked()
-                    || (!fresh && ui.input(|i| i.key_pressed(Key::Enter)));
-                close = Btn::new("Cancel", tint)
-                    .kind(Kind::Ghost)
-                    .show(ui)
-                    .clicked();
+                let yes = Btn::new("Save", tint).kind(Kind::Primary).show(ui);
+                let no = Btn::new("Cancel", tint).kind(Kind::Ghost).show(ui);
+                // Enter saves from the boxes; on a focused Cancel or Reset all it is that button's click.
+                let enter = !fresh
+                    && !no.has_focus()
+                    && !reset.has_focus()
+                    && ui.input(|i| i.key_pressed(Key::Enter));
+                close = no.clicked();
+                save = !close && (yes.clicked() || enter);
             });
         });
     });

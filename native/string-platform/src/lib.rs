@@ -62,3 +62,9 @@ impl From<isize> for Hwnd {
         Hwnd(h)
     }
 }
+
+/// Runs part of a window procedure: a panic in it stops there (the panic hook has logged it) instead of unwinding into
+/// Windows, which would end the program. `None` when it panicked.
+pub(crate) fn no_unwind<T>(f: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
+}

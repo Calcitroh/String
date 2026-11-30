@@ -52,6 +52,12 @@ const three = Y.duplicates([
   { id: 'x1', path: 'C:\\M\\b.m4a', T: 'Static Bloom', A: 'Vorbis Band', duration: 269, format: 'm4a', size: 4e6 },
   { id: 'x2', path: 'C:\\M\\c.m4a', T: 'Static Bloom', A: 'Vorbis Band', duration: 269, format: 'm4a', size: 4e6 },
 ])[0];
+const albums = (a, b) => Y.duplicates([
+  { id: 'i1', path: 'C:\\M\\a\\intro.mp3', T: 'Intro', A: 'Ena', B: a, duration: 62, format: 'mp3', size: 4e6 },
+  { id: 'i2', path: 'C:\\M\\b\\intro.mp3', T: 'Intro', A: 'Ena', B: b, duration: 63, format: 'mp3', size: 4e6 },
+])[0];
+check('one title on two albums: a maybe, never ticked', albums('First Light', 'Second Wind') && !albums('First Light', 'Second Wind').sure);
+check('a single, a copy without an album, or the same album: sure', ['Intro - Single', ''].every(a => albums(a, 'Second Wind').sure) && albums('Ash', 'Ash (Deluxe)').sure);
 check('a maybe group keeps a copy from its biggest sure set', three && ['x1', 'x2'].includes(three[0].id) && same(three.sets.slice().sort(), [0, 0, 1]) && three.sets[0] === 0, three && three.map(t => t.id + ':' + three.sets[three.indexOf(t)]));
 
 console.log(`\n${pass} of ${pass + fail} checks passed`);

@@ -135,6 +135,9 @@ public sealed partial class MainWindow
         return new { current, installed = true, published = true, latest = r?.Version.ToString(3), newer = r is not null && r.Version > CurrentVersion, notes = r?.Notes ?? "", size = r?.Size ?? 0 };
     }
 
+    // the unpacked release's files, held open with writers and deleters kept out (see ExtractVerifiedRelease)
+    readonly System.Collections.Generic.List<Microsoft.Win32.SafeHandles.SafeFileHandle> releaseFiles = new();
+
     // downloads, verifies and unpacks the release named `want`, then starts its installer (a self-test only unpacks)
     async Task<object> UpdateInstall(string want)
     {
@@ -147,6 +150,8 @@ public sealed partial class MainWindow
         if (r.Size > MaxRelease) throw new InvalidDataException("That release is far bigger than String: not downloaded");
 
         // <data>\updates: String's own folder, never through a link (earlier downloads in it go first)
+        foreach (var h in releaseFiles) h.Dispose();
+        releaseFiles.Clear();
         var dir = Path.Combine(dataDir, "updates");
         if (LinkInside(dataDir, dir)) throw new IOException("String's updates folder is a link to somewhere else: not used");
         if (Directory.Exists(dir)) Directory.Delete(dir, true);
@@ -171,21 +176,18 @@ public sealed partial class MainWindow
             res.EnsureSuccessStatusCode();
             sig = Convert.FromBase64String(Encoding.ASCII.GetString(await ReadLimited(res, 4096)).Trim());
         }
-        bool signed;
-        using (var key = ECDsa.Create())
+        var unpacked = Path.Combine(dir, $"String-{ver}");
+        try
         {
+            using var key = ECDsa.Create();
             key.ImportSubjectPublicKeyInfo(Convert.FromBase64String(updateKeyArg ?? UpdateKey), out _);
-            await using var z = File.OpenRead(zipPath);
-            signed = key.VerifyData(z, sig, HashAlgorithmName.SHA256);
+            using var archive = File.OpenRead(zipPath);
+            releaseFiles.AddRange(ProfileSecurity.ExtractVerifiedRelease(archive, sig, key, unpacked));
         }
-        if (!signed)
+        finally
         {
             try { File.Delete(zipPath); } catch { }
-            throw new InvalidDataException("The download isn't signed with String's release key, so it wasn't installed");
         }
-        var unpacked = Path.Combine(dir, $"String-{ver}");
-        ZipFile.ExtractToDirectory(zipPath, unpacked);   // refuses entries that would land outside the folder
-        try { File.Delete(zipPath); } catch { }
         var app = Path.Combine(unpacked, "app");
         var script = Path.Combine(app, "setup", "install.ps1");
         if (!File.Exists(script) || !File.Exists(Path.Combine(app, "String.exe"))) throw new InvalidDataException("The release is missing String's installer");
@@ -197,7 +199,8 @@ public sealed partial class MainWindow
         // for Enter if the installer fails), for the folder this String is installed in. The two paths go in as
         // environment variables, never as part of the command, so no character in them (quotes of any kind, %, &, ^,
         // letters of any script) can be read as code.
-        var psi = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = false, WorkingDirectory = unpacked };
+        var shell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        var psi = new ProcessStartInfo(shell) { UseShellExecute = false, CreateNoWindow = false, WorkingDirectory = unpacked };
         foreach (var a in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
                      "$Host.UI.RawUI.WindowTitle = 'Updating String'; & $env:STRING_UPDATE_SCRIPT -To $env:STRING_UPDATE_TO; if ($LASTEXITCODE) { Read-Host 'Press Enter to close' }" })
             psi.ArgumentList.Add(a);
@@ -205,7 +208,12 @@ public sealed partial class MainWindow
         psi.Environment["STRING_UPDATE_TO"] = at;
         psi.Environment.Remove("PSModulePath");   // Windows PowerShell finds its own modules (see Install String.cmd)
         if (smoke) return new { ready = unpacked, version = ver, script = psi.Environment["STRING_UPDATE_SCRIPT"], to = psi.Environment["STRING_UPDATE_TO"] };
-        Process.Start(psi);
+        // The installer gets its own copies of the held handles, so the unpacked release stays as verified while it runs,
+        // even after it has asked this String to close. (If Windows refused, String's own still hold until it closes, and
+        // the installer checks each file against the verified list as it copies it, before it asks.)
+        using (var child = Process.Start(psi))
+            if (child is not null && ProfileSecurity.ShareHandles(child, releaseFiles) is var error and not 0)
+                LogError("update", new System.ComponentModel.Win32Exception(error));
         return new { started = true, version = ver };
     }
 }

@@ -131,9 +131,43 @@ struct Found {
     size: u64,
     mtime: i64,
 }
+/// The folder links (symlinks, junctions) on the way to a folder, as the real folder holding each one. A link back to
+/// one of them, to this folder or to a folder above one, leads round in a loop and is left out. Where a link leads is
+/// kept too: a scan follows links to the same real folder once, so many names for one folder (a folder of links to the
+/// next folder, again and again) can't multiply the work at every level.
+struct Links<'a> {
+    folder: &'a Path,
+    crossed: &'a [PathBuf],
+    real: Option<Option<PathBuf>>,
+}
+impl Links<'_> {
+    /// The links on the way to the folder `link` leads to and that real folder (when it can be told), or `None` for a
+    /// loop.
+    fn through(&mut self, link: &Path) -> Option<(Vec<PathBuf>, Option<PathBuf>)> {
+        let folder = self.folder;
+        let here = self
+            .real
+            .get_or_insert_with(|| fs::canonicalize(folder).ok());
+        let (Ok(target), Some(here)) = (fs::canonicalize(link), here.as_ref()) else {
+            // Where it leads can't be told: followed, as before.
+            return Some((self.crossed.to_vec(), None));
+        };
+        if self
+            .crossed
+            .iter()
+            .chain([here])
+            .any(|p| p.starts_with(&target))
+        {
+            return None;
+        }
+        Some((self.crossed.iter().chain([here]).cloned().collect(), Some(target)))
+    }
+}
+
 #[derive(Default)]
 struct Listing {
-    dirs: Vec<PathBuf>,
+    /// Subfolders to list next: the path, the links crossed on the way, and the real folder a link leads to.
+    dirs: Vec<(PathBuf, Vec<PathBuf>, Option<PathBuf>)>,
     files: Vec<Found>,
     cover: String,
     issues: Vec<Issue>,
@@ -150,8 +184,20 @@ impl Listing {
         }
         Ok(())
     }
-    fn entry(&mut self, entry: fs::DirEntry, path: &Path, name: &str, depth: u8) -> io::Result<()> {
+    fn entry(
+        &mut self,
+        entry: fs::DirEntry,
+        path: &Path,
+        name: &str,
+        depth: u8,
+        links: &mut Links,
+    ) -> io::Result<()> {
         let kind = entry.file_type()?;
+        // A folder picture that is a link could show (and, with a cover server, publish) a picture from anywhere, or
+        // reach out to a file share: only a real file in the folder is its cover, and a link isn't even followed.
+        if kind.is_symlink() && cover(name) {
+            return Ok(());
+        }
         let visit = depth < MAX_DEPTH && traversable(name);
         let m = if kind.is_symlink() {
             match fs::metadata(path) {
@@ -173,7 +219,15 @@ impl Listing {
         };
         if m.is_dir() {
             if visit {
-                self.dirs.push(path.to_owned());
+                let (crossed, target) = if kind.is_symlink() {
+                    let Some(through) = links.through(path) else {
+                        return Ok(());
+                    };
+                    through
+                } else {
+                    (links.crossed.to_vec(), None)
+                };
+                self.dirs.push((path.to_owned(), crossed, target));
             }
         } else if cover(name) {
             if self.cover.is_empty()
@@ -196,10 +250,15 @@ impl Listing {
         });
     }
 }
-fn list(root: &Path, depth: u8) -> Listing {
+fn list(root: &Path, depth: u8, crossed: &[PathBuf]) -> Listing {
     let mut out = Listing::default();
     let root = scan_input(root);
     let root = root.as_ref();
+    let mut links = Links {
+        folder: root,
+        crossed,
+        real: None,
+    };
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
         Err(error) => {
@@ -221,7 +280,7 @@ fn list(root: &Path, depth: u8) -> Listing {
             continue;
         };
         let path = child(root, &name);
-        if let Err(error) = out.entry(entry, &path, &name.to_lowercase(), depth)
+        if let Err(error) = out.entry(entry, &path, &name.to_lowercase(), depth, &mut links)
             && error.kind() != io::ErrorKind::NotFound
         {
             out.inaccessible(&path, error);
@@ -249,15 +308,24 @@ impl Library {
         let mut unread = vec![];
         let mut keep = HashSet::new();
         let mut seen = HashSet::new();
-        let mut dirs = roots.to_vec();
+        let mut followed = HashSet::new();
+        let mut dirs: Vec<_> = roots.iter().map(|root| (root.clone(), vec![], None)).collect();
         for depth in 0..=MAX_DEPTH {
-            dirs.retain(|p| seen.insert(track_id(&key_text(p))));
+            dirs.retain(|(p, _, target): &(PathBuf, Vec<PathBuf>, Option<PathBuf>)| {
+                seen.insert(track_id(&key_text(p)))
+                    && target
+                        .as_ref()
+                        .is_none_or(|t| followed.insert(track_id(&key_text(t))))
+            });
             if dirs.is_empty() {
                 break;
             }
-            let batch: Vec<_> = dirs.par_iter().map(|root| list(root, depth)).collect();
+            let batch: Vec<_> = dirs
+                .par_iter()
+                .map(|(root, crossed, _)| list(root, depth, crossed))
+                .collect();
             let mut next = vec![];
-            for (root, l) in dirs.iter().zip(batch) {
+            for ((root, _, _), l) in dirs.iter().zip(batch) {
                 covers.insert(
                     track_id(key_text(root).trim_end_matches(['\\', '/'])),
                     l.cover,
@@ -423,4 +491,72 @@ fn distinct_wide_folders_keep_their_tracks_and_covers() {
     assert!(changed.issues.is_empty());
     assert_eq!(library.tracks[0].id(), id);
     assert_eq!(library.tracks[0].tags.year, 2009);
+}
+
+/// A folder picture that is a link to a picture elsewhere is never the folder's cover (a real one beside it still is).
+/// Making a file link needs Windows' developer mode or an administrator; without either the test has nothing to check.
+#[cfg(all(test, windows))]
+#[test]
+fn a_linked_folder_picture_is_not_a_cover() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = tempfile::tempdir().unwrap();
+    fs::write(private.path().join("photo.jpg"), [0xff, 0xd8, 0xff]).unwrap();
+    let album = dir.path().join("Album");
+    fs::create_dir(&album).unwrap();
+    fs::write(album.join("song.webm"), [0x1a, 0x45, 0xdf, 0xa3]).unwrap();
+    if std::os::windows::fs::symlink_file(private.path().join("photo.jpg"), album.join("cover.jpg")).is_err() {
+        eprintln!("skipped: this account can't make file links");
+        return;
+    }
+    let mut library = Library::default();
+    library.scan(&[dir.path().to_path_buf()], &[]);
+    assert_eq!(library.tracks.len(), 1);
+    assert!(library.tracks[0].cover.is_empty(), "{}", library.tracks[0].cover);
+    fs::write(album.join("folder.png"), []).unwrap();
+    let mut library = Library::default();
+    library.scan(&[dir.path().to_path_buf()], &[]);
+    assert_eq!(native_path(&library.tracks[0].cover), album.join("folder.png"));
+}
+
+/// Folders that are links to the same real folder are followed once per scan: a chain of folders each holding three
+/// links to the next used to be listed 3 + 9 + 27 + 81 times, and each song kept under every one of those names.
+#[cfg(all(test, windows))]
+#[test]
+fn many_links_to_one_folder_are_followed_once() {
+    let junction = |link: &Path, target: &Path| {
+        let ok = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "could not make a junction for the test");
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let real = dir.path().join("real");
+    fs::create_dir(&root).unwrap();
+    let levels: Vec<_> = (1..=4).map(|n| real.join(format!("d{n}"))).collect();
+    for (n, d) in levels.iter().enumerate() {
+        fs::create_dir_all(d).unwrap();
+        fs::write(d.join(format!("song{n}.webm")), [0x1a, 0x45, 0xdf, 0xa3]).unwrap();
+    }
+    let mut links = vec![];
+    for name in ["a", "b", "c"] {
+        junction(&root.join(name), &levels[0]);
+        links.push(root.join(name));
+        for (n, d) in levels.iter().enumerate().skip(1) {
+            junction(&levels[n - 1].join(name), d);
+            links.push(levels[n - 1].join(name));
+        }
+    }
+    let mut library = Library::default();
+    let report = library.scan(std::slice::from_ref(&root), &[]);
+    for link in &links {
+        fs::remove_dir(link).unwrap();
+    }
+    assert!(report.issues.is_empty(), "{:?}", report.issues.len());
+    assert_eq!(library.tracks.len(), 4, "one copy of each folder's song");
 }

@@ -428,6 +428,15 @@ impl Mixer {
 
     /// Forgets every deck's state (the output's rate changed; the engine loads again).
     pub fn reset(&mut self) -> [u32; 2] {
+        // Commands still waiting were for the old loads (a seek on the other deck would make it
+        // current again); only the settings that name no deck carry over.
+        while let Ok(cmd) = self.cmds.pop() {
+            match cmd {
+                Cmd::Volume(v) => self.set_volume(v),
+                Cmd::Spectrum(on) => self.spectrum_on = on,
+                _ => {}
+            }
+        }
         for d in &mut self.decks {
             d.role = Role::Idle;
             d.pending = None;
@@ -596,13 +605,7 @@ impl Mixer {
                         }
                     }
                 }
-                Cmd::Volume(v) => {
-                    self.volume_target = v;
-                    if !self.running {
-                        // nothing sounds: no need to glide (and the first song starts at its level)
-                        self.volume = v;
-                    }
-                }
+                Cmd::Volume(v) => self.set_volume(v),
                 Cmd::Spectrum(on) => self.spectrum_on = on,
             }
         }
@@ -611,6 +614,14 @@ impl Mixer {
             // must not leave the previous song playing while the engine waits for I/O.
             self.running = false;
             self.transport.set(0.0);
+        }
+    }
+
+    fn set_volume(&mut self, v: f32) {
+        self.volume_target = v;
+        if !self.running {
+            // nothing sounds: no need to glide (and the first song starts at its level)
+            self.volume = v;
         }
     }
 

@@ -123,6 +123,24 @@ fn cancel_interrupts_stalled_stream_and_replacement_discards_partial_output() {
     assert!(!tmp.path().join("translations").exists());
 }
 #[test]
+fn a_reply_line_that_never_ends_is_cut_off() {
+    let tmp = tempdir().unwrap();
+    let fake = Fake::new("ollama", "endless");
+    let api = Ollama::with_base_url(tmp.path(), &fake.base).unwrap();
+    let path = tmp.path().join("song.mp3");
+    let t = song(&path);
+    let mut updates = Vec::new();
+    let r = api.translate(&t, &["one", "two"], OPT, |i, s| {
+        updates.push((i, s.map(str::to_owned)))
+    });
+    assert_eq!(updates, [(0, Some("First".to_owned()))]);
+    assert!(
+        r.error.as_deref().is_some_and(|e| e.contains("too long")),
+        "{:?}",
+        r.error
+    );
+}
+#[test]
 fn javascript_and_rust_send_the_same_prompt() {
     // 1.x and 2.0 share the translations folder and its cache version.
     let js = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/wwwroot/translate.js");

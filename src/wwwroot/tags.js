@@ -297,7 +297,9 @@
       } else if (type === 6) {
         const head = await r.bytes(o, Math.min(len, 4096));
         const pic = flacPicture(head, 0);
-        if (pic.at <= head.length && (!best || (pic.kind === 3 && best.kind !== 3))) best = { o: o + pic.at, n: pic.n, m: pic.mime, kind: pic.kind };
+        // the picture must lie inside its own block (never run on into the sound) and be a cover's size
+        const fits = pic.at <= head.length && pic.n > 0 && pic.at + pic.n <= len && pic.n <= ART_MAX;
+        if (fits && (!best || (pic.kind === 3 && best.kind !== 3))) best = { o: o + pic.at, n: pic.n, m: pic.mime, kind: pic.kind };
       }
       p = o + len;
       if (last) break;
@@ -418,7 +420,7 @@
                 if (key === '©lyr') {
                   if (t._wantLyrics && !t._lyrics && vn < (1 << 20)) t._lyrics = U8.decode(await r.bytes(vo, vn));
                 } else if (key === 'covr') {
-                  if (!t.art) {
+                  if (!t.art && vn <= ART_MAX) {
                     const head = await r.bytes(vo, 4);
                     const m = kind === 14 ? 'image/png' : kind === 13 ? 'image/jpeg' : imgType(head, 0) || 'image/jpeg';
                     t.art = { o: vo, n: vn, m };
@@ -511,6 +513,8 @@
     const text = (t._lyrics || '').replace(/\r\n?/g, '\n').trim();
     return text ? text : null;
   }
+  // The largest picture read whole, from any kind of file (String 2.0 has the same limit).
+  const ART_MAX = 32 << 20;
   async function readArt(read, size) {
     const t = await parse(read, size, true);
     if (!t._pic || !t._pic.bytes || !t._pic.bytes.length) return null;

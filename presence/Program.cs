@@ -108,10 +108,70 @@ static class Program
         foreach (var n in names)
         {
             var p = new NamedPipeClientStream(".", n, PipeDirection.InOut, PipeOptions.Asynchronous);
-            try { await p.ConnectAsync(400); return p; }
-            catch { p.Dispose(); }
+            try { await p.ConnectAsync(400); if (SameSession(p)) return p; }
+            catch { }
+            p.Dispose();
         }
         return null;
+    }
+
+    // Pipe names are shared by everyone signed in to the PC: a pipe made by another person's Discord, or by anything
+    // else that isn't running as this person in this Windows session (a service, a program started as another account),
+    // never hears what this person plays. A process the helper may not even look at counts as someone else's.
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint pid);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool ProcessIdToSessionId(uint pid, out uint session);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")]
+    static extern IntPtr GetCurrentProcess();
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length, out int needed);
+    [DllImport("advapi32.dll")]
+    static extern bool EqualSid(IntPtr a, IntPtr b);
+    static bool SameSession(NamedPipeClientStream p) =>
+        GetNamedPipeServerProcessId(p.SafePipeHandle, out var server)
+        && ProcessIdToSessionId(server, out var theirs)
+        && ProcessIdToSessionId((uint)Environment.ProcessId, out var ours)
+        && theirs == ours
+        && SameUser(server);
+    // a process's TOKEN_USER (its first field points at the account's SID), or zero; the caller frees it
+    static IntPtr UserOf(IntPtr process)
+    {
+        if (!OpenProcessToken(process, 0x8 /* TOKEN_QUERY */, out var token)) return IntPtr.Zero;
+        try
+        {
+            GetTokenInformation(token, 1 /* TokenUser */, IntPtr.Zero, 0, out var length);
+            if (length <= 0) return IntPtr.Zero;
+            var info = Marshal.AllocHGlobal(length);
+            if (GetTokenInformation(token, 1, info, length, out _)) return info;
+            Marshal.FreeHGlobal(info);
+            return IntPtr.Zero;
+        }
+        finally { CloseHandle(token); }
+    }
+    internal static bool SameUser(uint pid)
+    {
+        var process = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+        if (process == IntPtr.Zero) return false;
+        IntPtr theirs = IntPtr.Zero, ours = IntPtr.Zero;
+        try
+        {
+            theirs = UserOf(process);
+            ours = UserOf(GetCurrentProcess());
+            return theirs != IntPtr.Zero && ours != IntPtr.Zero && EqualSid(Marshal.ReadIntPtr(theirs), Marshal.ReadIntPtr(ours));
+        }
+        finally
+        {
+            CloseHandle(process);
+            if (theirs != IntPtr.Zero) Marshal.FreeHGlobal(theirs);
+            if (ours != IntPtr.Zero) Marshal.FreeHGlobal(ours);
+        }
     }
 
     /* ---------- frames: opcode and length (little-endian uint32), then JSON ---------- */

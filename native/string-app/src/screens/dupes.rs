@@ -1128,7 +1128,8 @@ fn row(ui: &mut Ui, v: &mut View<'_>, st: &mut State, gi: usize, ci: usize) {
         );
         ui.interact(names, ui.scope_id().with("path"), Sense::hover())
             .on_hover_text(native_path(&c.path).display().to_string());
-        if wide {
+        // what the copy is used for looks through every playlist: only for rows on screen
+        if wide && ui.is_rect_visible(r) {
             let meta = ui::area(names.right() + 12., r.top(), flex - names_w, r.height());
             ui::label(
                 &p,

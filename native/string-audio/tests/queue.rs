@@ -215,6 +215,26 @@ fn songs_at_different_rates_hand_over_without_a_gap() {
     );
 }
 
+#[test]
+fn a_next_song_of_a_few_frames_doesnt_hold_up_the_one_after_it() {
+    // resampled: the song before's last frames sit in the resampler until the next song's
+    // frames push them out, and this one has almost none
+    let dir = scratch("tiny-next");
+    let (a, b, c) = (dir.join("a.wav"), dir.join("b.wav"), dir.join("c.wav"));
+    write_wav(&a, 44_100, &level(0.3, 44_100));
+    write_wav(&b, 44_100, &level(0.3, 10));
+    write_wav(&c, 44_100, &level(0.6, 44_100));
+    let tracks = vec![Track::new(1, &a), Track::new(2, &b), Track::new(3, &c)];
+    let (host, events) = ListHost::new(tracks.clone());
+    let mut p = OfflinePlayer::new(SR, Config::default(), host);
+    p.play_track(tracks[0].clone(), 0.0);
+    let out = p.render_secs(2.0);
+    assert_eq!(p.status().key, Some(3), "C plays after A and B");
+    let c_heard = out.chunks(2).filter(|f| (f[0] - 0.6).abs() < 1e-3).count();
+    assert!(c_heard > SR as usize / 2, "C heard for {c_heard} frames");
+    assert_eq!(names(&events)[..3], ["started 1", "ended 1", "started 2"]);
+}
+
 fn names(events: &Arc<Mutex<Vec<Event>>>) -> Vec<String> {
     events
         .lock()

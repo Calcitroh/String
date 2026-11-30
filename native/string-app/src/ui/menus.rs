@@ -1320,9 +1320,13 @@ pub fn eq_bars(p: &Painter, r: Rect, playing: bool, time: f64, hi: Tint) {
 pub fn takes_keys(ctx: &Context) -> bool {
     let mut s = state();
     if let Some(d) = &mut s.dialog {
+        // On a focused button Enter is that button's click (Cancel cancels), so it's left for the button.
+        let on_button = ctx
+            .memory(|m| m.focused())
+            .is_some_and(|f| f != Id::unique("string ask field"));
         // Taken here so the page underneath never sees the key.
         ctx.input_mut(|i| {
-            if i.consume_key(Modifiers::NONE, Key::Enter) {
+            if !on_button && i.consume_key(Modifiers::NONE, Key::Enter) {
                 d.answer = Some(true);
             } else if i.consume_key(Modifiers::NONE, Key::Escape) {
                 d.answer = Some(false);

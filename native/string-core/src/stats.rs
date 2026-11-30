@@ -119,12 +119,23 @@ impl<'de> Deserialize<'de> for Listening {
         if take(&mut fields, "v").as_f64().is_some_and(|v| v != 1.) {
             return Err(D::Error::custom("unsupported listening version"));
         }
+        // A history read as empty would be saved over the real one, so a part in another shape is an error.
+        let mut part = |key: &str, shaped: fn(&Value) -> bool| {
+            let value = take(&mut fields, key);
+            if value.is_null() || shaped(&value) {
+                Ok(value)
+            } else {
+                Err(D::Error::custom(format!(
+                    "the listening history's '{key}' is damaged"
+                )))
+            }
+        };
+        let artists = part("artists", Value::is_array)?;
+        let tracks = part("tracks", Value::is_array)?;
+        let saved_days = part("days", Value::is_object)?;
         // Keep dictionary slots stable: dropping one would credit every following song to its neighbor.
-        let saved_artists: Vec<_> = array(take(&mut fields, "artists"))
-            .into_iter()
-            .map(string)
-            .collect();
-        let saved_tracks: Vec<_> = array(take(&mut fields, "tracks"))
+        let saved_artists: Vec<_> = array(artists).into_iter().map(string).collect();
+        let saved_tracks: Vec<_> = array(tracks)
             .into_iter()
             .map(|row| {
                 let mut cells = array(row).into_iter();
@@ -136,7 +147,7 @@ impl<'de> Deserialize<'de> for Listening {
             })
             .collect();
         let mut days = Days::default();
-        for (date, value) in object(take(&mut fields, "days")) {
+        for (date, value) in object(saved_days) {
             let Some(date) = date
                 .parse::<NaiveDate>()
                 .ok()

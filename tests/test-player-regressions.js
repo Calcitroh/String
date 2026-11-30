@@ -579,6 +579,25 @@ async function run() {
   a.next();
   assert.equal(a.current().id, 's1');
   console.log('ok   restored queues keep their list range and context, including legacy saves');
+
+  // a copied or damaged state.json or library.json puts only numbers where the screens write numbers into the page
+  const bad = '<img src=x onerror=alert(1)>';
+  const typed = decoded({ v: 1, vol: bad, set: { fade: bad }, plays: { a: [bad, 1], b: [3, bad], c: 'x', d: [2.7, 5e9] } });
+  assert.equal(typed.set.fade, 0);
+  assert.equal(typed.vol, state.vol);
+  assert.deepEqual(JSON.parse(JSON.stringify(typed.plays)), { b: [3, 0], d: [2, 5e9] });
+  const older = decoded({ v: 1, vol: 0.4, set: { fade: 6 }, plays: { a: [12, 1700000000000] } });
+  assert.equal(older.set.fade, 6);
+  assert.equal(older.vol, 0.4);
+  assert.deepEqual(JSON.parse(JSON.stringify(older.plays)), { a: [12, 1700000000000] });
+  assert.equal(decoded({ v: 1, set: { fade: 40 } }).set.fade, 12);
+  const fromCache = scanner.N.lib.fromCache;
+  const cached = fromCache({ path: 'C:\\m\\a.mp3', track: bad, year: bad, disc: 2, title: 'Song', artist: { toString() { return bad; } }, art: { o: bad, n: 4 }, size: 10 });
+  assert.deepEqual(JSON.parse(JSON.stringify(cached)), { path: 'C:\\m\\a.mp3', disc: 2, title: 'Song', size: 10 });
+  assert.deepEqual(JSON.parse(JSON.stringify(fromCache({ path: 'C:\\m\\b.flac', track: 3, year: 1999, art: { o: 100, n: 2000, m: 'image/jpeg' }, readError: 1 }))),
+    { path: 'C:\\m\\b.flac', track: 3, year: 1999, art: { o: 100, n: 2000, m: 'image/jpeg' }, readError: 1 });
+  assert.equal(fromCache({ path: 7 }), null);
+  console.log('ok   restored play counts, crossfade and cached track numbers stay numbers');
 }
 // the page modules leave timers running (a loop's watch, a lyrics retry, Discord status), as they would in String
 run().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>setImmediate(()=>process.exit(process.exitCode||0)));

@@ -41,7 +41,15 @@ struct Entry<'a> {
     title: String,
     artist: String,
     plain: String,
+    /// The album's core name, and whether it is a single (named after the song).
+    album: String,
+    single: bool,
     prefer: f64,
+}
+/// Sure copies are of one recording: on the same album, or one of them on none or on a single. Two songs of one title
+/// on two albums (an "Intro" on each) are only possible copies: listed, never ticked for removal.
+fn albums_agree(x: &Entry<'_>, y: &Entry<'_>) -> bool {
+    x.album.is_empty() || y.album.is_empty() || x.album == y.album || x.single || y.single
 }
 fn quality(s: &str) -> u8 {
     match s {
@@ -168,7 +176,7 @@ pub fn duplicates(lib: &Library, state: &State) -> Vec<DuplicateGroup> {
     let playlists = state.fields["playlists"].as_array().into_iter().flatten();
     let listed: HashSet<_> = playlists
         .flat_map(|p| p["items"].as_array().into_iter().flatten())
-        .filter_map(|row| row["id"].as_str())
+        .filter_map(|row| row.as_str().or(row["id"].as_str()))
         .collect();
     let tracks: Vec<_> = lib.visible(state).collect();
     let dir = |t: &Track| t.path.rfind(['\\', '/']).unwrap_or(0);
@@ -182,6 +190,8 @@ pub fn duplicates(lib: &Library, state: &State) -> Vec<DuplicateGroup> {
         let id = track.id();
         let names = display_names(state, track);
         let (plain, key) = title_parts(&names.title);
+        let album = title_parts(&names.album).1;
+        let single = !album.is_empty() && album == key;
         if !key.is_empty() {
             buckets.entry(key).or_default().push(i);
         }
@@ -195,6 +205,8 @@ pub fn duplicates(lib: &Library, state: &State) -> Vec<DuplicateGroup> {
             title: norm(&names.title),
             artist: norm(&names.artist),
             plain,
+            album,
+            single,
             prefer,
         });
     }
@@ -217,7 +229,7 @@ pub fn duplicates(lib: &Library, state: &State) -> Vec<DuplicateGroup> {
                     continue;
                 }
                 all.join(i, j);
-                if a > 0. && b > 0. && same && !x.artist.is_empty() {
+                if a > 0. && b > 0. && same && !x.artist.is_empty() && albums_agree(x, y) {
                     let (r, s) = (sure.root(i), sure.root(j));
                     let range = (bounds[r].0.min(bounds[s].0), bounds[r].1.max(bounds[s].1));
                     if range.1 - range.0 <= 2. {
@@ -346,15 +358,26 @@ pub fn merge_copy<'a>(
         .into_iter()
         .flatten()
     {
+        // A row is `{ "id", "at" }` or, in older profiles, the bare id. The dropped copy's rows become the kept
+        // one's, and only the kept song is left once: every other row stays as it was.
+        let row_id = |row: &Value| row.as_str().or(row["id"].as_str()).map(str::to_owned);
         if let Some(rows) = p["items"].as_array_mut()
-            && rows.iter().any(|row| row["id"] == drop)
+            && rows.iter().any(|row| row_id(row).as_deref() == Some(drop))
         {
-            let mut seen = HashSet::new();
+            let mut kept = false;
             rows.retain_mut(|row| {
-                if row["id"] == drop {
-                    row["id"] = keep.into();
+                match row_id(row).as_deref() {
+                    Some(id) if id == drop => {
+                        if row.is_string() {
+                            *row = keep.into();
+                        } else {
+                            row["id"] = keep.into();
+                        }
+                    }
+                    Some(id) if id == keep => {}
+                    _ => return true,
                 }
-                seen.insert(row["id"].as_str().map(str::to_owned))
+                !std::mem::replace(&mut kept, true)
             });
             p["updated"] = now_ms.into();
         }

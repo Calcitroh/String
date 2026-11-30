@@ -2,11 +2,13 @@
 title Install String
 rem Installs String for this Windows user from the unzipped String.zip (the work is done by app\setup\install.ps1).
 if not exist "%~dp0app\String.exe" goto unzip
+rem Windows' own programs by their full paths: a command name alone is looked for in the current folder first,
+rem where a program saved beside this file would run instead.
 rem Windows PowerShell finds its own modules again if another PowerShell left its module path behind
 set "PSModulePath="
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0app\setup\install.ps1"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0app\setup\install.ps1"
 if errorlevel 1 goto stop
-timeout /t 4 >nul
+"%SystemRoot%\System32\timeout.exe" /t 4 >nul
 exit /b 0
 
 :unzip

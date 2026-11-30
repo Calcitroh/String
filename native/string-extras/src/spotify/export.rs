@@ -95,7 +95,9 @@ fn collect(
     seen: &mut HashSet<(PathBuf, String)>,
 ) -> io::Result<()> {
     if fs::metadata(path)?.is_dir() {
-        if depth > DEPTH {
+        // Each real folder is read once, whatever names (links) lead to it: a folder of links to the next folder,
+        // again and again, can't multiply the work at every level.
+        if depth > DEPTH || !seen.insert((fs::canonicalize(path)?, String::from("(folder)"))) {
             return Ok(());
         }
         for entry in fs::read_dir(path)? {
@@ -171,7 +173,7 @@ pub fn holds(path: &Path) -> Holds {
 fn look(path: &Path, songs: bool) -> Holds {
     let mut found = Holds::default();
     match fs::metadata(path) {
-        Ok(m) if m.is_dir() => look_in(path, 0, songs, songs, &mut found),
+        Ok(m) if m.is_dir() => look_in(path, 0, songs, songs, &mut found, &mut HashSet::new()),
         Ok(_) if is_zip(path) => match zip_has_history(path) {
             Ok(history) => found.history = history,
             Err(_) => found.unreadable = true,
@@ -197,8 +199,16 @@ fn known(want_songs: bool, found: Holds) -> bool {
     found.history && (found.music || !want_songs)
 }
 /// Lists `dir`, `depth` folders below the path given: for history while `find_history` would, and for songs while
-/// `songs` (the scan goes there) and none are found yet.
-fn look_in(dir: &Path, depth: usize, songs: bool, want_songs: bool, found: &mut Holds) {
+/// `songs` (the scan goes there) and none are found yet. `links`: the real folders links have led to so far; each is
+/// looked in once, so many links to one folder can't multiply the work at every level.
+fn look_in(
+    dir: &Path,
+    depth: usize,
+    songs: bool,
+    want_songs: bool,
+    found: &mut Holds,
+    links: &mut HashSet<PathBuf>,
+) {
     let history = depth <= DEPTH;
     let songs = songs && !found.music;
     if !history && !songs {
@@ -224,7 +234,19 @@ fn look_in(dir: &Path, depth: usize, songs: bool, want_songs: bool, found: &mut 
         // A link is followed, as `find_history` and the scan follow it; `find_history` refuses one it can't follow.
         let folder = if kind.is_symlink() {
             match fs::metadata(entry.path()) {
-                Ok(m) => m.is_dir(),
+                Ok(m) if m.is_dir() => match fs::canonicalize(entry.path()) {
+                    Ok(real) => {
+                        if !links.insert(real) {
+                            continue;
+                        }
+                        true
+                    }
+                    Err(_) => {
+                        found.unreadable |= history;
+                        continue;
+                    }
+                },
+                Ok(_) => false,
                 Err(_) => {
                     found.unreadable |= history;
                     continue;
@@ -247,7 +269,7 @@ fn look_in(dir: &Path, depth: usize, songs: bool, want_songs: bool, found: &mut 
         }
     }
     for (folder, songs) in folders {
-        look_in(&folder, depth + 1, songs, want_songs, found);
+        look_in(&folder, depth + 1, songs, want_songs, found, links);
         if known(want_songs, *found) {
             return;
         }

@@ -16,11 +16,13 @@ const REPARSE: u32 = 0x400;
 const OPEN_REPARSE: u32 = 0x0020_0000;
 const DIRECTORY: u32 = 0x0200_0000;
 
-// Attributes-only handles do not participate in Windows' delete-sharing checks.
+// Pins a folder while an update is prepared and installed: without delete sharing it can't be renamed, moved or
+// deleted. Writes stay shared: renaming a file into a folder held without them fails (a sharing violation), and String
+// saves its documents into the data folder by doing exactly that.
 pub(super) fn open_dir(path: &Path) -> io::Result<File> {
     let f = OpenOptions::new()
         .access_mode(0x81) // FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES
-        .share_mode(1) // FILE_SHARE_READ
+        .share_mode(1 | 2) // FILE_SHARE_READ | FILE_SHARE_WRITE
         .custom_flags(OPEN_REPARSE | DIRECTORY)
         .open(path)?;
     let m = f.metadata()?;

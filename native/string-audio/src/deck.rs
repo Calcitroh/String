@@ -111,6 +111,8 @@ struct Job {
     /// Told to finish at the end.
     release: bool,
     done: bool,
+    /// A read failed and was reported (once per song, however often it's read again).
+    failed: bool,
 }
 
 impl Job {
@@ -184,12 +186,18 @@ impl Feeder {
             source.seek(from)?;
         }
         let rates = (source.info().rate, self.rate);
-        let resampler = match self.job.take() {
-            Some(mut j) if j.resampler.rates() == rates => {
+        // checked before the playing job is let go, so a song that can't be played leaves the deck as it was
+        let fresh = match &self.job {
+            Some(j) if j.resampler.rates() == rates => None,
+            _ => Some(Resampler::new(rates.0, rates.1).map_err(Error::Open)?),
+        };
+        let resampler = match (self.job.take(), fresh) {
+            (_, Some(fresh)) => fresh,
+            (Some(mut j), None) => {
                 j.resampler.reset();
                 j.resampler
             }
-            _ => Resampler::new(rates.0, rates.1),
+            (None, None) => unreachable!("a fresh resampler is made when there is no job"),
         };
         let lead_in = resampler.lead_in();
         let lead = if keep_lead_in { lead_in } else { 0 };
@@ -208,6 +216,7 @@ impl Feeder {
             held: false,
             release: false,
             done: false,
+            failed: false,
         });
         Ok(self.begin(from))
     }
@@ -226,6 +235,7 @@ impl Feeder {
         job.held = false;
         job.release = false;
         job.done = false;
+        job.failed = false;
         self.chain = None;
         self.joint = None;
         Ok(self.begin(from))
@@ -372,7 +382,11 @@ impl Feeder {
         let mut fill = Fill::default();
         loop {
             self.flush();
-            if self.staged_at < self.staged.len() {
+            // The song before a chained one ends inside the resampler: the chained song's frames
+            // push it out. Until they have, decode on (into the staging if the ring is full), or
+            // its end never reaches the ring and nothing after it plays.
+            let before_inside = self.joint.is_some_and(|j| self.queued < j.at);
+            if self.staged_at < self.staged.len() && !before_inside {
                 fill.waiting = true;
                 return fill;
             }
@@ -383,7 +397,7 @@ impl Feeder {
                 return fill;
             }
             // room for a step? (writing into a nearly full ring a frame at a time wastes calls)
-            if self.samples.slots() < STEP * 2 {
+            if self.samples.slots() < STEP * 2 && !before_inside {
                 return fill;
             }
             self.decoded.clear();
@@ -391,7 +405,11 @@ impl Feeder {
             let got = match job.source.read(&mut self.decoded, STEP) {
                 Ok(n) => n,
                 Err(e) => {
-                    fill.failed = Some((job.handle, e));
+                    // once: a song held at its end is read again on every fill
+                    if !job.failed {
+                        job.failed = true;
+                        fill.failed = Some((job.handle, e));
+                    }
                     0
                 }
             };
@@ -426,6 +444,7 @@ impl Feeder {
                     job.fed = 0;
                     job.held = false;
                     job.release = false;
+                    job.failed = false;
                     let kind = MarkerKind::Begin {
                         pos: 0,
                         handle: job.handle,
@@ -439,8 +458,10 @@ impl Feeder {
                     });
                     continue;
                 }
-                if !job.release {
-                    // the engine decides what follows (it may chain a song on)
+                if !job.release && !before_inside {
+                    // the engine decides what follows (it may chain a song on); a chained song
+                    // that ran out before pushing the song before out can't wait for that (the
+                    // engine asks only once it's heard): it ends here
                     job.held = true;
                     return fill;
                 }
@@ -510,5 +531,115 @@ impl Feeder {
             self.written += n as u64;
             self.staged_at += n * 2;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// A stereo 16-bit WAV of `frames` frames at a steady level, in a folder of this test's own.
+    fn wav(name: &str, rate: u32, frames: usize) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("string-audio-deck-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        let data = (frames * 4) as u32;
+        let mut b = b"RIFF".to_vec();
+        b.extend((36 + data).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(2u16.to_le_bytes());
+        b.extend(rate.to_le_bytes());
+        b.extend((rate * 4).to_le_bytes());
+        b.extend(4u16.to_le_bytes());
+        b.extend(16u16.to_le_bytes());
+        b.extend(b"data");
+        b.extend(data.to_le_bytes());
+        b.extend([0, 32].into_iter().cycle().take(data as usize));
+        std::fs::write(&path, b).unwrap();
+        path
+    }
+
+    /// The sound thread's side, taking whatever is there: frames read and markers seen.
+    fn drain(
+        ring: &mut (rtrb::Consumer<f32>, rtrb::Consumer<Marker>),
+        got: &mut (u64, Vec<Marker>),
+    ) {
+        let n = ring.0.slots();
+        if let Ok(chunk) = ring.0.read_chunk(n) {
+            chunk.commit_all();
+        }
+        got.0 += (n / 2) as u64;
+        while let Ok(m) = ring.1.pop() {
+            got.1.push(m);
+        }
+    }
+
+    /// A file claiming a sample rate no sound has (a few hertz, millions) is refused like an unplayable song: no panic,
+    /// no enormous resampler, and the song already loaded stays.
+    #[test]
+    fn an_impossible_sample_rate_is_refused() {
+        let good = wav("good.wav", 44_100, 4_410);
+        let (mut f, _ring) = rings(48_000);
+        f.load(Source::open(&good).unwrap(), 1, 1, 0, false).unwrap();
+        let era = f.era;
+        let mut opened = 0;
+        for (name, rate) in [("slow.wav", 4), ("fast.wav", 2_000_000)] {
+            let path = wav(name, rate, 64);
+            if let Ok(source) = Source::open(&path) {
+                opened += 1;
+                assert!(matches!(f.load(source, 2, 2, 0, false), Err(Error::Open(_))), "{rate} Hz");
+            }
+            assert_eq!(f.era, era, "{rate} Hz: the loaded song stays");
+        }
+        assert!(opened > 0, "the decoder refused both files itself: nothing reached the deck");
+    }
+
+    #[test]
+    fn a_chained_song_that_gives_almost_nothing_still_lets_the_song_before_end() {
+        // resampled (most songs on most devices): at the song's end its last frames are still
+        // inside the resampler, and the next song is too short to push them out
+        let a = wav("a.wav", 44_100, 22_050);
+        let b = wav("b.wav", 44_100, 10);
+        let (mut f, mut ring) = rings(48_000);
+        let mut got = (0, Vec::new());
+        f.load(Source::open(&a).unwrap(), 1, 1, 0, false).unwrap();
+        let first = f.era;
+        while !f.held() {
+            f.fill();
+            drain(&mut ring, &mut got);
+        }
+        f.chain(Source::open(&b).unwrap(), 2, 2).ok().unwrap();
+        f.fill();
+        assert_eq!(
+            f.joined(),
+            Some(2),
+            "the next song took over in the decoding"
+        );
+        // the queue changes: the chained song goes after all
+        let (era, _) = f.break_chain().expect("a joint to break");
+        for _ in 0..10 {
+            f.fill();
+            drain(&mut ring, &mut got);
+        }
+        let end = got
+            .1
+            .iter()
+            .find(|m| m.era == first && m.kind == MarkerKind::End);
+        let stop = got
+            .1
+            .iter()
+            .find(|m| m.era == era && m.kind == MarkerKind::Stop);
+        let (Some(end), Some(stop)) = (end, stop) else {
+            panic!("the song before never ended: {:?}", got.1);
+        };
+        // every frame of the song before reached the ring, and every frame up to the stop (the
+        // dropped song's few, if already in the ring, are skipped by the mixer)
+        let whole = Resampler::new(44_100, 48_000).unwrap().out_frames(22_050);
+        assert_eq!(end.at, whole);
+        assert!(stop.at >= whole && stop.at == got.0, "{stop:?}, {got:?}");
+        let _ = std::fs::remove_dir_all(a.parent().unwrap());
     }
 }

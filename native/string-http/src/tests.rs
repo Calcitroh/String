@@ -233,3 +233,11 @@ fn put_sends_a_picture_sized_body() {
     let (_, got) = worker.join().unwrap();
     assert_eq!(got, body);
 }
+
+#[test]
+fn a_redirect_never_leaves_https() {
+    let u = |s: &str| Url::parse(s).unwrap();
+    assert!(redirect_allowed(&u("https://a.test/x"), &u("https://b.test/y")));
+    assert!(!redirect_allowed(&u("https://a.test/x"), &u("http://a.test/x")));
+    assert!(redirect_allowed(&u("http://127.0.0.1:1/x"), &u("http://127.0.0.1:2/y")));
+}

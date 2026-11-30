@@ -57,6 +57,23 @@
     t.q = norm([t.T, t.A, t.B, t.albumArtist, t.genre, t.name].join(' '));
     return t;
   }
+  // The cache is String's own file, but a copied or damaged one must put nothing on the screens but text and numbers:
+  // each kept field gets its type here, and anything else is left out (the next scan reads that song's tags again).
+  const NUM = ['size', 'mtime', 'added', 'track', 'disc', 'year', 'duration'];
+  const STR = ['path', 'title', 'artist', 'album', 'albumArtist', 'genre', 'format', 'cover'];
+  function fromCache(raw) {
+    if (!raw || typeof raw !== 'object' || typeof raw.path !== 'string' || !raw.path) return null;
+    const t = {};
+    for (const k of NUM) { const v = raw[k]; if (typeof v === 'number' && Number.isFinite(v) && v >= 0) t[k] = v; }
+    for (const k of STR) { const v = raw[k]; if (typeof v === 'string' && v) t[k] = v; }
+    const a = raw.art;
+    if (a && typeof a === 'object') {
+      if (a.p === 1) t.art = { p: 1 };
+      else if (Number.isSafeInteger(a.o) && Number.isSafeInteger(a.n) && a.o >= 0 && a.n > 0) t.art = { o: a.o, n: a.n, m: typeof a.m === 'string' ? a.m : '' };
+    }
+    if (raw.readError) t.readError = 1;
+    return t;
+  }
   function make(raw) {
     const t = { ...raw };
     t.id = raw.path.toLowerCase();
@@ -121,7 +138,7 @@
       const text = await belt.native.readText(await dataPath());
       if (!text) return;
       const j = JSON.parse(text);
-      if (j && j.v === 1 && Array.isArray(j.tracks)) for (const raw of j.tracks) if (raw && raw.path) { const t = make(raw); L.tracks.set(t.id, t); }
+      if (j && j.v === 1 && Array.isArray(j.tracks)) for (const raw of j.tracks) { const c = fromCache(raw); if (c) { const t = make(c); L.tracks.set(t.id, t); } }
     } catch (e) { console.warn('library cache', e); }
   }
   let saveTimer = 0;
@@ -277,5 +294,5 @@
     return { tracks, albums, artists, playlists };
   }
 
-  Object.assign(L, { loadCache, saveCache, scan, refresh, index, get, ids, search, finalize, nameTitle, AUDIO, base, dirOf });
+  Object.assign(L, { loadCache, saveCache, scan, refresh, index, get, ids, search, finalize, nameTitle, AUDIO, base, dirOf, fromCache });
 })();

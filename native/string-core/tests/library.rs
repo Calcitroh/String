@@ -111,6 +111,48 @@ fn failures_from_reader_are_retried_even_when_file_is_unchanged() {
     let r = l.scan(&roots, &[]);
     assert_eq!((r.read, r.issues.len(), l.tracks[0].read_error), (1, 0, 0));
 }
+#[cfg(windows)]
+#[test]
+fn a_folder_link_back_up_the_tree_is_not_scanned_again() {
+    let junction = |link: &std::path::Path, target: &std::path::Path| {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    };
+    let t = tempdir().unwrap();
+    let root = t.path().join("Music");
+    let elsewhere = t.path().join("Elsewhere");
+    for dir in [&root, &root.join("A"), &root.join("B"), &elsewhere] {
+        fs::create_dir(dir).unwrap();
+    }
+    fs::write(root.join("song.wav"), wave()).unwrap();
+    fs::write(root.join("A").join("a.wav"), wave()).unwrap();
+    fs::write(elsewhere.join("other.wav"), wave()).unwrap();
+    // A link back up the tree, two that lead into each other, and one to a folder outside it that links to itself.
+    junction(&root.join("A").join("up"), &root);
+    junction(&root.join("A").join("to B"), &root.join("B"));
+    junction(&root.join("B").join("to A"), &root.join("A"));
+    junction(&root.join("Linked"), &elsewhere);
+    junction(&elsewhere.join("again"), &elsewhere);
+    let mut l = Library::default();
+    let r = l.scan(std::slice::from_ref(&root), &[]);
+    assert!(r.issues.is_empty(), "{:?}", r.issues);
+    let mut found: Vec<_> = l
+        .tracks
+        .iter()
+        .map(|t| t.path[root.to_str().unwrap().len() + 1..].to_owned())
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [r"A\a.wav", r"B\to A\a.wav", r"Linked\other.wav", "song.wav"]
+    );
+}
+
 #[test]
 #[ignore = "creates 12,000 temporary WAV files; run explicitly for a timing sample"]
 fn twelve_thousand() {

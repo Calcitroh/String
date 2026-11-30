@@ -323,6 +323,78 @@ fn compact_equal_order_manual_indices_and_legacy_defaults() {
 }
 
 #[test]
+fn a_list_started_from_an_earlier_list_leaves_no_later_boundary() {
+    let mut lib = catalog();
+    lib.songs.push("s5".into());
+    lib.tracks.insert("s5".into(), Song::default());
+    let group = |key: &str, s| Group {
+        key: key.into(),
+        name: key.into(),
+        ids: ids(s),
+    };
+    lib.albums = vec![group("x", "s1 s2 s3"), group("y", "s4"), group("z", "s5")];
+    let mut q = Queue::default();
+    q.play_ids(&ids("s1 s2 s3"), 2, ctx("album", "x"), &lib);
+    q.next(false, opts(), &lib);
+    assert_eq!(q.current(), Some("s4"));
+    // Back to the first song of the earlier album; every song after it then fails to play.
+    assert!(q.jump(0, &lib));
+    for id in ["s2", "s3", "s4"] {
+        lib.tracks.get_mut(id).unwrap().unplayable = true;
+    }
+    q.next(false, opts(), &lib);
+    assert_eq!(q.current(), Some("s5"));
+    assert_eq!(q.context(Some(0))["key"], "x");
+    assert_eq!(q.context(None)["key"], "z");
+    q.clear_manual();
+    q.set_repeat(Repeat::All);
+    assert_eq!(q.previous(0., &lib), Some("s1"));
+    q.set_shuffle(false, &lib);
+    assert_eq!(q.next(false, opts(), &lib), NextAction::Start);
+    assert_eq!(q.current(), Some("s1"));
+}
+
+#[test]
+fn shuffle_off_keeps_the_upcoming_songs_when_the_list_order_is_unknown() {
+    let lib = catalog();
+    // An older queue whose playlist is gone: its original order can't be restored.
+    let mut state: State = serde_json::from_value(json!({"v":1,"queue":{
+        "items":["s1","s2","s3"],"orig":null,"at":0,"ctx":{"kind":"pl","key":"gone"}
+    }}))
+    .unwrap();
+    let q = &mut state.queue;
+    assert!(q.needs_legacy_order());
+    q.restore_legacy_order(vec![]);
+    q.set_shuffle(false, &lib);
+    assert_eq!(upcoming(q), ids("s2 s3"));
+    q.set_shuffle(true, &lib);
+    let shuffled = upcoming(q);
+    q.set_shuffle(false, &lib);
+    assert_eq!(upcoming(q), shuffled);
+    assert_eq!(upcoming(q).len(), 2);
+}
+
+#[test]
+fn a_song_moved_into_an_earlier_list_joins_it() {
+    let lib = catalog();
+    let mut q = Queue::default();
+    q.play_ids(&ids("s1 s4"), 1, ctx("album", "one"), &lib);
+    q.next(false, opts(), &lib);
+    assert_eq!(q.items().len(), 4);
+    assert!(q.jump(0, &lib));
+    // s3, from the album playing after this one, moves in before s4.
+    q.move_before(3, 1);
+    assert_eq!(upcoming(&q), ids("s3 s4 s2"));
+    let keys: Vec<_> = (0..4).map(|i| q.context(Some(i))["key"].clone()).collect();
+    assert_eq!(keys, ["one", "one", "one", "two"]);
+    q.set_repeat(Repeat::All);
+    for want in ["s3", "s4", "s1"] {
+        q.next(false, opts(), &lib);
+        assert_eq!(q.current(), Some(want));
+    }
+}
+
+#[test]
 fn genre_list_continues_like_a_search() {
     let lib = catalog();
     for kind in ["search", "genre"] {

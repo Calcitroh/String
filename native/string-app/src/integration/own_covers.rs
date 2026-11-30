@@ -155,6 +155,12 @@ impl OwnCovers {
         self.send_latest();
     }
 
+    /// Forget the picture waiting to be sent (sharing was turned off, or the music paused): nothing goes up until a
+    /// picture is wanted again. One already on its way can't be called back.
+    pub fn withdraw(&mut self) {
+        self.latest = None;
+    }
+
     fn send_latest(&mut self) {
         let (Some(server), Some((name, jpeg))) = (&self.server, &self.latest) else {
             return;
@@ -462,6 +468,26 @@ mod tests {
         }
         assert!(own.address(&s).unwrap().starts_with(&f.base));
         assert_eq!(f.puts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_withdrawn_cover_is_not_retried() {
+        let f = fake(503);
+        let dir = tempfile::tempdir().unwrap();
+        set_server(dir.path(), &f.base);
+        let mut own = OwnCovers::new(dir.path().into(), Context::default());
+        own.retry_after = Duration::from_millis(50);
+        own.want(source("a"), b"\xFF\xD8\xFFa".to_vec());
+        wait_for(&mut own, OwnCoverStatus::Offline);
+        assert_eq!(f.puts.load(Ordering::SeqCst), 1);
+        // sharing is turned off while the picture waits for its retry
+        own.withdraw();
+        let end = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < end {
+            own.poll();
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(f.puts.load(Ordering::SeqCst), 1, "sent after sharing stopped");
     }
 
     #[test]

@@ -82,13 +82,18 @@
     if (t.cover) return { key: 'f:' + t.cover.toLowerCase(), path: t.cover };
     return null;
   }
+  // A picture bigger than any real cover isn't read at all (decoding it would take far more): the pattern shows instead.
+  const ART_MAX = 32 << 20;
   async function rawBlob(src) {
     if (src.path) {
       const r = await fetch(belt.native.mediaUrl(src.path), { cache: 'no-store' });
-      return r.ok ? r.blob() : null;
+      if (!r.ok) return null;
+      if (!(+r.headers.get('Content-Length') <= ART_MAX)) { r.body && r.body.cancel(); return null; }
+      return r.blob();
     }
     const t = src.track, url = belt.native.mediaUrl(t.path);
     if (t.art.o != null) {
+      if (!(t.art.n > 0 && t.art.n <= ART_MAX)) return null;
       const r = await fetch(url, { headers: { Range: `bytes=${t.art.o}-${t.art.o + t.art.n - 1}` }, cache: 'no-store' });
       if (!r.ok) return null;
       let b = new Uint8Array(await r.arrayBuffer());

@@ -39,6 +39,81 @@ function CheckHelperImport {
         Check $refused 'Helper content inconsistent with its manifest row was accepted'
     } finally { $sha.Dispose() }
 }
+# Setup installs the bytes it checked (one reading of each unzipped file), runs no program to close String, and finds
+# Windows' own PowerShell and timeout by their full paths.
+function CheckCopyAndQuit {
+    $installer = Join-Path $root 'tools\share\install.ps1'
+    $ast = [Management.Automation.Language.Parser]::ParseFile($installer, [ref]$null, [ref]$null)
+    foreach ($name in 'Copy-Checked', 'Lines') {
+        $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+        . ([scriptblock]::Create($fn.Extent.Text))
+    }
+    $text = [IO.File]::ReadAllText($installer)
+    Check (-not ($text -match "'--quit'")) 'Setup starts a program to close String'
+    Check ($text -match "OpenExisting\('StringApp\.Quit'\)") 'Setup does not set String''s quit signal'
+    $folder = Join-Path $run 'Copy checks'
+    [void][IO.Directory]::CreateDirectory($folder)
+    $src = Join-Path $folder 'source.bin'
+    [IO.File]::WriteAllBytes($src, [byte[]](1..200))
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $digest = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($src))).Replace('-', '') } finally { $sha.Dispose() }
+    $row = @{ Full = $src; Size = 200; Hash = $digest; Rel = 'source.bin' }
+    Copy-Checked $row (Join-Path $folder 'good\source.bin')
+    Check ([Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes((Join-Path $folder 'good\source.bin')), [IO.File]::ReadAllBytes($src))) 'A checked copy differs from its source'
+    [IO.File]::WriteAllBytes($src, [byte[]](2..201))
+    $refused = $false
+    try { Copy-Checked $row (Join-Path $folder 'bad\source.bin') } catch { $refused = $true }
+    Check $refused 'A file that no longer matches its row was installed'
+    [IO.File]::WriteAllBytes($src, [byte[]](1..201))
+    $refused = $false
+    try { Copy-Checked $row (Join-Path $folder 'long\source.bin') } catch { $refused = $true }
+    Check $refused 'A file longer than its row was installed'
+    $refused = $false
+    try { Copy-Checked $row (Join-Path $folder 'good\source.bin') } catch { $refused = $true }
+    Check $refused 'A checked copy wrote over a file already there'
+    $lines = @(Lines ([Text.Encoding]::UTF8.GetBytes("a`r`nb`n`nc`n")))
+    Check (($lines -join '|') -ceq 'a|b||c') "Manifest lines split differently: $($lines -join '|')"
+    $cmd = [IO.File]::ReadAllText((Join-Path $root 'tools\share\Install String.cmd'))
+    Check ($cmd -match '(?m)^"%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe" ' -and $cmd -match '(?m)^"%SystemRoot%\\System32\\timeout\.exe" ' -and
+        -not ($cmd -match '(?m)^\s*(powershell|timeout)')) 'Install String.cmd finds a program by its name alone'
+}
+# String 2.2.0's updater hands setup a lock on the data folder (list + read attributes, read sharing only) that keeps
+# String from saving there. Setup lets go of exactly that lock; a handle with other access to the folder stays.
+function CheckLockRelease {
+    $installer = Join-Path $root 'tools\share\install.ps1'
+    $ast = [Management.Automation.Language.Parser]::ParseFile($installer, [ref]$null, [ref]$null)
+    $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Release-FolderLock' }, $true)
+    . ([scriptblock]::Create($fn.Extent.Text))
+    if (-not ('LockTest.Win' -as [type])) {
+        Add-Type -Namespace LockTest -Name Win -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
+[DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+public static extern bool MoveFileExW(string from, string to, uint flags);
+'@
+    }
+    $data = Join-Path $run 'Lock release\data'
+    [void][IO.Directory]::CreateDirectory($data)
+    function Save {
+        [IO.File]::WriteAllText("$data\state.json.tmp", 'new')
+        $ok = [LockTest.Win]::MoveFileExW("$data\state.json.tmp", "$data\state.json", 1)
+        if (-not $ok) { [IO.File]::Delete("$data\state.json.tmp") }
+        return $ok
+    }
+    [IO.File]::WriteAllText("$data\state.json", 'old')
+    $updaterLock = [LockTest.Win]::CreateFileW($data, 0x81, 1, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
+    $other = [LockTest.Win]::CreateFileW($data, 0x80, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
+    try {
+        Check (-not $updaterLock.IsInvalid -and -not $other.IsInvalid) 'Could not open the lock fixture'
+        Check (-not (Save)) 'The fixture lock did not block saving (it should, like 2.2.0''s)'
+        Check ((Release-FolderLock $data) -eq 1) 'Setup did not let go of exactly the updater''s lock'
+        Check (Save) 'String still could not save after setup let go of the lock'
+        Check ((Release-FolderLock $data) -eq 0) 'Setup closed a handle that was not the updater''s lock'
+    } finally {
+        $updaterLock.SetHandleAsInvalid()
+        $other.Dispose()
+    }
+}
 # Exercise just the backup functions on a private tree. Loading their definitions
 # separately keeps the Windows setup entry point out of this sharing check.
 function CheckBackupFunctions([string]$script, [string]$folder) {
@@ -100,6 +175,8 @@ function CheckBackupFunctions([string]$script, [string]$folder) {
 }
 CheckBackupFunctions (Join-Path $root 'tools\share\uninstall.ps1') (Join-Path $run 'Backup functions')
 CheckHelperImport
+CheckCopyAndQuit
+CheckLockRelease
 
 function Build([string]$script, [string[]]$options) {
     & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File (Join-Path $root "tools\$script") @options
@@ -179,8 +256,10 @@ function CheckInstall([string]$zone, [string]$version) {
     $entry = Get-ItemProperty -LiteralPath $keyPath
     Check ($entry.DisplayName -ceq 'String' -and $entry.InstallLocation -ceq $to) 'Incorrect Apps install location'
     Check ($entry.DisplayVersion -ceq $version) "Incorrect Apps version: $($entry.DisplayVersion)"
-    $command = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $to 'setup\uninstall.ps1') + '"'
-    Check ($entry.UninstallString -ceq $command) "Incorrect Apps uninstall command: $($entry.UninstallString)"
+    # Windows PowerShell by its full path (a replayed older release zip names it alone)
+    $ps = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $tail = ' -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $to 'setup\uninstall.ps1') + '"'
+    Check ($entry.UninstallString -ceq ('"' + $ps + '"' + $tail) -or (($LegacyZip -or $NativeZip) -and $entry.UninstallString -ceq ('powershell.exe' + $tail))) "Incorrect Apps uninstall command: $($entry.UninstallString)"
     Check ([IO.File]::ReadAllText((Join-Path $to 'setup\installed.txt')) -ieq $to) "Wrong install marker in $to"
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
     Check (($info.ProductVersion -split '\+')[0] -ceq $version) "Wrong exe product version: $($info.ProductVersion)"

@@ -291,8 +291,10 @@ impl Queue {
                 ctx: self.position.ctx.take(),
                 ..Default::default()
             });
+            // Lists that start after the current song go with the rest of the queue (it may be in an earlier list).
             for i in 0..history.len() {
-                if history.get(i + 1).map_or(ahead, |b| b.start) > keep {
+                let end = history.get(i + 1).map_or(ahead, |b| b.start);
+                if history[i].start < ahead && end > keep {
                     let mut b = history[i].clone();
                     b.start = b.start.saturating_sub(keep);
                     self.position.past.push(b);

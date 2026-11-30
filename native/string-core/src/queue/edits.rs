@@ -84,10 +84,11 @@ impl Queue {
         if from < self.ahead() || to < self.ahead() || from >= self.items.len() {
             return;
         }
-        let item = self.items.remove(from);
-        self.items
-            .insert((to - usize::from(to > from)).min(self.items.len()), item);
-        self.changed();
+        // As a removal and an insert, so a song moved into another list's place joins that list.
+        let item = self.items[from].clone();
+        self.edit(from, 1, vec![]);
+        let to = (to - usize::from(to > from)).min(self.items.len());
+        self.edit(to, 0, vec![item]);
     }
     pub fn clear_manual(&mut self) {
         let ahead = self.ahead();
@@ -126,7 +127,8 @@ impl Queue {
             &older
         };
         let k = orig.iter().position(|id| id == &self.items[at].id);
-        let mut rest: Vec<_> = if on && orig.is_empty() {
+        // Without a known order (an older queue whose list is gone), the songs ahead stay.
+        let mut rest: Vec<_> = if orig.is_empty() {
             after.iter().filter(|x| !x.manual).cloned().collect()
         } else if on {
             orig.iter()

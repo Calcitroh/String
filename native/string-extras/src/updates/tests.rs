@@ -553,3 +553,19 @@ fn body_deadlines_cover_a_silent_server_and_one_that_never_finishes() {
         task.join().unwrap();
     }
 }
+
+/// While an update is prepared and installed, String still saves (a document renamed over its old self in the data
+/// folder), and the data folder itself can't be moved away.
+#[test]
+fn the_update_lock_lets_string_save_but_not_move_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    fs::create_dir(&data).unwrap();
+    fs::write(data.join("state.json"), "old").unwrap();
+    let folder = super::unpack::UpdateFolder::open(&data).unwrap();
+    fs::write(data.join("state.json.tmp"), "new").unwrap();
+    fs::rename(data.join("state.json.tmp"), data.join("state.json")).unwrap();
+    assert_eq!(fs::read_to_string(data.join("state.json")).unwrap(), "new");
+    assert!(fs::rename(&data, dir.path().join("moved")).is_err());
+    drop(folder);
+}

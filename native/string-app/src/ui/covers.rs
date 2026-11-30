@@ -564,12 +564,26 @@ fn read_embedded_offset(s: &CoverSource, buf: &mut Vec<u8>) -> bool {
     f.take(n).read_to_end(buf).is_ok() && !buf.is_empty()
 }
 
+/// A cover is decoded whole before it's shrunk, so a picture claiming huge dimensions (a few bytes of PNG can) would
+/// take gigabytes first. Real covers are far smaller; one over these limits isn't decoded, and the next way to a cover
+/// (Windows' own thumbnail, the folder's picture, the pattern) takes over.
+const MAX_SIDE: u32 = 10_000;
+const MAX_DECODE: u64 = 400 * 1024 * 1024;
+fn limited(mut reader: ImageReader<impl std::io::BufRead + Seek>) -> Option<DynamicImage> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_DECODE);
+    reader.limits(limits);
+    reader.decode().ok().filter(has_pixels)
+}
 fn decode_raw_bytes(bytes: &[u8]) -> Option<DynamicImage> {
-    ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()
+    limited(ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?)
+}
+
+/// A picture of no width or height (a broken file) counts as none: resizing it would stop a cover worker.
+fn has_pixels(im: &DynamicImage) -> bool {
+    im.width() > 0 && im.height() > 0
 }
 
 /// Attempts a raw-byte candidate with pre-decode content deduplication.
@@ -683,12 +697,7 @@ fn file_image(path: &str) -> Option<DynamicImage> {
     if path.is_empty() {
         return None;
     }
-    ImageReader::open(path)
-        .ok()?
-        .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()
+    limited(ImageReader::open(path).ok()?.with_guessed_format().ok()?)
 }
 
 fn embedded(s: &CoverSource, px: u32) -> Option<DynamicImage> {
@@ -844,6 +853,20 @@ mod tests {
             assert_eq!(covers.row_size(38.).px(), song);
             assert_eq!(covers.row_size(36.).px(), queue);
         }
+    }
+
+    #[test]
+    fn a_picture_past_the_size_limits_is_not_decoded() {
+        let png = |w: u32, h: u32| {
+            let mut out = Vec::new();
+            image::DynamicImage::ImageLuma8(image::GrayImage::new(w, h))
+                .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+                .unwrap();
+            out
+        };
+        assert!(decode_raw_bytes(&png(64, 64)).is_some());
+        assert!(decode_raw_bytes(&png(MAX_SIDE + 1, 1)).is_none());
+        assert!(decode_raw_bytes(&png(1, MAX_SIDE + 1)).is_none());
     }
 
     #[test]

@@ -348,7 +348,8 @@ impl Mixed {
                 .with_channels(Channels::Discrete(if spec.mono { 1 } else { 2 }));
             let decoder = codecs()
                 .make_audio_decoder(&params, &AudioDecoderOptions::default().gapless(true))?;
-            let resampler = Resampler::new(spec.rate, self.output_rate);
+            let resampler =
+                Resampler::new(spec.rate, self.output_rate).map_err(|_| Error::Unsupported("sample rate"))?;
             let lead = resampler.lead_in();
             self.run = Some(Run {
                 spec,

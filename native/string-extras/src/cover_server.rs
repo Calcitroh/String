@@ -33,11 +33,20 @@ impl fmt::Debug for CoverServer {
     }
 }
 
-/// An address String may send covers to: https, or plain http to this PC only (tests).
+/// An address String may send covers to: https, or plain http to this PC only (tests). Each picture's address is this
+/// one plus its name, and Discord shows it to everyone, so it may hold no name or password and no `?` or `#` part (a
+/// token there would be published with every cover).
 pub fn allowed(address: &str) -> bool {
     let Ok(url) = url::Url::parse(address.trim()) else {
         return false;
     };
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
     match url.scheme() {
         "https" => url.host().is_some(),
         "http" => matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")),
@@ -176,8 +185,12 @@ impl Uploaded {
     }
 }
 
+/// A copy left behind by a failed write would keep the upload key on disk after it was replaced or removed.
 fn write_atomic(data: &Path, name: &str, text: &str) -> io::Result<()> {
     let tmp = data.join(format!("{name}.tmp"));
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, data.join(name))
+    let written = fs::write(&tmp, text).and_then(|()| fs::rename(&tmp, data.join(name)));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }

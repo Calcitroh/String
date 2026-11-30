@@ -31,7 +31,8 @@
       const k = core(t.T) || plain(t.T);
       if (!k) continue;
       if (!buckets.has(k)) buckets.set(k, []);
-      buckets.get(k).push({ t, p: plain(t.T), a: norm(t.A) });
+      const b = core(t.B);
+      buckets.get(k).push({ t, p: plain(t.T), a: norm(t.A), b, single: !!b && b === k });
     }
     for (const list of buckets.values()) {
       if (list.length < 2 || list.length > 200) continue;   // 200 songs of one title: a name like "Intro", not copies
@@ -41,7 +42,10 @@
         const sameCredit = x.p === y.p && x.a === y.a;
         if (!near(x.t, y.t) && !(sameCredit && (!x.t.duration || !y.t.duration))) continue;
         join(all, x.t, y.t);
-        if (!sameCredit || !x.a || !near(x.t, y.t)) continue;
+        // one recording: on the same album, or one of them on none or on a single (an "Intro" on each of two albums
+        // is only a maybe: listed, never ticked for removal)
+        const sameAlbum = !x.b || !y.b || x.b === y.b || x.single || y.single;
+        if (!sameCredit || !x.a || !near(x.t, y.t) || !sameAlbum) continue;
         const a = bounds.get(find(sure, x.t)), b = bounds.get(find(sure, y.t));
         const low = Math.min(a[0], b[0]), high = Math.max(a[1], b[1]);
         if (high - low <= 2) { join(sure, x.t, y.t); bounds.set(find(sure, x.t), [low, high]); }

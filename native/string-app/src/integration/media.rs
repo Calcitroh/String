@@ -311,10 +311,15 @@ impl Transport {
         if let (Some(song), Some((source, bytes))) = (song, &self.jpeg)
             && *song.cover == **source
             && uploads_cover(sharing, st.playing, has_image(&song.cover))
-            && self.wanted.as_ref() != Some(source)
         {
-            own.want(source.clone(), bytes.clone());
-            self.wanted = Some(source.clone());
+            if self.wanted.as_ref() != Some(source) {
+                own.want(source.clone(), bytes.clone());
+                self.wanted = Some(source.clone());
+            }
+        } else {
+            // a picture waiting for a retry never goes up once sharing is off or the music stopped
+            self.wanted = None;
+            own.withdraw();
         }
         let own_changed = own.poll();
         {

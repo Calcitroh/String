@@ -795,9 +795,9 @@ dependencies = [
 
 [[package]]
 name = "cookie"
-version = "0.18.2"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a373e3602691c3cdea496d2f0ee5935151e6168fe87739483c463db1b2f2f87"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "percent-encoding",
  "time",
@@ -4169,7 +4169,7 @@ checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 
 [[package]]
 name = "string-app"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "bytemuck",
  "chrono",
@@ -4197,7 +4197,7 @@ dependencies = [
 
 [[package]]
 name = "string-audio"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "cpal",
  "libloading",
@@ -4211,7 +4211,7 @@ dependencies = [
 
 [[package]]
 name = "string-core"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "chrono",
  "lofty",
@@ -4225,7 +4225,7 @@ dependencies = [
 
 [[package]]
 name = "string-extras"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "base64",
  "chrono",
@@ -4246,7 +4246,7 @@ dependencies = [
 
 [[package]]
 name = "string-http"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "regex-lite",
  "ureq",
@@ -4256,7 +4256,7 @@ dependencies = [
 
 [[package]]
 name = "string-lyrics"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "chrono",
  "serde",
@@ -4271,7 +4271,7 @@ dependencies = [
 
 [[package]]
 name = "string-platform"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "raw-window-handle",
  "serde",
