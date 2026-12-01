@@ -3,9 +3,7 @@
 A dark, monochrome local music player for Windows 10 and 11. Plays your music files right where they sit, without
 changing them. No ads, no accounts, no cloud.
 
-> Before anything else, yes this is vibe coded. It also works! (hopefully)
->
-> Icon's humanmade though, (DC - awepollyon) Thanks Bro <3
+> Icon by awepollyon on Discord. Thanks bro <3
 
 ## Features
 
