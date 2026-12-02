@@ -28,6 +28,35 @@ fn library(tracks: Vec<Track>) -> Library {
 }
 
 #[test]
+fn a_track_matching_two_releases_never_preselects_either_one() {
+    for wildcard in ["", "Intro - Single"] {
+        let tracks: Vec<_> = ["First Light", "Second Wind", wildcard, "First Light"]
+            .iter()
+            .enumerate()
+            .map(|(i, album)| {
+                let mut t = song(&i.to_string(), "Intro", "Band", 20., "flac", 80_000);
+                t.tags.album = (*album).into();
+                t
+            })
+            .collect();
+        for rotation in 0..tracks.len() {
+            let mut ordered = tracks.clone();
+            ordered.rotate_left(rotation);
+            let groups = duplicates(&library(ordered), &State::default());
+            let g = &groups[0];
+            for (i, id) in g.ids.iter().enumerate() {
+                let selected: Vec<_> = g.suggested_drops(i).collect();
+                match id.as_str() {
+                    "0" => assert_eq!(selected, ["3"]),
+                    "3" => assert_eq!(selected, ["0"]),
+                    _ => assert!(selected.is_empty()),
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn neither_an_unknown_nor_chained_length_certifies_two_recordings() {
     for lengths in [[60., 0., 360.], [60., 62., 64.]] {
         let lib = library(

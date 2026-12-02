@@ -363,6 +363,13 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             ) {
                 v.s.seek(v.player, t);
             }
+            let mut footer = ui::child(ui, r.with_min_y(r.bottom() - 24.), "lyrics footer");
+            let reload = footer.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.link(mono("Reload lyrics", 11.).color(pal().muted)).clicked()
+            });
+            if reload.inner {
+                state.open(ui.ctx(), &song, permission, true);
+            }
         } else if let Some(action) = empty(&mut body, permission, result) {
             let allow = match action {
                 Action::Allow => Some(true),

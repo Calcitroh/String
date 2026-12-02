@@ -47,6 +47,9 @@ struct Batch {
 }
 impl Batch {
     fn take(s: &mut Session) -> Self {
+        if s.state_dirty {
+            s.remember_saved_song_files();
+        }
         Self {
             state: std::mem::take(&mut s.state_dirty).then(|| s.state.clone()),
             listening: std::mem::take(&mut s.listening_dirty).then(|| s.listening.clone()),

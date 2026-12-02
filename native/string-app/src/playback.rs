@@ -85,6 +85,7 @@ pub struct Session {
     pub library_dirty: bool,
     pub notices: VecDeque<String>,
     pub generation: u64,
+    remembered_files_generation: Option<u64>,
     /// Changes only when the library is rebuilt (a scan, Edit info, hiding, a merge): what album and artist cards
     /// show can change then, and their rise replays. A like or a playlist edit changes `generation` but not this.
     pub cards_revision: u64,
@@ -158,6 +159,7 @@ impl Session {
             library_dirty: false,
             notices: VecDeque::new(),
             generation: 0,
+            remembered_files_generation: None,
             cards_revision: 0,
             plays_revision: 0,
             seek_revision: 0,
@@ -190,6 +192,25 @@ impl Session {
             spotify_outcome: None,
             album_links: ArtistLinks::default(),
         }
+    }
+    pub(crate) fn remember_saved_song_files(&mut self) {
+        if self.remembered_files_generation == Some(self.generation) {
+            return;
+        }
+        let ids = self
+            .models
+            .liked
+            .iter()
+            .chain(self.models.playlists.iter().flat_map(|p| p.ids.iter()));
+        for id in ids {
+            if let Some(song) = self.models.by_id.get(id)
+                && let Some(track) = self.library.tracks.get(song.library_index)
+                && track.id() == *id
+            {
+                self.state_dirty |= self.state.remember_song_file(track);
+            }
+        }
+        self.remembered_files_generation = Some(self.generation);
     }
     pub fn rebuild(&mut self) {
         self.rebuild_models();

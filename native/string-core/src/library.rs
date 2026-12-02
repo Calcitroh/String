@@ -1,6 +1,7 @@
 //! Scan selected roots and loose files; keep the sparse library.json cache used by the desktop app.
 
 mod scan;
+mod song_files;
 pub use scan::{is_song_name, scan_enters};
 use crate::{
     Fields,
@@ -29,6 +30,9 @@ pub fn native_path(saved: &str) -> PathBuf {
 #[serde(rename_all = "camelCase")]
 pub struct Track {
     pub path: String,
+    /// Filesystem identity used to reconnect saved songs after a rename.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file_key: String,
     #[serde(default, skip_serializing_if = "zero")]
     pub size: u64,
     #[serde(default, skip_serializing_if = "zero")]
@@ -157,11 +161,12 @@ pub struct ScanReport {
     pub reused: usize,
     pub removed: usize,
     pub covers_changed: usize,
+    pub(crate) identities_changed: bool,
     pub issues: Vec<Issue>,
 }
 impl ScanReport {
     pub fn changed(&self) -> bool {
-        self.read + self.removed + self.covers_changed > 0
+        self.identities_changed || self.read + self.removed + self.covers_changed > 0
     }
 }
 

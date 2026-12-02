@@ -125,7 +125,7 @@ pub struct Song {
     pub number: u32,
     pub disc: u32,
     search: String,
-    library_index: usize,
+    pub(crate) library_index: usize,
 }
 impl Song {
     fn track_order(&self) -> u32 {

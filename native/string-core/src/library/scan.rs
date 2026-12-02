@@ -128,6 +128,7 @@ pub fn scan_enters(name: &str, depth: u8) -> bool {
 
 struct Found {
     path: String,
+    created: u64,
     size: u64,
     mtime: i64,
 }
@@ -178,6 +179,7 @@ impl Listing {
         if m.is_file() && m.len() > 0 {
             self.files.push(Found {
                 path: path_string(path)?.into_owned(),
+                created: super::song_files::creation_time(m),
                 size: m.len(),
                 mtime: millis(m.modified()?),
             });
@@ -370,6 +372,15 @@ impl Library {
                 let cover = covers.get(dir(&id)).cloned().unwrap_or_default();
                 if t.read_error == 0 && t.size == f.size && t.mtime == f.mtime {
                     report.reused += 1;
+                    if !super::song_files::cached_at(&t.file_key, f.created) {
+                        let key = fs::File::open(super::native_path(&f.path)).ok()
+                            .and_then(|file| super::song_files::file_key(&file))
+                            .unwrap_or_default();
+                        if key != t.file_key {
+                            t.file_key = key;
+                            report.identities_changed = true;
+                        }
+                    }
                     if t.cover != cover {
                         t.cover = cover;
                         report.covers_changed += 1;
@@ -410,7 +421,11 @@ impl Library {
                 };
                 let mut issue = None;
                 let path = scan_input(Path::new(&t.path));
-                match tags::read(&path) {
+                let metadata = fs::File::open(&path).and_then(|file| {
+                    t.file_key = super::song_files::file_key(&file).unwrap_or_default();
+                    tags::read_file(file)
+                });
+                match metadata {
                     Ok(meta) => {
                         t.tags = meta.tags;
                         if meta.cover_mime.is_some() {

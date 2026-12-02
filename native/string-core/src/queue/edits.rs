@@ -126,7 +126,13 @@ impl Queue {
                 .collect();
             &older
         };
-        let k = orig.iter().position(|id| id == &self.items[at].id);
+        // Play next can insert a second occurrence of an album track. Resume the
+        // album from its own last occurrence, even after several manual songs.
+        let anchor = self
+            .items
+            .get(start..=at)
+            .and_then(|prefix| prefix.iter().rev().find(|item| !item.manual));
+        let k = anchor.and_then(|item| orig.iter().position(|id| id == &item.id));
         // Without a known order (an older queue whose list is gone), the songs ahead stay.
         let mut rest: Vec<_> = if orig.is_empty() {
             after.iter().filter(|x| !x.manual).cloned().collect()
