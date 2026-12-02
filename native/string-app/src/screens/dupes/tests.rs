@@ -29,6 +29,20 @@ fn recording(title: &[u8; 4], rate: u32) -> Vec<u8> {
     out
 }
 
+#[test]
+fn changing_to_conflicting_albums_clears_preselected_files() {
+    let mut f = Fixture::new();
+    let mut edits = json!({});
+    edits[&f.ids[0]] = json!({"album":"First Light"});
+    edits[&f.ids[1]] = json!({"album":"Second Wind"});
+    f.session.set_field("edits", edits);
+    f.session.rebuild();
+    f.refresh();
+    assert_eq!(f.page.groups.len(), 1);
+    assert!(!f.page.groups[0].found.sure);
+    assert!(f.page.drop.is_empty());
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     session: Session,

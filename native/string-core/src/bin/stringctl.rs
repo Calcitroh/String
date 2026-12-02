@@ -147,7 +147,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     roots.push(path);
                 }
             }
+            let mut refs_changed = p.state.value.relink_saved_songs(&p.library.value);
             let r = p.library.value.scan(&roots, &loose);
+            refs_changed |= p.state.value.relink_saved_songs(&p.library.value);
+            if refs_changed && let Some(error) = p.state.save()?.backup_error {
+                return Err(format!("state.json saved; backup failed: {error}").into());
+            }
             if (r.changed() || !p.library.exists())
                 && let Some(error) = p.library.save()?.backup_error
             {

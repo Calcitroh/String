@@ -51,6 +51,28 @@ struct Entry<'a> {
 fn albums_agree(x: &Entry<'_>, y: &Entry<'_>) -> bool {
     x.album.is_empty() || y.album.is_empty() || x.album == y.album || x.single || y.single
 }
+/// A loose track or single can stand in for one album. When several releases fit,
+/// leave that track for the person to compare with either recording.
+fn ambiguous_album(i: usize, bucket: &[usize], entries: &[Entry<'_>]) -> bool {
+    let x = &entries[i];
+    if !x.album.is_empty() && !x.single {
+        return false;
+    }
+    let mut albums = bucket
+        .iter()
+        .map(|&j| &entries[j])
+        .filter(|y| {
+            !y.album.is_empty()
+                && !y.single
+                && y.plain == x.plain
+                && y.artist == x.artist
+                && related(x.track.tags.duration, y.track.tags.duration, false)
+        })
+        .map(|y| &y.album);
+    albums
+        .next()
+        .is_some_and(|first| albums.any(|other| other != first))
+}
 fn quality(s: &str) -> u8 {
     match s {
         "flac" => 5,
@@ -217,6 +239,11 @@ pub fn duplicates(lib: &Library, state: &State) -> Vec<DuplicateGroup> {
         .map(|t| (t.tags.duration, t.tags.duration))
         .collect();
     for group in buckets.values().filter(|g| (2..=200).contains(&g.len())) {
+        let ambiguous: HashSet<_> = group
+            .iter()
+            .copied()
+            .filter(|&i| ambiguous_album(i, group, &entries))
+            .collect();
         for (k, &i) in group.iter().enumerate() {
             for &j in &group[k + 1..] {
                 let (x, y) = (&entries[i], &entries[j]);
@@ -229,7 +256,14 @@ pub fn duplicates(lib: &Library, state: &State) -> Vec<DuplicateGroup> {
                     continue;
                 }
                 all.join(i, j);
-                if a > 0. && b > 0. && same && !x.artist.is_empty() && albums_agree(x, y) {
+                if a > 0.
+                    && b > 0.
+                    && same
+                    && !x.artist.is_empty()
+                    && albums_agree(x, y)
+                    && !ambiguous.contains(&i)
+                    && !ambiguous.contains(&j)
+                {
                     let (r, s) = (sure.root(i), sure.root(j));
                     let range = (bounds[r].0.min(bounds[s].0), bounds[r].1.max(bounds[s].1));
                     if range.1 - range.0 <= 2. {

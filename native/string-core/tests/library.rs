@@ -26,6 +26,67 @@ fn wave() -> Vec<u8> {
 }
 
 #[test]
+#[cfg(windows)]
+fn rename_reconnects_saved_likes_and_both_playlist_row_formats_after_reopening() {
+    use std::process::Command;
+    let t = tempdir().unwrap();
+    let music = t.path().join("Music");
+    fs::create_dir(&music).unwrap();
+    let old = music.join("Before.wav");
+    let new = music.join("After.wav");
+    let other = music.join("Other.wav");
+    fs::write(&old, wave()).unwrap();
+    let id = |p: &std::path::Path| track_id(p.to_str().unwrap());
+    let before = id(&old);
+    let after = id(&new);
+    let state = t.path().join("state.json");
+    fs::write(
+        &state,
+        json!({"v":1,"roots":[music],"files":[],
+        "liked":{&before:42}, "playlists":[{"id":"mix","name":"Mix","items":[
+            before, {"id":before,"at":7,"note":"retained"}, "missing"
+        ]}]})
+        .to_string(),
+    )
+    .unwrap();
+    let scan = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_stringctl"))
+            .arg("scan")
+            .arg("--data")
+            .arg(t.path())
+            .arg(&music)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    scan();
+    let held = t.path().join("temporarily outside the library.wav");
+    fs::rename(&old, &held).unwrap();
+    fs::copy(&held, &other).unwrap();
+    scan();
+    let read = || serde_json::from_slice::<serde_json::Value>(&fs::read(&state).unwrap()).unwrap();
+    assert_eq!(
+        read()["liked"],
+        json!({&before:42}),
+        "an identical copy cannot claim the like"
+    );
+    fs::rename(&held, &new).unwrap();
+    scan();
+    let result = read();
+    assert_eq!(result["liked"], json!({&after:42}));
+    assert_eq!(
+        result["playlists"][0]["items"],
+        json!([after,{"id":after,"at":7,"note":"retained"},"missing"])
+    );
+    scan();
+    assert_eq!(read(), result);
+}
+
+#[test]
 fn cached_retry_removal_unavailable_root_hidden_and_loose() {
     let t = tempdir().unwrap();
     let root = t.path().join("Music");

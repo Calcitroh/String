@@ -20,6 +20,30 @@ fn record(dir: &Path) -> (PathBuf, Value) {
     (path, json)
 }
 #[test]
+fn ordinary_lookup_follows_sidecar_edits_in_memory_and_after_restart() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("song.mp3");
+    let t = song(&path);
+    let lyrics = Lyrics::new(tmp.path());
+    assert_eq!(lyrics.get(&t, false, false).source, Source::None);
+    let sidecar = path.with_extension("lrc");
+    fs::write(&sidecar, "[00:01.00]First").unwrap();
+    assert_eq!(lyrics.get(&t, false, false).text, "[00:01.00]First");
+    fs::write(&sidecar, "[00:04.00]Other").unwrap();
+    assert_eq!(lyrics.get(&t, false, false).text, "[00:04.00]Other");
+    fs::write(&sidecar, "[00:06.00]Final").unwrap();
+    let reopened = Lyrics::new(tmp.path());
+    assert_eq!(reopened.get(&t, false, false).text, "[00:06.00]Final");
+    // A sharing/read failure should leave the last usable words available.
+    fs::remove_file(&sidecar).unwrap();
+    fs::create_dir(&sidecar).unwrap();
+    let reopened = Lyrics::new(tmp.path());
+    assert_eq!(reopened.get(&t, false, false).text, "[00:06.00]Final");
+    fs::remove_dir(&sidecar).unwrap();
+    assert_eq!(reopened.get(&t, false, false).source, Source::None);
+}
+
+#[test]
 fn consent_concurrency_and_cached_online_hit() {
     let tmp = tempdir().unwrap();
     let fake = Fake::new("lrclib", "normal");

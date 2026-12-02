@@ -11,6 +11,7 @@ struct Job {
     reread: HashSet<String>,
     start: Instant,
 }
+
 #[derive(Default)]
 pub struct Scanner {
     job: Option<Job>,
@@ -57,9 +58,13 @@ impl Scanner {
                 Ok((lib, report)) => {
                     // a song moved to the Recycle Bin since this scan began would come back with its result
                     if j.inputs == Self::inputs(s) && j.removals == s.removals {
-                        if report.changed() {
+                        // Edits made while this scan ran still refer to the previous catalog.
+                        s.remember_saved_song_files();
+                        let relinked = s.state.relink_saved_songs(&lib);
+                        s.state_dirty |= relinked;
+                        if report.changed() || relinked {
                             s.library = lib;
-                            s.library_dirty = true;
+                            s.library_dirty |= report.changed();
                             s.rebuild();
                         }
                         if !self.requested {
@@ -114,5 +119,67 @@ impl Scanner {
             });
         }
         errors
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::Storage;
+    use std::{fs, time::Duration};
+    use string_core::data::DataFolder;
+
+    fn scan(s: &mut Session) {
+        let ctx = Context::default();
+        let mut scanner = Scanner {
+            requested: true,
+            ..Default::default()
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while scanner.completed == 0 {
+            assert!(scanner.poll(s, &ctx).is_empty());
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn saved_like_and_playlist_follow_a_renamed_file_on_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("Music");
+        fs::create_dir(&music).unwrap();
+        let old = music.join("before.flac");
+        let new = music.join("after.flac");
+        fs::write(
+            &old,
+            include_bytes!("../../string-core/tests/fixtures/tag-scan/tone.flac"),
+        )
+        .unwrap();
+        let folder = DataFolder::new(dir.path().join("profile"), dir.path().join("backup"));
+        let (mut storage, mut s) = Storage::open(&folder, &Context::default()).unwrap();
+        s.set_field("roots", serde_json::json!([music]));
+        scan(&mut s);
+        let ids = s.models.songs.clone();
+        s.toggle_like(&ids);
+        let playlist = s.new_playlist("Mix".into(), &ids);
+        assert!(!storage.flush(&mut s).failed());
+        drop(storage);
+        fs::rename(&old, &new).unwrap();
+        fs::write(
+            &old,
+            include_bytes!("../../string-core/tests/fixtures/tag-scan/tone.ogg"),
+        )
+        .unwrap();
+        let (mut storage, mut s) = Storage::open(&folder, &Context::default()).unwrap();
+        scan(&mut s);
+        let id = string_core::library::track_id(new.to_str().unwrap());
+        assert_eq!(&*s.models.liked, std::slice::from_ref(&id));
+        assert_eq!(s.playlist_entries(&playlist)[0].1, id);
+        assert!(!storage.flush(&mut s).failed());
+        assert!(
+            folder.open().unwrap().state.value.fields["liked"]
+                .get(id)
+                .is_some()
+        );
     }
 }

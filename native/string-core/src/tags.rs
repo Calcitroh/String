@@ -79,7 +79,11 @@ pub struct Metadata {
 }
 
 pub fn read(path: &Path) -> io::Result<Metadata> {
-    let mut reader = BufReader::new(File::open(path)?);
+    read_file(File::open(path)?)
+}
+
+pub(crate) fn read_file(file: File) -> io::Result<Metadata> {
+    let mut reader = BufReader::new(file);
     if reader.fill_buf()?.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
         return Ok(Metadata {
             tags: Tags {

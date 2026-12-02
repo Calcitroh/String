@@ -177,6 +177,20 @@ fn unplayable_current_album_retains_display_order_and_artist_context_advances() 
     assert_eq!(q.context(None)["kind"], "artist");
 }
 #[test]
+fn manual_album_track_keeps_the_album_position_on_unshuffle() {
+    let lib = catalog();
+    let mut q = Queue::default();
+    q.set_shuffle(true, &lib);
+    q.play_ids(&ids("s1 s2 s3"), 0, ctx("album", "one"), &lib);
+    q.insert(&ids("s3 s4"), false, &lib);
+    q.next(true, opts(), &lib);
+    assert_eq!(q.current(), Some("s3"));
+    q.set_shuffle(false, &lib);
+    assert_eq!(upcoming(&q), ids("s4 s2 s3"));
+    assert!(q.upcoming()[0].manual);
+}
+
+#[test]
 fn shuffle_honors_manual_positions_and_explicit_removals() {
     let lib = catalog();
     let mut q = Queue::default();

@@ -302,8 +302,13 @@ impl State {
         let mut invalidated = false;
         let mut old = HashMap::new();
         for (group, keep) in previous.iter().zip(&keepers) {
-            for c in &group.copies {
-                old.insert(&c.id, (c, keep));
+            let keeper_set = group
+                .copies
+                .iter()
+                .position(|c| &c.id == keep)
+                .map(|i| group.found.sets[i]);
+            for (c, &set) in group.copies.iter().zip(&group.found.sets) {
+                old.insert(&c.id, (c, keep, Some(set) == keeper_set));
             }
         }
         for gi in 0..self.groups.len() {
@@ -311,23 +316,24 @@ impl State {
             let old_keepers: HashSet<_> = group
                 .copies
                 .iter()
-                .filter_map(|c| old.get(&c.id).map(|(_, k)| *k))
+                .filter_map(|c| old.get(&c.id).map(|(_, k, _)| *k))
                 .collect();
             let keeper = group.copies.iter().find(|c| {
                 old_keepers.contains(&c.id)
                     && old
                         .get(&c.id)
-                        .is_some_and(|(before, _)| c.unchanged(before))
+                        .is_some_and(|(before, _, _)| c.unchanged(before))
             });
             let reviewed = old_keepers.len() == 1 && keeper.is_some();
             let keep = &keeper.unwrap_or(&group.copies[0]).id;
             self.keep.push(keep.clone());
             self.tick(gi);
             for c in &self.groups[gi].copies {
-                if let Some((before, was_keep)) = old.get(&c.id) {
-                    self.drop.remove(&c.id);
+                if let Some((before, was_keep, was_sure)) = old.get(&c.id) {
+                    let suggested = self.drop.remove(&c.id);
                     if reviewed
                         && **was_keep == self.keep[gi]
+                        && (!was_sure || suggested)
                         && c.unchanged(before)
                         && drops.contains(&c.id)
                     {

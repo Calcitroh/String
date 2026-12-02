@@ -13,15 +13,18 @@ pub(crate) fn hash(text: &str) -> u32 {
 }
 
 pub(crate) fn read_text(path: &Path) -> Option<String> {
+    try_read_text(path).ok()
+}
+pub(crate) fn try_read_text(path: &Path) -> io::Result<String> {
     const MAX: u64 = 32 << 20;
-    let file = fs::File::open(path).ok()?;
-    if file.metadata().ok()?.len() > MAX {
-        return None;
+    let file = fs::File::open(path)?;
+    if file.metadata()?.len() > MAX {
+        return Err(io::Error::other("Lyrics file exceeds the size limit"));
     }
     let mut bytes = Vec::new();
-    file.take(MAX + 1).read_to_end(&mut bytes).ok()?;
+    file.take(MAX + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX {
-        return None;
+        return Err(io::Error::other("Lyrics file exceeds the size limit"));
     }
     // File.ReadAllText detects Unicode BOMs on sidecars and old cache files.
     for (bom, little) in [
@@ -29,21 +32,20 @@ pub(crate) fn read_text(path: &Path) -> Option<String> {
         (&[0, 0, 0xfe, 0xff][..], false),
     ] {
         if let Some(data) = bytes.strip_prefix(bom) {
-            return Some(
-                data.chunks(4)
-                    .map(|part| {
-                        let Ok(unit) = part.try_into() else {
-                            return char::REPLACEMENT_CHARACTER;
-                        };
-                        char::from_u32(if little {
-                            u32::from_le_bytes(unit)
-                        } else {
-                            u32::from_be_bytes(unit)
-                        })
-                        .unwrap_or(char::REPLACEMENT_CHARACTER)
+            return Ok(data
+                .chunks(4)
+                .map(|part| {
+                    let Ok(unit) = part.try_into() else {
+                        return char::REPLACEMENT_CHARACTER;
+                    };
+                    char::from_u32(if little {
+                        u32::from_le_bytes(unit)
+                    } else {
+                        u32::from_be_bytes(unit)
                     })
-                    .collect(),
-            );
+                    .unwrap_or(char::REPLACEMENT_CHARACTER)
+                })
+                .collect());
         }
     }
     for (bom, little) in [([0xff, 0xfe], true), ([0xfe, 0xff], false)] {
@@ -56,10 +58,10 @@ pub(crate) fn read_text(path: &Path) -> Option<String> {
                     _ => 0xfffd,
                 })
                 .collect();
-            return Some(String::from_utf16_lossy(&units));
+            return Ok(String::from_utf16_lossy(&units));
         }
     }
-    Some(
+    Ok(
         String::from_utf8_lossy(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
             .into_owned(),
     )

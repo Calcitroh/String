@@ -5,6 +5,7 @@ use crate::{
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -68,6 +69,8 @@ impl LyricsResult {
 #[derive(Deserialize, Serialize)]
 struct Record {
     v: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sidecar_hash: Option<[u8; 32]>,
     source: Source,
     #[serde(default)]
     text: String,
@@ -81,6 +84,7 @@ struct Record {
 }
 struct Memo {
     result: LyricsResult,
+    sidecar_hash: Option<[u8; 32]>,
     expires: Option<Instant>,
     online_allowed: bool,
     asked: bool,
@@ -155,20 +159,31 @@ impl Lyrics {
         let allow_online = mode == Lookup::Online;
         let slot = self.session.lock().unwrap().slot(song.id);
         let mut current = slot.lock().unwrap();
+        // Lookups run off the UI thread when the view opens. Read the actual
+        // words so a same-size edit on a coarse-clock filesystem is visible.
+        let sidecar = read_sidecar(song.path);
+        let sidecar_hash = sidecar
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map(|s| Sha256::digest(s.as_bytes()).into());
+        let unreadable = sidecar.is_err();
         if !force
             && let Some(m) = current.as_ref()
+            && (unreadable || m.sidecar_hash == sidecar_hash)
             && m.expires.is_none_or(|d| Instant::now() < d)
             && !(allow_online && !m.online_allowed && m.result.needs_online(m.asked))
         {
             return m.result.clone();
         }
-        let (result, asked) = self.find(song, mode, force);
-        if mode == Lookup::BeforeOnlineDelay && result.needs_online(asked) {
+        let (result, asked) = self.find(song, mode, force, sidecar, sidecar_hash);
+        if unreadable || (mode == Lookup::BeforeOnlineDelay && result.needs_online(asked)) {
             return result;
         }
         let temporary = result.retry || result.busy || result.source == Source::None;
         *current = Some(Memo {
             result: result.clone(),
+            sidecar_hash,
             online_allowed: allow_online,
             asked,
             expires: temporary.then(|| Instant::now() + RETRY_DELAY),
@@ -183,7 +198,14 @@ impl Lyrics {
         }
     }
 
-    fn find(&self, song: &Song<'_>, mode: Lookup, force: bool) -> (LyricsResult, bool) {
+    fn find(
+        &self,
+        song: &Song<'_>,
+        mode: Lookup,
+        force: bool,
+        sidecar: std::io::Result<Option<String>>,
+        sidecar_hash: Option<[u8; 32]>,
+    ) -> (LyricsResult, bool) {
         let allow_online = mode == Lookup::Online;
         const MONTH_MS: i64 = 30 * 86_400_000;
         let path = self.dir.join(format!(
@@ -194,6 +216,7 @@ impl Lyrics {
         if !force
             && let Some(c) = cache::read::<Record>(&path)
             && c.v == 1
+            && (sidecar.is_err() || c.sidecar_hash == sidecar_hash)
         {
             let cached = LyricsResult::new(c.source, c.text, c.online, c.instrumental);
             let stale = c.source == Source::None
@@ -203,7 +226,11 @@ impl Lyrics {
                 return (cached, c.asked);
             }
         }
-        let mut found = local(song.path);
+        let unreadable = sidecar.is_err();
+        let mut found = match sidecar.unwrap_or_default() {
+            Some(text) => LyricsResult::new(Source::Lrc, text, false, false),
+            None => embedded(song.path),
+        };
         if mode == Lookup::BeforeOnlineDelay && !found.synced {
             return (found, false);
         }
@@ -231,6 +258,7 @@ impl Lyrics {
         }
         let record = Record {
             v: 1,
+            sidecar_hash,
             source: found.source,
             text: found.text.clone(),
             online: found.online,
@@ -238,24 +266,27 @@ impl Lyrics {
             asked,
             at: Some(Utc::now().timestamp_millis()),
         };
-        let _ = cache::write(&path, &record);
+        if !unreadable {
+            let _ = cache::write(&path, &record);
+        }
         (found, asked)
     }
 }
 
-fn local(path: &Path) -> LyricsResult {
-    if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
-        let stem = name
-            .rsplit_once('.')
-            .filter(|(_, ext)| !ext.is_empty())
-            .map_or(name, |(s, _)| s);
-        if let Some(text) = cache::read_text(&path.with_file_name(format!("{stem}.lrc"))) {
-            let text = trim(&text);
-            if !text.is_empty() {
-                return LyricsResult::new(Source::Lrc, text.into(), false, false);
-            }
-        }
-    }
+fn read_sidecar(path: &Path) -> std::io::Result<Option<String>> {
+    let Some(parent) = path.parent() else {
+        return Ok(None);
+    };
+    let text = match cache::try_read_text(&path.with_extension("lrc")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && parent.is_dir() => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let text = trim(&text);
+    Ok((!text.is_empty()).then(|| text.to_owned()))
+}
+
+fn embedded(path: &Path) -> LyricsResult {
     if let Ok(tags) = string_core::tags::read(path)
         && let Some(text) = tags.lyrics
     {
