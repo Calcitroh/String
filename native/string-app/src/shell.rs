@@ -11,6 +11,12 @@ pub fn shortcuts(ui: &Ui, v: &mut View<'_>) {
     let ctx = ui.ctx();
     let key = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
     let no = Modifiers::NONE;
+    // egui lets go of a text box's focus as Escape comes in, before this runs: whether one was being typed in is
+    // last frame's answer.
+    let typed_id = egui::Id::unique("shell typing last frame");
+    let typed_before = ctx.data(|d| d.get_temp::<bool>(typed_id)).unwrap_or(false);
+    let typing_now = ctx.text_edit_focused(); // read outside `data_mut`: egui's lock isn't reentrant
+    ctx.data_mut(|d| d.insert_temp(typed_id, typing_now));
     if crate::screens::recap::is_open(v) {
         crate::screens::recap::keys(ctx, v);
         return;
@@ -19,6 +25,18 @@ pub fn shortcuts(ui: &Ui, v: &mut View<'_>) {
         return;
     }
     let typing = ctx.text_edit_focused();
+    // A dialog (a question, Edit info, deleting an account) has the keys: Escape is its Cancel, and nothing behind it
+    // plays, skips or navigates. Escape in a text box still only leaves the box, as it always has, so a draft in
+    // Edit info isn't thrown away by the key that only meant "done typing".
+    if ctx.memory(|m| m.top_modal_layer().is_some()) {
+        // A held Escape repeats, and every repeat would be a new Cancel: the press that only left the text box would
+        // close Edit info a moment later. Only a new press closes a dialog.
+        ui::panel::drop_repeats(ctx, &[Key::Escape]);
+        if (typing || typed_before) && key(no, Key::Escape) {
+            ctx.memory_mut(|m| m.stop_text_input());
+        }
+        return;
+    }
     let back = ctx.input(|i| i.pointer.button_released(egui::PointerButton::Extra1))
         || (!typing && key(Modifiers::ALT, Key::ArrowLeft));
     let forward = ctx.input(|i| i.pointer.button_released(egui::PointerButton::Extra2))
@@ -478,12 +496,25 @@ fn topbar(ui: &mut Ui, v: &mut View<'_>) {
         false,
         v.tint,
     );
-    egui::Popup::menu(&menu).show(|ui| {
-        for (label, route) in [("Profile", Route::Profile), ("Settings", Route::Settings)] {
-            if ui.button(label).clicked() {
-                v.go(route);
-                ui.close();
+    match v.views.profile.menu.take() {
+        Some(true) => egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&menu)),
+        Some(false) => egui::Popup::close_id(ui.ctx(), egui::Popup::default_response_id(&menu)),
+        None => {}
+    }
+    egui::Popup::menu(&menu)
+        .frame(screens::profile::menu_frame())
+        .width(196.)
+        .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            for (icon, label, route) in [
+                ("user", "My profile", Route::Profile),
+                ("globe", "People", Route::People),
+                ("gear", "Settings", Route::Settings),
+            ] {
+                if screens::profile::menu_row(ui, icon, label, v.tint) {
+                    v.go(route);
+                    ui.close();
+                }
             }
-        }
-    });
+        });
 }

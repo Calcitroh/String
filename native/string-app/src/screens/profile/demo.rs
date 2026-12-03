@@ -1,4 +1,5 @@
-use egui::{Context, TextureHandle, TextureOptions};
+use crate::accounts::Photo;
+use egui::Context;
 use serde::Deserialize;
 use std::{fs::File, io::Read, path::Path};
 
@@ -13,7 +14,7 @@ pub struct Track {
 
 pub struct Demo {
     pub tracks: Vec<Track>,
-    pub picture: Option<TextureHandle>,
+    pub picture: Option<Photo>,
 }
 
 impl Demo {
@@ -32,7 +33,7 @@ impl Demo {
         }
         let picture = bounded(root, "profile-demo.jpg", 65_536)
             .and_then(|bytes| crate::accounts::decode_picture(&bytes))
-            .map(|image| ctx.load_texture("Demo profile picture", image, TextureOptions::LINEAR));
+            .map(|image| Photo::load(ctx, "Demo profile picture", image));
         Some(Self { tracks, picture })
     }
 }

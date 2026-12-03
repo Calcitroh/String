@@ -20,6 +20,9 @@ static UNIT: LazyLock<[Vec2; SEGMENTS]> =
 /// samples about one texel per pixel: a picture shrunk on the fly would shimmer as it turns.
 static TEXTURE: Mutex<Option<(u32, TextureHandle)>> = Mutex::new(None);
 
+/// String's logo as a picture file, for whatever else draws it (a listener's record has it as its label).
+pub const PNG: &[u8] = include_bytes!("../../assets/String.png");
+
 fn texture(ctx: &Context, px: u32) -> Option<TextureHandle> {
     let mut cache = TEXTURE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((size, t)) = cache.as_ref()
@@ -27,9 +30,7 @@ fn texture(ctx: &Context, px: u32) -> Option<TextureHandle> {
     {
         return Some(t.clone());
     }
-    let logo = image::load_from_memory(include_bytes!("../../assets/String.png"))
-        .ok()?
-        .into_rgba8();
+    let logo = image::load_from_memory(PNG).ok()?.into_rgba8();
     let im = image::imageops::resize(&logo, px, px, image::imageops::FilterType::Lanczos3);
     let t = ctx.load_texture(
         "sidebar logo",

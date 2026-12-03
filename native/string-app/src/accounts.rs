@@ -2,13 +2,15 @@ mod credential;
 #[cfg(test)]
 mod hosted_test;
 mod http;
+mod photo;
 mod removal;
 pub(crate) mod summary;
 
 use crate::playback::Session;
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use egui::{Context, TextureHandle};
+use egui::Context;
 use http::{Client, Tokens};
+pub use photo::Photo;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -390,10 +392,10 @@ pub struct Account {
     directory_at: Option<Instant>,
     pub directory_after: String,
     pub requested_handle: String,
-    pub image: Option<TextureHandle>,
+    pub image: Option<Photo>,
     pub image_for: String,
     pub image_revision: String,
-    pub local_image: Option<TextureHandle>,
+    pub local_image: Option<Photo>,
     pub local_loaded: bool,
     pub handle: String,
     pub email: String,
@@ -493,7 +495,7 @@ impl Account {
         self.send(Action::Picture(owner, revision));
     }
 
-    pub fn matching_picture(&self, owner: &str, revision: &str) -> Option<&TextureHandle> {
+    pub fn matching_picture(&self, owner: &str, revision: &str) -> Option<&Photo> {
         if self.image_for == owner && self.image_revision == revision {
             self.image.as_ref()
         } else {
@@ -633,11 +635,7 @@ impl Account {
                     ctx.request_repaint_after(Duration::from_secs(60));
                 }
                 Ok(Feedback::Picture(image)) => {
-                    self.image = Some(ctx.load_texture(
-                        "String profile",
-                        image,
-                        egui::TextureOptions::LINEAR,
-                    ))
+                    self.image = Some(Photo::load(ctx, "String profile", image))
                 }
                 Ok(Feedback::LocalPicture(image)) => {
                     use base64::Engine as _;

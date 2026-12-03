@@ -248,10 +248,12 @@ pub fn panel_h(ui: &mut Ui, label: &str, note: &str, tint: Tint) {
             (name, note) = compact;
         }
     }
-    let (r, _) = ui.allocate_exact_size(
+    let (r, heading) = ui.allocate_exact_size(
         vec2(ui.available_width(), note.size().y.max(10.5)),
         Sense::hover(),
     );
+    // Painted, so screen readers are given the panel's name as its heading.
+    heading.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, label));
     let p = ui
         .painter()
         .with_clip_rect(r.expand2(vec2(0., 8.)).intersect(ui.clip_rect()));
@@ -635,6 +637,15 @@ pub fn dialog<R>(
     let closed = m.should_close();
     (m.inner, closed)
 }
+/// Takes this frame's repeats of these keys out of egui's input, so a held key acts once, as its first press. egui
+/// counts every repeat as a press: a dialog's Escape, a focused button's Enter and Space.
+pub fn drop_repeats(ctx: &Context, keys: &[Key]) {
+    ctx.input_mut(|i| {
+        i.events.retain(|e| {
+            !matches!(e, egui::Event::Key { key, pressed: true, repeat: true, .. } if keys.contains(key))
+        })
+    });
+}
 /// A yes-or-no question. `Some(true)` for yes, `Some(false)` for no, `None` while it waits.
 pub fn ask(
     ctx: &Context,
@@ -644,6 +655,43 @@ pub fn ask(
     danger: bool,
     tint: Tint,
 ) -> Option<bool> {
+    // The key press that opened the question (Enter on a focused button) must not also answer it, neither in the frame
+    // it opens nor by the keyboard repeating that key while it's held: Enter answers only as a new press, once a key
+    // held when the question opened has been let go.
+    let frame = ctx.cumulative_frame_nr();
+    let shown = Id::unique(("panel ask shown", title, text));
+    let (down, let_go, fresh) = ctx.input(|i| {
+        let enter = |pressed: bool, repeat: Option<bool>| {
+            i.events.iter().any(|e| match e {
+                egui::Event::Key {
+                    key: Key::Enter,
+                    pressed: p,
+                    repeat: r,
+                    modifiers,
+                    ..
+                } => *p == pressed && repeat.is_none_or(|want| *r == want) && modifiers.is_none(),
+                _ => false,
+            })
+        };
+        (
+            i.key_down(Key::Enter),
+            enter(false, None),
+            enter(true, Some(false)),
+        )
+    });
+    // Nor does a repeat answer as a click: egui clicks a focused button on every Enter or Space press, repeats too.
+    drop_repeats(ctx, &[Key::Enter, Key::Space]);
+    let earlier = ctx.data(|d| d.get_temp::<(u64, u64, bool)>(shown));
+    let (first, free) = match earlier {
+        // on screen last frame (or earlier this frame): the same question
+        Some((first, last, free)) if last + 1 >= frame => {
+            (first, free || (frame > first && (let_go || !down)))
+        }
+        // it opens now; a key down now is the one that opened it
+        _ => (frame, !down),
+    };
+    let settled = first < frame && free;
+    ctx.data_mut(|d| d.insert_temp(shown, (first, frame, free)));
     let (answer, closed) = dialog(ctx, "ask", title, tint, |ui| {
         ui.add(Label::new(body(text)).wrap());
         ui.add_space(14.);
@@ -654,8 +702,7 @@ pub fn ask(
             // Enter on a focused Cancel is Cancel's click, never the answer.
             if no.clicked() {
                 Some(false)
-            } else if yes.clicked() || (!no.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-            {
+            } else if yes.clicked() || (settled && fresh && !no.has_focus()) {
                 Some(true)
             } else {
                 None
@@ -663,12 +710,143 @@ pub fn ask(
         })
         .inner
     });
-    answer.or(closed.then_some(false))
+    let answered = answer.or(closed.then_some(false));
+    if answered.is_some() {
+        // asked again, even on the very next frame, it's a new question that waits for a new press
+        ctx.data_mut(|d| d.remove::<(u64, u64, bool)>(shown));
+    }
+    answered
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A frame's input with these key events: `(key, pressed, repeat)`.
+    fn keys(events: &[(Key, bool, bool)]) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900., 600.))),
+            events: events
+                .iter()
+                .map(|&(key, pressed, repeat)| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    /// What `ask` answers over frames with these Enter events: `Some((pressed, repeat))` or none.
+    fn answers_to(frames: &[Option<(bool, bool)>]) -> Vec<Option<bool>> {
+        let frames: Vec<Vec<(bool, bool)>> =
+            frames.iter().map(|e| e.iter().copied().collect()).collect();
+        answers_over(&frames)
+    }
+
+    /// What `ask` answers over frames, each with any number of Enter events `(pressed, repeat)`.
+    fn answers_over(frames: &[Vec<(bool, bool)>]) -> Vec<Option<bool>> {
+        let ctx = Context::default();
+        crate::theme::install(&ctx);
+        frames
+            .iter()
+            .map(|enter| {
+                let events: Vec<_> = enter.iter().map(|&(p, r)| (Key::Enter, p, r)).collect();
+                let input = keys(&events);
+                let mut answer = None;
+                let out = ctx.run_ui(input, |ui| {
+                    answer = ask(
+                        ui.ctx(),
+                        "Make public",
+                        "Anyone can see it.",
+                        "Make public",
+                        false,
+                        Tint::Mono,
+                    );
+                });
+                out.drop_without_applying_deltas();
+                answer
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_question_never_takes_the_key_that_opened_it_as_its_answer() {
+        let press = Some((true, false));
+        let repeat = Some((true, true));
+        let release = Some((false, false));
+        assert_eq!(
+            answers_to(&[press, release, None, press]),
+            [None, None, None, Some(true)],
+            "the Enter that opened it is ignored, the next one answers"
+        );
+        assert_eq!(
+            answers_to(&[press, repeat, repeat, None, repeat]),
+            [None, None, None, None, None],
+            "holding the Enter that opened it never answers, however long it repeats"
+        );
+        assert_eq!(
+            answers_to(&[press, repeat, release, press]),
+            [None, None, None, Some(true)],
+            "let go and pressed again, it answers"
+        );
+        assert_eq!(
+            answers_to(&[None, press]),
+            [None, Some(true)],
+            "opened by the mouse, the first Enter answers"
+        );
+        let (press, release) = ((true, false), (false, false));
+        assert_eq!(
+            answers_over(&[
+                vec![],
+                vec![press],
+                vec![release, press],
+                vec![release],
+                vec![press]
+            ]),
+            [None, Some(true), None, None, Some(true)],
+            "answered, then asked again on the very next frame by a new press: that press opened it, the next answers"
+        );
+    }
+
+    #[test]
+    fn a_held_escape_closes_a_dialog_once_and_only_as_a_new_press() {
+        let ctx = Context::default();
+        crate::theme::install(&ctx);
+        // as the shell does while a dialog is up; `left_box`: the Escape only left a text box (the shell takes it)
+        let frame = |events: &[(Key, bool, bool)], left_box: bool| {
+            let mut closed = false;
+            let out = ctx.run_ui(keys(events), |ui| {
+                drop_repeats(ui.ctx(), &[Key::Escape]);
+                if left_box {
+                    ui.ctx()
+                        .input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+                }
+                closed = dialog(ui.ctx(), "held escape", "Edit info", Tint::Mono, |_| ()).1;
+            });
+            out.drop_without_applying_deltas();
+            closed
+        };
+        // egui calls a press of a key already down a repeat (and any other press a first one), whatever the event says
+        let press = (Key::Escape, true, false);
+        let repeat = (Key::Escape, true, true);
+        let release = (Key::Escape, false, false);
+        assert!(!frame(&[], false), "open");
+        assert!(
+            !frame(&[press], true),
+            "the Escape that leaves a text box doesn't close it"
+        );
+        assert!(
+            !frame(&[repeat], false),
+            "nor does that Escape held, repeating"
+        );
+        assert!(!frame(&[repeat, repeat], false), "however long");
+        assert!(!frame(&[release], false), "let go");
+        assert!(frame(&[press], false), "a new press closes it");
+    }
 
     #[test]
     fn hover_and_selection_paint_the_hud_switch_and_segment_states() {
@@ -759,6 +937,9 @@ mod tests {
         assert_eq!(ask_with_keys(&[Key::Enter]), Some(true));
         // Tab reaches the answer button, then Cancel
         assert_eq!(ask_with_keys(&[Key::Tab, Key::Enter]), Some(true));
-        assert_eq!(ask_with_keys(&[Key::Tab, Key::Tab, Key::Enter]), Some(false));
+        assert_eq!(
+            ask_with_keys(&[Key::Tab, Key::Tab, Key::Enter]),
+            Some(false)
+        );
     }
 }
