@@ -1,76 +1,53 @@
 # String
 
-A dark, monochrome local music player for Windows 10 and 11. Plays your music files right where they sit, without
-changing them. No ads, no accounts, no cloud.
+A dark, monochrome local music player for Windows 10 and 11, written in Rust. Plays your music files right where they sit, without changing them. No ads, no subscriptions, no account required.
 
-> Icon by awepollyon on Discord. Thanks bro <3
+Started as a personal passion project for myself and a friend — open-sourced under MIT in case anyone else just wants a quiet, lightweight player for their own library.
 
-## Features
+![Now Playing](docs/screenshots/mono-01-now-playing.png)
 
-- **Library:** Home, Songs, Albums, Artists, Liked, playlists, and search (Songs, Liked, and playlists also have a
-  filter box). Add folders from Library (the gear at the top) or drop them onto the window.
-- **Playing:** Queue (drag songs onto the queue button; queued songs play first), Recent tab, shuffle, repeat, gapless
-  or crossfade, media keys, and taskbar controls. Now Playing has a spinning record and a spectrum ring that moves with
-  the music. Keeps going with the next album or more of your songs when a list ends (can be turned off in Settings).
-  Click a song's length to see time left.
-- **Lyrics:** Hit `Y` or the lyrics button. Pulls from a `.lrc` file next to the song, embedded lyrics, or
-  [LRCLIB](https://lrclib.net) if you opt in (saved locally after the first lookup). Synced lines light up as they play
-  and you can click any line to jump there. Hit `T` to put a translation under each line, run locally through
-  [Ollama](https://ollama.com) so nothing leaves your PC.
-- **Loop:** Right-click the seek bar to set "Start the loop here" and "End the loop here". Each song remembers its loop
-  until you clear it (chip by the seek bar, or `\`).
-- **Stats:** Listening time for today, this week, this month, and this year, plus your top artists and songs. Plays
-  from your phone through [Navidrome](https://www.navidrome.org) on the same PC count too.
-- **Duplicates:** `Library → Find duplicates` catches tracks you have more than once. Pick the copy to keep and either
-  hide or Recycle Bin the rest (it asks first). Your likes, plays, loops, and playlist spots carry over to the one you
-  kept.
-- **Custom look:** `Library → Look → Open folder` creates a `look.css` with examples. String 2.0 uses its tint, a
-  custom logo, and a background image (colors and fonts aren't in yet), and updates won't touch it.
-- **Discord:** Shows "Listening to" with the song, artist, and time bar. Set it up once in `Library → Discord`.
-- **Updates:** Checks once a day for signed updates from this project and asks before installing (turn it off in
-  `Library → Updates`).
+> Icon and Forest theme by awepollyon on Discord. Thanks bro <3
 
-Keys: `Space` play/pause · `Ctrl+←/→` prev/next · `←/→` seek · `Ctrl+↑/↓` volume · `M` mute · `S` shuffle · `R` repeat ·
-`L` like · `Q` queue · `F` Now Playing · `Y` lyrics · `T` translate · `[` and `]` loop start/end · `\` stop loop ·
-`/` search
+## What it does
+
+- **Library & Shelves:** Home, Songs, Albums (with Shelves like *Gathering dust*, *Most played*, *Soundtracks*, and *Singles*), Artists, Liked, playlists, genres, and instant search/filtering. Drop folders onto the window to add them.
+- **Playback:** Gapless or crossfade, queue + Recent tab, shuffle, repeat, media keys, taskbar controls, and optional autoplay when a list ends. Now Playing has a spinning record and a live spectrum ring.
+- **Synced lyrics & local translation:** Pulls from `.lrc` files, embedded tags, or [LRCLIB](https://lrclib.net) (opt-in, cached locally). Click any line to jump there, nudge timing by `0.1s` per song if a release is off, or hit `T` to translate lines locally through [Ollama](https://ollama.com).
+- **Per-song loops:** Right-click the seek bar (or use `[` and `]`) to loop a section; String remembers each song's loop until you clear it with `\`.
+- **Stats & Your Week:** Listening time by day/week/month/year, top artists and songs, optional Spotify Extended History import, phone plays via [Navidrome](https://www.navidrome.org), and a weekly vinyl-groove recap card you can save as an image.
+- **Duplicates:** `Library → Find duplicates` spots tracks you have more than once and carries over your likes, plays, loops, and playlist spots to the copy you keep.
+- **Themes & custom look:** Switch between String's monochrome look and Forest in Settings, or customize with your own `look.css` (updates never overwrite it).
+- **Optional Discord & Profiles:** Discord Rich Presence (`Library → Discord`), plus optional online profiles to share rounded listening stats and browse People. Completely off unless you sign in.
+
+![Home](docs/screenshots/mono-02-home.png)
+![Your Week Recap](docs/screenshots/mono-05-weekly-recap.png)
+
+**Shortcuts:** `Space` play/pause · `Ctrl+←/→` prev/next · `←/→` seek · `Ctrl+↑/↓` volume · `M` mute · `S` shuffle · `R` repeat · `L` like · `Q` queue · `F` Now Playing · `Y` lyrics · `T` translate · `,` / `.` lyrics timing · `[` `]` loop · `\` clear loop · `/` search
 
 ## Install
 
-1. Download `String.zip` from the latest release on the [Releases](../../releases/latest) page.
-2. Right-click it → **Extract All...** → **Extract**.
-3. Double-click `Install String` in the folder that opens.
+1. Download `String.zip` from the [latest release](https://github.com/Calcitroh/String/releases/latest).
+2. Right-click → **Extract All...**
+3. Run `Install String` in the extracted folder.
 
-Windows will probably warn you since it isn't signed with a paid cert: click **More info**, then **Run anyway**.
-Installs for your Windows account only (no admin needed), adds Start menu and desktop shortcuts, and uninstalls from
-Settings → Apps. `Read me first.txt` in the zip has the details, and `Phone setup.txt` covers listening on your phone.
+Windows will likely show a SmartScreen warning since it isn't signed with a paid certificate — click **More info**, then **Run anyway**. Installs per-user (no admin needed), checks daily for signed updates (can be turned off in `Library → Updates`), and uninstalls cleanly from **Settings → Apps**. `Phone setup.txt` in the zip covers listening on your phone via Navidrome + Tailscale.
 
-## String 2.0
-
-String got rebuilt as a native Windows app in Rust (`native/`). Same player, about half the RAM and way less CPU usage.
-If you have String 1.x installed, it updates itself to 2.0, and your library, likes, playlists, loops, and stats carry
-over. The 1.x web player is still in `src/`.
+*(Upgrading from String 1.x? It updates straight to 2.x and keeps your library, likes, playlists, loops, and stats.)*
 
 ## What goes online
 
-String doesn't upload your library or listening history. These features make online requests:
+String works completely offline and never uploads your music files or full listening history. Optional features that make network requests:
 
-- **Lyrics** (off until you say yes): sends song title, artist, album, and length to [LRCLIB](https://lrclib.net).
-- **Discord covers** (off until you turn it on): sends song and artist name to Apple's iTunes search, then Deezer as a
-  fallback.
-- **Genres** (off until you add your own Last.fm API key and turn it on): sends song title and artist to
-  [Last.fm](https://www.last.fm) to look up the genres its listeners tagged.
-- **Your own cover server** (only if you set one up for Discord): uploads the playing song's cover picture, and
-  nothing else, to the address you gave it.
-- **Updates** (on by default; disable in `Library → Updates`): checks GitHub once a day for the latest release.
+- **Updates** *(on by default; disable in `Library → Updates`)*: checks GitHub once a day for signed releases.
+- **Lyrics** *(opt-in)*: sends title, artist, album, and length to [LRCLIB](https://lrclib.net).
+- **Discord covers** *(opt-in)*: looks up song + artist on iTunes/Deezer, or uploads the current cover to your own cover server if configured.
+- **Genres** *(opt-in, requires your own API key)*: sends title and artist to [Last.fm](https://www.last.fm).
+- **Online profiles** *(opt-in)*: if you create an account, syncs only your profile, approved avatar, and rounded summary stats (never your library or individual plays).
 
-Your library, likes, playlists, and stats stay on your PC in `%LOCALAPPDATA%\String`, with a daily backup in
-`Documents\String Backup`. New state backups omit the Last.fm API key. Enter it again in Settings after restoring a backup.
+Everything else stays on your PC in `%LOCALAPPDATA%\String`, with daily backups in `Documents\String Backup`.
 
 ## Add-ons & Building
 
-Drop add-ons into `%LOCALAPPDATA%\String\addons\<name>\`. In 2.0 an add-on is a helper program with its own button in
-the sidebar (1.x's script add-ons don't run in 2.0). They run on your PC like String does, so only install ones from
-people you trust.
+Built natively in Rust (`native/` — `egui`, `wgpu`, `Symphonia`, `cpal`). Windows-only for now, though most OS glue is isolated in `string-platform` if anyone ever wants to port it.
 
-For [how add-ons work](native/HELPERS.md) or building from source, check [DEVELOPING.md](DEVELOPING.md). String is
-MIT-licensed (see [LICENSE](LICENSE)).
+For building from source or writing helper add-ons (`%LOCALAPPDATA%\String\addons\<name>\`), see [DEVELOPING.md](DEVELOPING.md) and [native/HELPERS.md](native/HELPERS.md). MIT-licensed ([LICENSE](LICENSE)).
