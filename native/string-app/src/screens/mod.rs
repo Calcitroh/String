@@ -46,7 +46,11 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         Route::Liked => liked::show,
         Route::Search => search::show,
         Route::Stats => stats::show,
-        Route::Profile => profile::show,
+        Route::Profile
+        | Route::People
+        | Route::PublicProfile(_)
+        | Route::ProfileDemo
+        | Route::ProfilePreview => profile::show,
         Route::Settings => settings::show,
         Route::Dupes => dupes::show,
         Route::Shelf(_) => albums::show_shelf,

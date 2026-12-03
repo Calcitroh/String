@@ -392,6 +392,9 @@ impl Smoke {
                     .chain(crate::screens::stats::smoke::CASES),
             );
         }
+        if std::env::var_os("STRING_SMOKE_PROFILE_PREVIEW").is_some() {
+            cases.extend(crate::screens::profile::smoke::CASES.iter());
+        }
         Self {
             cases,
             out,

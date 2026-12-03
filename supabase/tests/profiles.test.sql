@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(26);
+select plan(32);
 select has_table('string_private', 'profiles', 'Profile data resides outside the REST schema');
 select has_table('string_private', 'mod_queue', 'Reports and approval work have private storage');
 select ok(not has_schema_privilege('anon', 'string_private', 'USAGE'), 'Anonymous role cannot use private schema');
@@ -42,6 +42,17 @@ set local request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
 select is(public.string_profile('consent','{"fields":[]}')->>'summary','{}','Revoking last field removes the summary');
 select throws_ok($q$select public.string_profile('sync','{"device":"01234567890123456789012345678901","generation":2,"summary":{"total":14}}')$q$,
  'PT409','Refresh publishing permissions.','Old publishing device cannot restore revoked data');
+set local request.jwt.claim.sub = '00000000-0000-0000-0000-000000000002';
+select ok(not (public.string_profile('directory','{"after":"jun"}') ? 'June'), 'Public profiles stay out of People until the owner opts in');
+set local request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
+select is(public.string_profile('visibility','{"public":true,"discoverable":true}')->>'discoverable','true','Owner can opt into People');
+set local request.jwt.claim.sub = '00000000-0000-0000-0000-000000000002';
+select ok(public.string_profile('directory','{"after":"jun"}') ? 'June', 'People shows the opted-in username to another pilot member');
+select ok(not (public.string_profile('directory','{"after":"june"}') ? 'June'), 'People pagination skips its last username');
+set local request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
+select is(public.string_profile('visibility','{"public":false}')->>'discoverable','false','Making a profile private also delists it');
+set local request.jwt.claim.sub = '00000000-0000-0000-0000-000000000002';
+select ok(not (public.string_profile('directory','{"after":"jun"}') ? 'June'), 'People stops listing a profile after it becomes private');
 reset role;
 select * from finish();
 rollback;

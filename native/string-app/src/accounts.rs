@@ -35,6 +35,7 @@ pub enum Action {
 enum Feedback {
     Profile(Value),
     Result(Value),
+    Directory(Vec<String>),
     Note(&'static str),
     Unchanged,
     Recovery,
@@ -93,7 +94,21 @@ impl Worker {
         // Take the token out of the mutable borrow before making a request.
         let token = self.access()?.to_owned();
         let value = self.api.profile(&token, op, args)?;
-        Ok(if value.get("generation").is_some() {
+        Ok(if op == "directory" {
+            Feedback::Directory(
+                value
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|handle| crate::route::valid_handle(handle))
+                    .take(20)
+                    .map(str::to_owned)
+                    .collect(),
+            )
+        } else if op == "report" {
+            Feedback::Note("Report sent.")
+        } else if value.get("generation").is_some() {
             Feedback::Profile(value)
         } else {
             Feedback::Result(value)
@@ -361,8 +376,13 @@ pub struct Account {
     pub note: String,
     pub me: Value,
     pub other: Value,
+    pub directory: Vec<String>,
+    pub directory_requested: bool,
+    directory_at: Option<Instant>,
+    pub requested_handle: String,
     pub image: Option<TextureHandle>,
     pub image_for: String,
+    pub image_revision: String,
     pub local_image: Option<TextureHandle>,
     pub local_loaded: bool,
     pub handle: String,
@@ -454,9 +474,37 @@ impl Account {
     }
 
     pub fn picture(&mut self, owner: String, revision: String) {
+        if self.busy || self.worker.is_none() {
+            return;
+        }
         self.image = None;
         self.image_for = owner.clone();
+        self.image_revision.clone_from(&revision);
         self.send(Action::Picture(owner, revision));
+    }
+
+    pub fn matching_picture(&self, owner: &str, revision: &str) -> Option<&TextureHandle> {
+        if self.image_for == owner && self.image_revision == revision {
+            self.image.as_ref()
+        } else {
+            None
+        }
+    }
+
+    pub fn find_profile(&mut self, handle: &str) {
+        if !self.busy && !self.me.is_null() {
+            self.requested_handle = handle.to_owned();
+            self.other = Value::Null;
+            self.last_lookup = None;
+            self.rpc("find", json!({"handle":handle}));
+        }
+    }
+
+    pub fn browse_profiles(&mut self, after: &str) {
+        if !self.busy && !self.me.is_null() {
+            self.directory_requested = true;
+            self.rpc("directory", json!({"after":after.to_ascii_lowercase()}));
+        }
     }
 
     pub fn rpc(&mut self, op: &'static str, args: Value) {
@@ -497,13 +545,23 @@ impl Account {
 
     pub fn tick(&mut self, s: &mut Session, ctx: &Context) {
         if self
+            .directory_at
+            .is_some_and(|at| at.elapsed() >= Duration::from_secs(60))
+        {
+            self.directory.clear();
+            self.directory_at = None;
+            self.directory_requested = false;
+        }
+        if self
             .last_lookup
             .is_some_and(|at| at.elapsed() >= Duration::from_secs(60))
         {
             self.other = Value::Null;
             self.last_lookup = None;
+            self.requested_handle.clear();
             if self.me["id"].as_str() != Some(self.image_for.as_str()) {
                 self.image = None;
+                self.image_revision.clear();
             }
         }
         if std::mem::take(&mut self.restore_on_start) {
@@ -543,8 +601,12 @@ impl Account {
                 }
                 Ok(Feedback::Result(value)) => {
                     self.other = value;
-                    self.image = None;
                     self.last_lookup = Some(Instant::now());
+                    ctx.request_repaint_after(Duration::from_secs(60));
+                }
+                Ok(Feedback::Directory(names)) => {
+                    self.directory = names;
+                    self.directory_at = Some(Instant::now());
                     ctx.request_repaint_after(Duration::from_secs(60));
                 }
                 Ok(Feedback::Picture(image)) => {
@@ -578,6 +640,11 @@ impl Account {
                     self.me = Value::Null;
                     self.other = Value::Null;
                     self.image = None;
+                    self.image_revision.clear();
+                    self.requested_handle.clear();
+                    self.directory.clear();
+                    self.directory_requested = false;
+                    self.directory_at = None;
                     self.password.clear();
                     self.code.clear();
                     self.selection.clear();
