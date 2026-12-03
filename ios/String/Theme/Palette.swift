@@ -19,20 +19,24 @@ struct RGBA: Equatable, Sendable {
     }
 }
 
-/// String's own palette. Still a stub: every colour black.
+/// String's own palette, the colours of `STRING` in the PC's native/string-app/src/theme/themes.rs.
 enum Palette {
-    static let bg = RGBA(0, 0, 0)
-    static let bg2 = RGBA(0, 0, 0)
-    static let panel = RGBA(0, 0, 0)
-    static let panel2 = RGBA(0, 0, 0)
-    static let raised = RGBA(0, 0, 0)
-    static let ghost = RGBA(0, 0, 0)
-    static let deep = RGBA(0, 0, 0)
-    static let hair = RGBA(0, 0, 0)
-    static let hair2 = RGBA(0, 0, 0)
-    static let hair3 = RGBA(0, 0, 0)
-    static let text = RGBA(0, 0, 0)
-    static let secondary = RGBA(0, 0, 0)
-    static let muted = RGBA(0, 0, 0)
-    static let faint = RGBA(0, 0, 0)
+    /// The page behind everything.
+    static let bg = RGBA(5, 5, 6)
+    static let bg2 = RGBA(8, 8, 10)
+    static let panel = RGBA(11, 11, 13)
+    static let panel2 = RGBA(16, 16, 19)
+    static let raised = RGBA(22, 22, 26)
+    /// A dim mark: an unpicked dot, a selection.
+    static let ghost = RGBA(58, 58, 65)
+    /// The tab bar and the player.
+    static let deep = RGBA(4, 4, 5)
+    /// Hairlines, faintest first: white at a low opacity (the PC keeps them premultiplied).
+    static let hair = RGBA(255, 255, 255, a: 18)
+    static let hair2 = RGBA(255, 255, 255, a: 31)
+    static let hair3 = RGBA(255, 255, 255, a: 56)
+    static let text = RGBA(233, 233, 236)
+    static let secondary = RGBA(201, 201, 207)
+    static let muted = RGBA(142, 142, 150)
+    static let faint = RGBA(90, 90, 98)
 }

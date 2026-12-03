@@ -2,11 +2,17 @@ import SwiftUI
 
 @main
 struct StringPhoneApp: App {
+    private let route = ScreenRoute.from(arguments: ProcessInfo.processInfo.arguments)
+
     var body: some Scene {
         WindowGroup {
-            Color.black
-                .ignoresSafeArea()
-                .preferredColorScheme(.dark)
+            Group {
+                switch route {
+                case .home, .about:
+                    HomePlaceholder()
+                }
+            }
+            .preferredColorScheme(.dark)
         }
     }
 }
