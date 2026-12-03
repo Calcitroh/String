@@ -26,9 +26,10 @@ for (const account of fixture.accounts) {
   assert.match(account.id, /^[a-f0-9-]{36}$/);
 }
 
-function request(path, { token, method = "POST", body, type = "application/json" } = {}) {
+function request(path, { token, method = "POST", body, type = "application/json", ifNoneMatch } = {}) {
   const headers = { apikey: key, "Content-Type": type };
   if (token) headers.Authorization = `Bearer ${token}`;
+  if (ifNoneMatch) headers["If-None-Match"] = ifNoneMatch;
   return fetch(new URL(path, base), {
     headers, method, redirect: "error",
     body: body === undefined ? undefined : type === "application/json" ? JSON.stringify(body) : body,
@@ -81,6 +82,40 @@ async function elevate(session, id, secret) {
 
 const config = await (await expect("public Auth settings",request("/auth/v1/settings",{method:"GET"}))).json();
 assert.equal(config.disable_signup,true);
+if (command === "prepare-withdrawal" || command === "check-withdrawal") {
+  const reporter = await signIn(fixture.accounts.find((a) => a.role === "viewer"));
+  const viewer = await signIn(fixture.accounts.find((a) => a.role === "owner"));
+  const handle = `Withdraw${fixture.run}`;
+  try {
+    const page = () => rpc(viewer,"directory",{after:handle.toLowerCase().slice(0,-1)});
+    if (command === "prepare-withdrawal") {
+      await expect("set disposable reporter name",rpc(reporter,"handle",{handle}));
+      await expect("list disposable reporter",rpc(reporter,"visibility",{public:true,discoverable:true}));
+      await expect("share only listening time",rpc(reporter,"consent",{fields:["total"]}));
+      const device = reporter.id.replaceAll("-","");
+      const publisher = await (await expect("choose fixture publisher",rpc(reporter,"publisher",{device}))).json();
+      await expect("publish fixture total",rpc(reporter,"sync",{device,generation:publisher.generation,summary:{total:10}}));
+      const publicView = await (await expect("read shared fixture total",rpc(viewer,"find",{handle}))).json();
+      assert.deepEqual(publicView.summary,{total:10});
+      assert.ok((await (await expect("listed before withdrawal",page())).json()).includes(handle));
+    } else {
+      // Between these commands the operator removes only the synthetic reporter
+      // from pilot_members using the UUID and email belonging to this run.
+      const self = await (await expect("sign in to withdrawn account",rpc(reporter,"self"))).json();
+      assert.equal(self.id,reporter.id);
+      assert.equal(self.state,"restricted");
+      assert.deepEqual(Object.keys(self).sort(),["generation","id","state"]);
+      await expect("withdrawn profile unavailable",rpc(viewer,"find",{handle}),404);
+      assert.ok(!(await (await expect("withdrawn profile unlisted",page())).json()).includes(handle));
+    }
+    console.log(`Hosted ${command} passed.`);
+  } finally {
+    for (const session of [reporter,viewer]) {
+      await request("/auth/v1/logout?scope=local",{token:session.token,body:{}});
+    }
+  }
+  process.exit(0);
+}
 if (command === "cleanup") {
   for (const account of fixture.accounts) {
     const session = await signIn(account);
@@ -108,7 +143,18 @@ try {
   const handle = `Pilot${fixture.run}`;
   await expect("fixture username",rpc(owner,"handle",{handle}));
   await expect("fixture public within pilot",rpc(owner,"visibility",{public:true}));
-  const upload = await readFile(jpegPath);
+  const directory = async (after) => (await expect("hosted People directory", rpc(viewer,"directory",{after}))).json();
+  // This fixture's full handle ends in a hex digit. Starting just before it
+  // also works when the rest of the pilot directory spans several pages.
+  const beforeHandle = handle.toLowerCase().slice(0,-1);
+  assert.ok(!(await directory(beforeHandle)).includes(handle));
+  await expect("choose directory listing",rpc(owner,"visibility",{public:true,discoverable:true}));
+  assert.ok((await directory(beforeHandle)).includes(handle));
+  assert.ok(!(await directory(handle.toLowerCase())).includes(handle));
+  const fixtureJpeg = await readFile(jpegPath);
+  assert.equal(fixtureJpeg.readUInt16BE(0), 0xffd8);
+  const comment = Buffer.from("String disposable picture metadata");
+  const upload = Buffer.concat([fixtureJpeg.subarray(0,2), Buffer.from([0xff,0xfe,0,comment.length+2]), comment, fixtureJpeg.subarray(2)]);
   const { revision } = await (await expect("upload pending picture",media(owner,"avatar",{body:upload,type:"image/jpeg"}))).json();
   const image = (who) => media(who,`image&owner=${owner.id}&revision=${revision}`,{method:"GET"});
   await expect("owner preview",image(owner));
@@ -133,14 +179,19 @@ try {
   await expect("approve fixture picture",rpc(moderator,"moderate",{id:entry.id,decision:"approve_picture"}));
   const shown=await expect("approved picture visible to second account",image(viewer));
   assert.equal(shown.headers.get("content-type"),"image/jpeg");
-  assert.ok((await shown.arrayBuffer()).byteLength<=65536);
+  const photo=Buffer.from(await shown.arrayBuffer());
+  assert.ok(photo.length>0 && photo.length<=65536 && !photo.includes(comment));
+  const tag=shown.headers.get("etag");
+  assert.equal(tag,`"pixels-v2-${revision}"`);
+  await expect("approved picture revalidates",media(viewer,`image&owner=${owner.id}&revision=${revision}`,{method:"GET",ifNoneMatch:tag}),304);
   await expect("viewer reports the approved picture",rpc(viewer,"report",{handle,kind:"avatar",reason:"other",avatar:revision}));
   const reports = await (await expect("hosted report in moderator queue",rpc(moderator,"mod_queue"))).json();
   assert.ok(reports.some((row)=>row.target===owner.id&&row.revision===revision&&row.reason==="other"));
   await expect("remove synthetic picture",media(owner,"remove_avatar",{body:{}}));
   await expect("removed picture unavailable to second account",image(viewer),404);
   await expect("restore fixture profile privacy",rpc(owner,"visibility",{public:false}));
-  console.log("Hosted picture pilot passed: pending access, real MFA, approval, viewer read, reporting, removal.");
+  assert.ok(!(await directory(beforeHandle)).includes(handle));
+  console.log("Hosted pilot passed for directory opt-in, pagination, delisting, MFA, picture review, metadata, cache revalidation, reports and removal.");
 } finally {
   try {
     if (temporaryFactor) {
