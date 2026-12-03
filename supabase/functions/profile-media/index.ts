@@ -185,8 +185,16 @@ Deno.serve(async (request) => {
     }
     if (op === "delete") {
       await media(user.id, aal, "delete_attempt");
-      const form = JSON.parse(new TextDecoder().decode(await bounded(request, 2048)));
-      if (typeof form.password !== "string" || !user.email) throw new Refusal(400, "Enter your current password.");
+      const invalidPassword = new Refusal(400, "Enter your current password.");
+      if (!request.body) throw invalidPassword;
+      const bytes = await bounded(request, 2048);
+      let form;
+      try {
+        form = JSON.parse(new TextDecoder().decode(bytes));
+      } catch {
+        throw invalidPassword;
+      }
+      if (typeof form?.password !== "string" || !user.email) throw invalidPassword;
       const { data, error: failed } = await verification.auth.signInWithPassword({ email: user.email, password: form.password });
       if (failed || data.user?.id !== user.id) throw new Refusal(403, "Password verification failed.");
       await media(user.id, aal, "delete");

@@ -22,7 +22,8 @@ const send = async (path, { token, body, method = "POST", admin = false, type = 
     "Content-Type": type,
   };
   if (token || admin) headers.Authorization = `Bearer ${admin ? local.SERVICE_ROLE_KEY : token}`;
-  return fetch(new URL(path, url), { headers, method, body: body === undefined ? undefined : type === "application/json" ? JSON.stringify(body) : body });
+  const encoded = type === "application/json" && !Buffer.isBuffer(body) ? JSON.stringify(body) : body;
+  return fetch(new URL(path, url), { headers, method, body: encoded });
 };
 async function expect(status, response) {
   const result = await response;
@@ -116,6 +117,12 @@ try {
   assert.ok(reports.some((entry)=>entry.target===a.id && entry.reason==="other"));
   await expect(403,send("/functions/v1/profile-media?op=maintenance",{token:b.token,body:{}}));
   await expect(200,send("/functions/v1/profile-media?op=maintenance",{token:mod.token,body:{}}));
+  const invalidBodies=[Buffer.from('{"password":'),null,undefined,{password:"x".repeat(2049)}];
+  const statuses=[];
+  for (const body of invalidBodies) {
+    statuses.push((await send("/functions/v1/profile-media?op=delete",{token:b.token,body})).status);
+  }
+  assert.deepEqual(statuses,[400,400,400,413],"malformed, null, missing and oversized deletion bodies");
   await expect(200,send("/functions/v1/profile-media?op=delete",{token:b.token,body:{password}}));
   await expect(403,rpc(b,"self"));
   await expect(200,rpc(mod,"self"));
