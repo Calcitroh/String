@@ -401,11 +401,12 @@ fn with_prepared_release(
     // Preparing the same good release twice also cleans up an older preparation.
     let old = data.join("updates/previous");
     fs::create_dir(&old).unwrap();
+    fs::write(old.join("notes.txt"), b"keep this").unwrap();
     let retry = good.prepare(&data, "", |_| {}).unwrap();
     assert_delete_denied(&retry.release.path);
     assert_eq!(fs::read_to_string(&retry.release.script).unwrap(), setup);
     assert!(!prepared_script.exists());
-    assert!(!old.exists());
+    assert_eq!(fs::read(old.join("notes.txt")).unwrap(), b"keep this");
 }
 #[test]
 fn archive_paths_and_links_are_refused() {

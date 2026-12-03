@@ -29,6 +29,8 @@ fn minutes(seconds: f64) -> u64 {
 
 pub struct Source {
     counts: [usize; 3],
+    total: u64,
+    periods: [u64; 3],
     listening: Option<Listening>,
     names: BTreeMap<String, [String; 3]>,
 }
@@ -38,7 +40,33 @@ impl Source {
         let ranks = selected
             .iter()
             .any(|key| matches!(key.as_str(), "songs" | "artists" | "albums"));
-        let names = if ranks {
+        let today = Local::now().date_naive();
+        let starts = [
+            today
+                .checked_sub_days(Days::new(today.weekday().num_days_from_monday() as u64))
+                .unwrap_or(today),
+            today.with_day(1).unwrap_or(today),
+            today.with_ordinal(1).unwrap_or(today),
+        ];
+        let mut total = 0.;
+        let mut periods = [0.; 3];
+        let mut rankable = ranks;
+        if selected.iter().any(|field| field != "library") {
+            for (date, day) in s.listening.days().range(..=today) {
+                let phone = day.p.unwrap_or(0.);
+                let desktop = day.s - phone - day.sp;
+                total += desktop;
+                for (period, start) in periods.iter_mut().zip(starts) {
+                    if *date >= start {
+                        *period += desktop;
+                    }
+                }
+                if phone > 0. || day.sp > 0. {
+                    rankable = false;
+                }
+            }
+        }
+        let names = if rankable {
             s.listening
                 .tracks()
                 .filter_map(|heard| {
@@ -47,7 +75,7 @@ impl Source {
                     Some((
                         heard.0.clone(),
                         [
-                            tag(&track.tags.title)?.into(),
+                            tag(&track.tags.title).unwrap_or_default().into(),
                             tag(&track.tags.artist)?.into(),
                             tag(&track.tags.album).unwrap_or_default().into(),
                         ],
@@ -63,10 +91,9 @@ impl Source {
                 s.models.catalog.albums.len(),
                 s.models.catalog.artists.len(),
             ],
-            listening: selected
-                .iter()
-                .any(|key| key != "library")
-                .then(|| s.listening.clone()),
+            total: minutes(total),
+            periods: periods.map(minutes),
+            listening: rankable.then(|| s.listening.clone()),
             names,
         }
     }
@@ -78,36 +105,17 @@ pub fn build(source: &Source, selected: &[String]) -> Value {
     if has("library") {
         out.insert("library".into(), json!(source.counts));
     }
-    if !FIELDS[..5].iter().any(|(key, _)| has(key)) {
-        return Value::Object(out);
+    if has("total") {
+        out.insert("total".into(), source.total.into());
+    }
+    if has("periods") {
+        out.insert("periods".into(), json!(source.periods));
     }
     let Some(listening) = &source.listening else {
         return Value::Object(out);
     };
     let today = Local::now().date_naive();
     let all = listening.range(listening.first_day().unwrap_or(today), today);
-    if has("total") {
-        out.insert(
-            "total".into(),
-            minutes(all.total - all.phone - all.spotify).into(),
-        );
-    }
-    if has("periods") {
-        let starts = [
-            today
-                .checked_sub_days(Days::new(today.weekday().num_days_from_monday() as u64))
-                .unwrap_or(today),
-            today.with_day(1).unwrap_or(today),
-            today.with_ordinal(1).unwrap_or(today),
-        ];
-        out.insert(
-            "periods".into(),
-            json!(starts.map(|start| {
-                let period = listening.range(start, today);
-                minutes(period.total - period.phone - period.spotify)
-            })),
-        );
-    }
     // Older listening files merge phone and desktop ranks per day. The total
     // has its own phone subtotal, but those ranks cannot safely be separated.
     if all.phone == 0. && all.spotify == 0. && (has("songs") || has("artists") || has("albums")) {
@@ -122,7 +130,9 @@ pub fn build(source: &Source, selected: &[String]) -> Value {
             else {
                 continue;
             };
-            *songs.entry(vec![title, artist]).or_insert(0.) += seconds;
+            if !title.is_empty() {
+                *songs.entry(vec![title, artist]).or_insert(0.) += seconds;
+            }
             *artists.entry(vec![artist]).or_insert(0.) += seconds;
             if !album.is_empty() {
                 *albums.entry(vec![album, artist]).or_insert(0.) += seconds;
@@ -156,5 +166,23 @@ mod tests {
         assert_eq!(tag(r"C:\Music\secret"), None);
         assert_eq!(tag(&"x".repeat(101)), None);
         assert_eq!(tag("line\nbreak"), None);
+    }
+
+    #[test]
+    fn time_only_sharing_needs_no_copy_of_track_history() {
+        let mut session = Session::new(Default::default(), Default::default(), Default::default());
+        let track = string_core::stats::Track("id".into(), "Song".into(), "Artist".into());
+        let now = Local::now().naive_local();
+        for _ in 0..6 {
+            session.listening.add(&track, 20., now);
+            session.listening.add_phone(&track, 20., now);
+        }
+        let fields = vec!["total".into(), "periods".into()];
+        let source = Source::capture(&session, &fields);
+        assert!(source.listening.is_none() && source.names.is_empty());
+        assert_eq!(
+            build(&source, &fields),
+            json!({"total":2,"periods":[2,2,2]})
+        );
     }
 }

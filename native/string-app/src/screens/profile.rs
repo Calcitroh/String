@@ -65,6 +65,34 @@ fn page(ui: &mut Ui, v: &mut View<'_>) {
     if v.views.account.busy {
         ui.spinner();
     }
+    if v.views.account.deletion_only() {
+        let a = &mut v.views.account;
+        let deleting = a.me["state"] == "deleting";
+        if deleting {
+            ui.heading("Finish account deletion");
+            ui.label("Your profile is hidden. Enter your current password to finish removing your account.");
+        } else {
+            ui.heading("Profile access restricted");
+            ui.label(
+                "Your profile is hidden. You can sign out or permanently delete your account.",
+            );
+        }
+        ui.add_enabled_ui(!a.busy, |ui| {
+            let button = if deleting {
+                "Finish deletion"
+            } else {
+                "Permanently delete account"
+            };
+            if password(ui, &mut a.password, "Current password", button) {
+                let password = std::mem::take(&mut a.password);
+                a.send(Action::Delete(password));
+            }
+            if ui::btn(ui, "Sign out").clicked() {
+                a.send(Action::SignOut);
+            }
+        });
+        return;
+    }
     match route {
         Route::People => people(ui, v),
         Route::PublicProfile(handle) => public_profile(ui, v, &handle),
@@ -83,8 +111,12 @@ fn page(ui: &mut Ui, v: &mut View<'_>) {
                 ui.label("Sign in to preview your online profile.");
                 return;
             }
+            if a.me["public"] != true || a.me["state"] != "active" {
+                ui.label("Your profile is private. Other listeners cannot view it.");
+                return;
+            }
             request_photo(a, false, false);
-            let summary = a.preview.as_ref().unwrap_or(&a.me["summary"]);
+            let summary = &a.me["summary"];
             face::hero(
                 ui,
                 a.me["handle"].as_str().unwrap_or("My Profile"),
@@ -353,7 +385,8 @@ fn people(ui: &mut Ui, v: &mut View<'_>) {
         }
     } else {
         if !a.directory_requested {
-            a.browse_profiles("");
+            let after = a.directory_after.clone();
+            a.browse_profiles(&after);
         }
         let needle = lookup.to_ascii_lowercase();
         for handle in &a.directory {
@@ -519,7 +552,6 @@ fn form(ui: &mut Ui, a: &mut crate::accounts::Account) {
             } else {
                 let entered = std::mem::take(&mut a.password);
                 a.send(Action::SignUp(email, entered));
-                a.form = 3;
             }
         }
         2 | 3 => {
@@ -658,7 +690,7 @@ fn sharing(ui: &mut Ui, v: &mut View<'_>) {
     let a = &mut v.views.account;
     let public = a.me["public"] == true;
     ui.heading("Shared listening statistics");
-    if !v.s.field("profileRemoval").is_null() {
+    if a.removal_pending(v.s) {
         ui.label("Removal pending");
     }
     for (key, label) in summary::FIELDS {

@@ -2,6 +2,7 @@ mod credential;
 #[cfg(test)]
 mod hosted_test;
 mod http;
+mod removal;
 pub(crate) mod summary;
 
 use crate::playback::Session;
@@ -39,8 +40,10 @@ enum Feedback {
     Note(&'static str),
     Unchanged,
     Recovery,
+    VerificationSent,
     Authenticator,
     SignedOut,
+    Deleted,
     Picture(egui::ColorImage),
     LocalPicture(Vec<u8>),
 }
@@ -51,6 +54,7 @@ struct Worker {
     scope: String,
     persistent: bool,
     pending_mfa: Option<PendingMfa>,
+    recovering: bool,
 }
 
 struct PendingMfa {
@@ -70,13 +74,18 @@ impl Worker {
         saved
     }
 
-    fn restore(&mut self, refresh: String) -> Result<Feedback, String> {
+    fn refresh(&mut self, refresh: String) -> Result<(), String> {
         let tokens = self.api.auth(
             "/auth/v1/token?grant_type=refresh_token",
             json!({"refresh_token":refresh}),
         )?;
-        self.accept(tokens);
-        self.profile("self", json!({}))
+        if self.recovering {
+            let expires = Instant::now() + tokens.expiry();
+            self.tokens = Some((tokens, expires));
+        } else {
+            self.accept(tokens);
+        }
+        Ok(())
     }
 
     fn access(&mut self) -> Result<&str, String> {
@@ -85,7 +94,7 @@ impl Worker {
         };
         if Instant::now() >= *expires {
             let token = tokens.refresh_token.clone();
-            self.restore(token)?;
+            self.refresh(token)?;
         }
         Ok(&self.tokens.as_ref().unwrap().0.access_token)
     }
@@ -116,6 +125,7 @@ impl Worker {
     }
 
     fn complete_sign_in(&mut self, tokens: Tokens, recovery: bool) -> Result<Feedback, String> {
+        self.recovering = recovery;
         if recovery {
             let expires = Instant::now() + tokens.expiry();
             self.tokens = Some((tokens, expires));
@@ -182,7 +192,8 @@ impl Worker {
                     .then(|| credential::load(&self.scope))
                     .flatten()
                 {
-                    self.restore(refresh)
+                    self.refresh(refresh)?;
+                    self.profile("self", json!({}))
                 } else {
                     Ok(Feedback::SignedOut)
                 }
@@ -201,15 +212,11 @@ impl Worker {
                     None,
                     json!({"email":email,"password":password}),
                 )?;
-                Ok(Feedback::Note(
-                    "If signup is available, enter the code sent to your email.",
-                ))
+                Ok(Feedback::VerificationSent)
             }
             Action::RequestReset(email) => {
                 // Use the same public response for unknown and registered email addresses.
-                let _ = self
-                    .api
-                    .json("POST", "/auth/v1/recover", None, json!({"email":email}));
+                self.api.request_recovery(&email)?;
                 Ok(Feedback::Note(
                     "If the account exists, String will send a recovery code.",
                 ))
@@ -231,6 +238,7 @@ impl Worker {
                     Some(&token),
                     json!({"password":password}),
                 )?;
+                self.recovering = false;
                 if let Some((t, _)) = &self.tokens
                     && self.persistent
                 {
@@ -239,6 +247,7 @@ impl Worker {
                 self.profile("self", json!({}))
             }
             Action::SignOut => {
+                self.recovering = false;
                 let pending = self.pending_mfa.take().map(|p| p.tokens.access_token);
                 let token = self.tokens.take().map(|(t, _)| t.access_token).or(pending);
                 if self.persistent {
@@ -302,7 +311,7 @@ impl Worker {
                 if self.persistent {
                     credential::clear(&self.scope);
                 }
-                Ok(Feedback::SignedOut)
+                Ok(Feedback::Deleted)
             }
         }
     }
@@ -379,6 +388,7 @@ pub struct Account {
     pub directory: Vec<String>,
     pub directory_requested: bool,
     directory_at: Option<Instant>,
+    pub directory_after: String,
     pub requested_handle: String,
     pub image: Option<TextureHandle>,
     pub image_for: String,
@@ -400,7 +410,6 @@ pub struct Account {
     pub preview: Option<Value>,
     pub last_lookup: Option<Instant>,
     next_sync: Option<Instant>,
-    waiting_privacy: bool,
     device: String,
     pub enabled: bool,
     restore_on_start: bool,
@@ -422,7 +431,7 @@ impl Account {
     }
 
     pub fn connect(&mut self, ctx: &Context) {
-        if self.worker.is_some() || !self.enabled {
+        if self.worker.is_some() || self.busy || !self.enabled {
             return;
         }
         let (sender, receiver) = unbounded();
@@ -450,6 +459,7 @@ impl Account {
                     scope,
                     persistent: true,
                     pending_mfa: None,
+                    recovering: false,
                 };
                 for job in receiver {
                     if results.send(worker.run(job)).is_err() {
@@ -502,6 +512,7 @@ impl Account {
 
     pub fn browse_profiles(&mut self, after: &str) {
         if !self.busy && !self.me.is_null() {
+            self.directory_after = after.to_owned();
             self.directory_requested = true;
             self.rpc("directory", json!({"after":after.to_ascii_lowercase()}));
         }
@@ -521,18 +532,29 @@ impl Account {
             .filter(|name| !fields.iter().any(|field| field == name))
             .collect();
         if make_private || !removed.is_empty() {
-            s.set_field(
-                "profileRemoval",
-                json!({"id":id,"fields":removed,"private":make_private}),
-            );
-            self.waiting_privacy = true;
+            removal::remember(s, id, &removed, make_private);
             self.next_sync = Some(Instant::now() + Duration::from_secs(30));
         }
-        if make_private {
+        let pending = removal::pending(s, id);
+        if make_private || pending["private"] == true {
             self.rpc("visibility", json!({"public":false}));
         } else {
+            let mut fields = fields;
+            if let Some(removed) = pending["fields"].as_array() {
+                fields.retain(|field| !removed.iter().any(|item| item.as_str() == Some(field)));
+            }
             self.rpc("consent", json!({"fields":fields}));
         }
+    }
+
+    pub fn removal_pending(&self, s: &Session) -> bool {
+        self.me["id"]
+            .as_str()
+            .is_some_and(|id| !removal::pending(s, id).is_null())
+    }
+
+    pub fn deletion_only(&self) -> bool {
+        matches!(self.me["state"].as_str(), Some("deleting" | "restricted"))
     }
 
     pub fn select_device(&mut self, replace: bool) {
@@ -571,19 +593,23 @@ impl Account {
             self.busy = false;
             match result {
                 Ok(Feedback::Profile(data)) => {
-                    let settings_changed = self.me["generation"] != data["generation"];
+                    let settings_changed =
+                        self.me["generation"] != data["generation"] || self.me["id"] != data["id"];
+                    let sharing_changed = settings_changed || self.me["fields"] != data["fields"];
+                    if self.me["handle"] != data["handle"] || self.me["id"] != data["id"] {
+                        self.handle = data["handle"].as_str().unwrap_or_default().into();
+                    }
                     self.me = data;
-                    self.handle = self.me["handle"].as_str().unwrap_or_default().into();
                     let selected = self.me["fields"]
                         .as_array()
                         .into_iter()
                         .flatten()
                         .filter_map(|k| k.as_str().map(str::to_owned))
                         .collect::<Vec<_>>();
-                    if self.selection != selected || settings_changed {
+                    if sharing_changed {
                         self.preview = None;
+                        self.selection = selected;
                     }
-                    self.selection = selected;
                     self.recovery = false;
                     self.authenticator = false;
                     if self.me["session_only"] == true {
@@ -591,10 +617,7 @@ impl Account {
                             "Signed in for this session. Windows couldn’t save the credential."
                                 .into();
                     }
-                    if self.waiting_privacy {
-                        self.waiting_privacy = false;
-                        s.set_field("profileRemoval", Value::Null);
-                    }
+                    removal::acknowledge(s, &self.me);
                     if settings_changed {
                         self.next_sync = None;
                     }
@@ -630,13 +653,22 @@ impl Account {
                     self.authenticator = false;
                     self.recovery = true;
                 }
+                Ok(Feedback::VerificationSent) => {
+                    self.form = 3;
+                    self.note = "If signup is available, enter the code sent to your email.".into();
+                }
                 Ok(Feedback::Authenticator) => {
                     self.code.clear();
                     self.authenticator = true;
                 }
                 Ok(Feedback::Note(note)) => self.note = note.into(),
                 Ok(Feedback::Unchanged) => {}
-                Ok(Feedback::SignedOut) => {
+                Ok(feedback @ (Feedback::SignedOut | Feedback::Deleted)) => {
+                    if matches!(feedback, Feedback::Deleted)
+                        && let Some(id) = self.me["id"].as_str()
+                    {
+                        removal::forget(s, id);
+                    }
                     self.me = Value::Null;
                     self.other = Value::Null;
                     self.image = None;
@@ -645,6 +677,17 @@ impl Account {
                     self.directory.clear();
                     self.directory_requested = false;
                     self.directory_at = None;
+                    self.directory_after.clear();
+                    self.image_for.clear();
+                    self.handle.clear();
+                    self.lookup.clear();
+                    self.email.clear();
+                    self.form = 0;
+                    self.takeover = false;
+                    self.private_confirm = false;
+                    self.delete_confirm = false;
+                    self.next_sync = None;
+                    self.last_lookup = None;
                     self.password.clear();
                     self.code.clear();
                     self.selection.clear();
@@ -655,16 +698,16 @@ impl Account {
                 Err(error) => self.note = error,
             }
         }
-        if self.busy || self.me.is_null() {
+        if self.busy || self.me.is_null() || self.deletion_only() {
             return;
         }
         let now = Instant::now();
-        if self.next_sync.is_some_and(|next| next > now) {
+        if let Some(next) = self.next_sync.filter(|next| *next > now) {
+            ctx.request_repaint_after(next - now);
             return;
         }
-        let pending = s.field("profileRemoval").clone();
-        if !pending["id"].is_null() && pending["id"] == self.me["id"] {
-            self.waiting_privacy = true;
+        let pending = removal::pending(s, self.me["id"].as_str().unwrap_or_default());
+        if !pending.is_null() {
             if pending["private"] == true {
                 self.rpc("visibility", json!({"public":false}));
             } else {
@@ -675,7 +718,9 @@ impl Account {
             return;
         }
         if self.me["publisher"].as_str() != Some(self.device.as_str())
-            || self.selection.is_empty()
+            || !self.me["fields"]
+                .as_array()
+                .is_some_and(|fields| !fields.is_empty())
             || self.me["public"] != true
         {
             return;
@@ -741,4 +786,42 @@ fn credential_scope(origin: &str, pilot: Option<&str>) -> String {
     let mut hash = DefaultHasher::new();
     pilot.hash(&mut hash);
     format!("{origin} private pilot {:x}", hash.finish())
+}
+
+#[cfg(test)]
+mod account_state_tests {
+    use super::*;
+
+    #[test]
+    fn background_refresh_keeps_edits_and_sign_out_clears_account_actions() {
+        let (send, result) = unbounded();
+        let profile = json!({"id":"owner","state":"active","handle":"Current","generation":7,
+            "public":true,"fields":["total"],"summary":{"total":14}});
+        let mut account = Account {
+            result: Some(result),
+            me: profile.clone(),
+            handle: "Unsaved".into(),
+            selection: vec!["albums".into()],
+            preview: Some(json!({"albums":[]})),
+            private_confirm: true,
+            delete_confirm: true,
+            takeover: true,
+            email: "fixture@example.invalid".into(),
+            lookup: "LastSearch".into(),
+            next_sync: Some(Instant::now() + Duration::from_secs(900)),
+            ..Default::default()
+        };
+        let mut session = Session::new(Default::default(), Default::default(), Default::default());
+        let ctx = Context::default();
+        send.send(Ok(Feedback::Profile(profile))).unwrap();
+        account.tick(&mut session, &ctx);
+        assert_eq!(account.handle, "Unsaved");
+        assert_eq!(account.selection, ["albums"]);
+        assert!(account.preview.is_some());
+        send.send(Ok(Feedback::SignedOut)).unwrap();
+        account.tick(&mut session, &ctx);
+        assert!(account.email.is_empty() && account.lookup.is_empty());
+        assert!(!account.private_confirm && !account.delete_confirm && !account.takeover);
+        assert!(account.next_sync.is_none() && account.preview.is_none());
+    }
 }
