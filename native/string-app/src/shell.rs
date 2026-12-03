@@ -29,6 +29,9 @@ pub fn shortcuts(ui: &Ui, v: &mut View<'_>) {
     // plays, skips or navigates. Escape in a text box still only leaves the box, as it always has, so a draft in
     // Edit info isn't thrown away by the key that only meant "done typing".
     if ctx.memory(|m| m.top_modal_layer().is_some()) {
+        // A held Escape repeats, and every repeat would be a new Cancel: the press that only left the text box would
+        // close Edit info a moment later. Only a new press closes a dialog.
+        ui::panel::drop_repeats(ctx, &[Key::Escape]);
         if (typing || typed_before) && key(no, Key::Escape) {
             ctx.memory_mut(|m| m.stop_text_input());
         }
