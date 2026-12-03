@@ -15,7 +15,7 @@ for appearance in dark light; do
   xcrun simctl ui "$udid" appearance "$appearance"
   for screen in home about; do
     xcrun simctl launch --terminate-running-process "$udid" "$bundle" -screen "$screen"
-    sleep 3
+    sleep 6
     xcrun simctl io "$udid" screenshot "$out/$appearance-$screen.png"
   done
 done
