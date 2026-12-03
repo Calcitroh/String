@@ -18,6 +18,8 @@ pub(super) struct Tokens {
     pub access_token: String,
     pub refresh_token: String,
     expires_in: u64,
+    #[serde(default)]
+    pub user: Value,
 }
 impl Tokens {
     pub fn expiry(&self) -> Duration {

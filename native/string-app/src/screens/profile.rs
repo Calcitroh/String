@@ -79,7 +79,24 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     let busy = a.busy;
     ui.add_enabled_ui(!busy, |ui| {
         let a = &mut v.views.account;
-        if a.recovery {
+        if a.authenticator {
+            ui.add(
+                TextEdit::singleline(&mut a.code)
+                    .password(true)
+                    .hint_text("Six-digit authenticator code")
+                    .char_limit(6),
+            );
+            if ui
+                .add_enabled(a.code.len() == 6, egui::Button::new("Verify authenticator"))
+                .clicked()
+            {
+                let code = std::mem::take(&mut a.code);
+                a.send(Action::VerifyAuthenticator(code));
+            }
+            if ui::btn(ui, "Cancel sign-in").clicked() {
+                a.send(Action::SignOut);
+            }
+        } else if a.recovery {
             if password(ui, &mut a.password, "New password", "Save password") {
                 let entered = std::mem::take(&mut a.password);
                 a.send(Action::Password(entered));

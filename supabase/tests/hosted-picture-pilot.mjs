@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+
+if (process.argv[2] === "--totp-code") {
+  const { secret } = JSON.parse(await readFile(process.argv[3], "utf8"));
+  assert.match(secret, /^[A-Z2-7]+=*$/);
+  if (Date.now()%30_000>28_000) await new Promise((resolve)=>setTimeout(resolve,2200));
+  process.stdout.write(totp(secret));
+  process.exit(0);
+}
 
 const [fixturePath, jpegPath, command = "test"] = process.argv.slice(2);
 const fixture = JSON.parse(await readFile(fixturePath, "utf8"));
@@ -98,6 +106,11 @@ try {
   const raised = await (await expect("real hosted TOTP verification",request(`/auth/v1/factors/${factor.id}/verify`,{
     token:moderator.token,body:{challenge_id:challenge.id,code:totp(factor.totp.secret)},
   }))).json();
+  if (process.env.STRING_QA_TOTP_FILE) {
+    // The desktop test consumes only this disposable factor. Keep it in
+    // operator scratch space and remove it with the disposable login file.
+    await writeFile(process.env.STRING_QA_TOTP_FILE,JSON.stringify({secret:factor.totp.secret}),{flag:"wx"});
+  }
   factor.totp.secret = "";
   moderator.token = raised.access_token;
   const queue = await (await expect("hosted moderator queue",rpc(moderator,"mod_queue"))).json();

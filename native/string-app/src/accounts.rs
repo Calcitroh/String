@@ -20,6 +20,7 @@ pub enum Action {
     SignUp(String, String),
     RequestReset(String),
     Verify(String, String, bool),
+    VerifyAuthenticator(String),
     Password(String),
     SignOut,
     Rpc(&'static str, Value),
@@ -37,6 +38,7 @@ enum Feedback {
     Note(&'static str),
     Unchanged,
     Recovery,
+    Authenticator,
     SignedOut,
     Picture(egui::ColorImage),
     LocalPicture(Vec<u8>),
@@ -47,6 +49,13 @@ struct Worker {
     tokens: Option<(Tokens, Instant)>,
     scope: String,
     persistent: bool,
+    pending_mfa: Option<PendingMfa>,
+}
+
+struct PendingMfa {
+    factor: String,
+    tokens: Tokens,
+    recovery: bool,
 }
 
 impl Worker {
@@ -91,6 +100,65 @@ impl Worker {
         })
     }
 
+    fn complete_sign_in(&mut self, tokens: Tokens, recovery: bool) -> Result<Feedback, String> {
+        if recovery {
+            let expires = Instant::now() + tokens.expiry();
+            self.tokens = Some((tokens, expires));
+            return Ok(Feedback::Recovery);
+        }
+        let saved = self.accept(tokens);
+        let mut profile = self.profile("self", json!({}))?;
+        if !saved && let Feedback::Profile(ref mut value) = profile {
+            value["session_only"] = true.into();
+        }
+        Ok(profile)
+    }
+
+    fn start_sign_in(&mut self, tokens: Tokens, recovery: bool) -> Result<Feedback, String> {
+        let factor = tokens.user["factors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|f| f["factor_type"] == "totp" && f["status"] == "verified")
+            .and_then(|f| f["id"].as_str())
+            .map(str::to_owned);
+        if let Some(factor) = factor {
+            self.pending_mfa = Some(PendingMfa {
+                factor,
+                tokens,
+                recovery,
+            });
+            return Ok(Feedback::Authenticator);
+        }
+        self.complete_sign_in(tokens, recovery)
+    }
+
+    fn verify_authenticator(&mut self, code: String) -> Result<Feedback, String> {
+        if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("Enter the current six-digit authenticator code.".into());
+        }
+        let pending = self.pending_mfa.as_ref().ok_or("Sign in again.")?;
+        let route = format!("/auth/v1/factors/{}", pending.factor);
+        let access = Some(pending.tokens.access_token.as_str());
+        let challenge = self
+            .api
+            .json("POST", &format!("{route}/challenge"), access, json!({}))?;
+        let challenge = challenge["id"]
+            .as_str()
+            .ok_or("Invalid authenticator challenge.")?;
+        let response = self.api.json(
+            "POST",
+            &format!("{route}/verify"),
+            access,
+            json!({"challenge_id":challenge,"code":code}),
+        )?;
+        let tokens =
+            serde_json::from_value(response).map_err(|_| "Invalid authenticator response.")?;
+        let recovery = pending.recovery;
+        self.pending_mfa = None;
+        self.complete_sign_in(tokens, recovery)
+    }
+
     fn run(&mut self, action: Action) -> Result<Feedback, String> {
         match action {
             Action::Restore => {
@@ -109,18 +177,7 @@ impl Worker {
                     "/auth/v1/token?grant_type=password",
                     json!({"email":email,"password":password}),
                 )?;
-                let saved = self.accept(tokens);
-                let profile = self.profile("self", json!({}))?;
-                Ok(if !saved {
-                    if let Feedback::Profile(mut value) = profile {
-                        value["session_only"] = true.into();
-                        Feedback::Profile(value)
-                    } else {
-                        profile
-                    }
-                } else {
-                    profile
-                })
+                self.start_sign_in(tokens, false)
             }
             Action::SignUp(email, password) => {
                 self.api.json(
@@ -148,14 +205,9 @@ impl Worker {
                     "/auth/v1/verify",
                     json!({"email":email,"token":token,"type":kind}),
                 )?;
-                if recovery {
-                    let expires = Instant::now() + tokens.expiry();
-                    self.tokens = Some((tokens, expires));
-                    return Ok(Feedback::Recovery);
-                }
-                self.accept(tokens);
-                self.profile("self", json!({}))
+                self.start_sign_in(tokens, recovery)
             }
+            Action::VerifyAuthenticator(code) => self.verify_authenticator(code),
             Action::Password(password) => {
                 let token = self.access()?.to_owned();
                 self.api.json(
@@ -172,7 +224,8 @@ impl Worker {
                 self.profile("self", json!({}))
             }
             Action::SignOut => {
-                let token = self.tokens.take().map(|(t, _)| t.access_token);
+                let pending = self.pending_mfa.take().map(|p| p.tokens.access_token);
+                let token = self.tokens.take().map(|(t, _)| t.access_token).or(pending);
                 if self.persistent {
                     credential::clear(&self.scope);
                 }
@@ -319,6 +372,7 @@ pub struct Account {
     pub lookup: String,
     pub form: u8,
     pub recovery: bool,
+    pub authenticator: bool,
     pub private_confirm: bool,
     pub delete_confirm: bool,
     pub takeover: bool,
@@ -375,6 +429,7 @@ impl Account {
                     tokens: None,
                     scope,
                     persistent: true,
+                    pending_mfa: None,
                 };
                 for job in receiver {
                     if results.send(worker.run(job)).is_err() {
@@ -472,6 +527,7 @@ impl Account {
                     }
                     self.selection = selected;
                     self.recovery = false;
+                    self.authenticator = false;
                     if self.me["session_only"] == true {
                         self.note =
                             "Signed in for this session. Windows couldn’t save the credential."
@@ -508,7 +564,14 @@ impl Account {
                     );
                     self.local_loaded = false;
                 }
-                Ok(Feedback::Recovery) => self.recovery = true,
+                Ok(Feedback::Recovery) => {
+                    self.authenticator = false;
+                    self.recovery = true;
+                }
+                Ok(Feedback::Authenticator) => {
+                    self.code.clear();
+                    self.authenticator = true;
+                }
                 Ok(Feedback::Note(note)) => self.note = note.into(),
                 Ok(Feedback::Unchanged) => {}
                 Ok(Feedback::SignedOut) => {
@@ -519,6 +582,7 @@ impl Account {
                     self.code.clear();
                     self.selection.clear();
                     self.recovery = false;
+                    self.authenticator = false;
                     self.preview = None;
                 }
                 Err(error) => self.note = error,
