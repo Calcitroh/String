@@ -141,6 +141,7 @@ pub const CASES: &[Case] = &[
             v.views.history.current == Route::Profile
                 && v.views.account.worker.is_none()
                 && v.views.account.me.is_null()
+                && crate::screens::profile::smoke::settled(v)
         },
     },
     Case {

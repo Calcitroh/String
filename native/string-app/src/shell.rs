@@ -478,12 +478,25 @@ fn topbar(ui: &mut Ui, v: &mut View<'_>) {
         false,
         v.tint,
     );
-    egui::Popup::menu(&menu).show(|ui| {
-        for (label, route) in [("Profile", Route::Profile), ("Settings", Route::Settings)] {
-            if ui.button(label).clicked() {
-                v.go(route);
-                ui.close();
+    match v.views.profile.menu.take() {
+        Some(true) => egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&menu)),
+        Some(false) => egui::Popup::close_id(ui.ctx(), egui::Popup::default_response_id(&menu)),
+        None => {}
+    }
+    egui::Popup::menu(&menu)
+        .frame(screens::profile::menu_frame())
+        .width(196.)
+        .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            for (icon, label, route) in [
+                ("user", "My profile", Route::Profile),
+                ("globe", "People", Route::People),
+                ("gear", "Settings", Route::Settings),
+            ] {
+                if screens::profile::menu_row(ui, icon, label, v.tint) {
+                    v.go(route);
+                    ui.close();
+                }
             }
-        }
-    });
+        });
 }

@@ -72,10 +72,16 @@ fn ring(c: Pos2, r: f32, inner: f32, texture: TextureId, angle: f32) -> Mesh {
 
 /// The week's bands (outer, inner radius), Monday first at the edge, each as wide as its day's share of the week.
 pub fn week_bands(r: f32, label: f32, days: &[f64; 7]) -> Vec<(f32, f32)> {
+    bands(r, label, days)
+}
+
+/// Bands (outer, inner radius) for any list of weights, the first at the edge, each as wide as its share of them all.
+pub fn bands(r: f32, label: f32, weights: &[f64]) -> Vec<(f32, f32)> {
     let (outer, inner) = (r - 4., r * label + 6.);
-    let total: f64 = days.iter().sum();
+    let total: f64 = weights.iter().sum();
     let mut at = outer;
-    days.iter()
+    weights
+        .iter()
         .map(|s| {
             let w = if total > 0. {
                 ((outer - inner) as f64 * s / total) as f32
@@ -322,6 +328,44 @@ pub fn paint_week_pressed(
     label(p, c, r * WEEK_LABEL, texture, angle);
 }
 
+/// The label's share of the radius on a listener's record.
+pub const TRACKS_LABEL: f32 = 0.38;
+
+/// A listener's record: their songs pressed as tracks, the first at the edge, each band as wide as its weight's share
+/// (equal weights for songs known only by rank), the `lit` one's grooves brighter. No weights: plain grooves.
+pub fn paint_tracks(
+    p: &Painter,
+    c: Pos2,
+    r: f32,
+    weights: &[f64],
+    lit: Option<usize>,
+    texture: Option<TextureId>,
+) {
+    let n = size_for(p, r);
+    let half = n as f32 / 2.;
+    let pressed: Vec<(f32, f32)> = bands(half, TRACKS_LABEL, weights)
+        .into_iter()
+        .map(|(o, i)| (o / half, i / half))
+        .collect();
+    let key = format!(
+        "vinyl tracks {n} {:?} {lit:?}",
+        pressed
+            .iter()
+            .map(|(o, i)| ((o * 1000.) as u16, (i * 1000.) as u16))
+            .collect::<Vec<_>>()
+    );
+    let disc = self::texture(p.ctx(), key, || {
+        vinyl_pixels(
+            n,
+            TRACKS_LABEL,
+            (!pressed.is_empty()).then_some(&pressed[..]),
+            lit,
+        )
+    });
+    vinyl(p, c, r, disc, 0., TRACKS_LABEL, TRACKS_LABEL);
+    label(p, c, r * TRACKS_LABEL, texture, 0.);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,6 +465,15 @@ mod tests {
             "a quarter turn clockwise puts it on the right, {p:?}"
         );
         assert_eq!(still.texture_id, tex);
+    }
+
+    #[test]
+    fn track_bands_share_the_grooves_by_weight() {
+        let bands = bands(100., 0.38, &[3., 1.]);
+        assert_eq!(bands.len(), 2);
+        assert!((bands[0].0 - 96.).abs() < 0.01 && (bands[1].1 - 44.).abs() < 0.01);
+        let width = |i: usize| bands[i].0 - bands[i].1;
+        assert!((width(0) / width(1) - 3.).abs() < 0.01, "{bands:?}");
     }
 
     #[test]

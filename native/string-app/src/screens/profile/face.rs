@@ -1,96 +1,77 @@
-use super::demo::{Demo, HANDLE};
+//! How a listener looks in String: their record half out of its sleeve (the sleeve is their picture, the record their
+//! most-played songs pressed as tracks with String's logo on the label), then what they share, in String's panels.
+use super::demo::Demo;
 use crate::{
-    theme::{font, hud, mono, pal, white},
-    ui,
+    theme::{Tint, font, pal, white},
+    ui::{self, glyph, panel, record},
 };
-use egui::{Align, Frame, Layout, Margin, RichText, Sense, TextureHandle, Ui, vec2};
+use egui::{
+    Align, Align2, Color32, ColorImage, Context, Id, Layout, Painter, Pos2, Rect, Sense, Shape,
+    StrokeKind, TextureFilter, TextureHandle, TextureId, TextureOptions, Ui, UiBuilder, pos2,
+    text::LayoutJob, vec2,
+};
 use serde_json::Value;
+use std::sync::{Arc, Mutex};
 
-pub fn avatar(ui: &mut Ui, photo: Option<&TextureHandle>, size: f32) {
-    if let Some(photo) = photo {
-        ui.add(egui::Image::new((photo.id(), vec2(size, size))).corner_radius(3));
-    } else {
-        let (bounds, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-        ui.painter().rect_filled(bounds, 3., pal().bg);
-        ui::logo_disc::paint(
-            ui.ctx(),
-            ui.painter(),
-            bounds.center(),
-            size * 0.31,
-            0.,
-            pal().hair2,
-        );
-    }
+/// One song on a listener's record.
+pub struct Track<'a> {
+    pub title: &'a str,
+    pub detail: &'a str,
+    /// Its listening time in minutes, when shared as a time; songs shared by rank alone have none.
+    pub minutes: Option<u64>,
 }
 
-pub fn hero(
-    ui: &mut Ui,
-    name: &str,
-    caption: &str,
-    photo: Option<&TextureHandle>,
-    total: Option<u64>,
-) {
-    Frame::new()
-        .fill(pal().bg2)
-        .stroke((1., pal().hair2))
-        .inner_margin(Margin::same(20))
-        .show(ui, |ui| {
-            let width = ui.available_width();
-            ui.set_min_width(width);
-            let inline_total = width >= 600. && total.is_some();
-            let square = if width >= 600. { 136. } else { 82. };
-            let total_width = if inline_total { 162. } else { 0. };
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 16.;
-                avatar(ui, photo, square);
-                let identity_width =
-                    (width - square - total_width - if inline_total { 48. } else { 16. }).max(65.);
-                ui.allocate_ui_with_layout(
-                    vec2(identity_width, square),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(identity_width);
-                        ui.add_space(if square > 100. { 21. } else { 8. });
-                        ui.label(hud(caption, 10.).color(pal().muted));
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(name)
-                                    .font(font("Bold", if square > 100. { 48. } else { 29. }))
-                                    .color(pal().text),
-                            )
-                            .wrap(),
-                        );
-                    },
-                );
-                if let Some(total) = total.filter(|_| inline_total) {
-                    ui.separator();
-                    ui.allocate_ui_with_layout(
-                        vec2(total_width, square),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.add_space(36.);
-                            total_value(ui, total, 35.);
-                        },
-                    );
-                }
-            });
-            if let Some(total) = total.filter(|_| !inline_total) {
-                ui.separator();
-                total_value(ui, total, 27.);
-            }
-        });
+/// The songs a shared summary lists, most played first (by rank: the summary keeps no times for them).
+pub fn shared_songs(summary: &Value) -> Vec<Track<'_>> {
+    summary["songs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some(Track {
+                title: row[0].as_str()?,
+                detail: row[1].as_str().unwrap_or_default(),
+                minutes: None,
+            })
+        })
+        .collect()
 }
 
-fn total_value(ui: &mut Ui, total: u64, size: f32) {
-    ui.label(
-        RichText::new(duration(total))
-            .font(font("Bold", size))
-            .color(pal().text),
-    );
-    ui.label(hud("TOTAL LISTENING TIME", 9.).color(pal().muted));
+pub fn demo_songs(demo: &Demo) -> Vec<Track<'_>> {
+    demo.tracks
+        .iter()
+        .map(|t| Track {
+            title: &t.title,
+            detail: &t.detail,
+            minutes: Some(t.minutes),
+        })
+        .collect()
 }
 
-fn duration(minutes: u64) -> String {
+/// Where a profile stands, said at the top of it.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Standing {
+    Public,
+    Private,
+    Local,
+    Demo,
+    Preview,
+}
+
+/// Who is shown at the top of a profile.
+pub struct Identity<'a> {
+    pub name: &'a str,
+    pub standing: Standing,
+    /// Plain words after the standing, such as "listed in People".
+    pub note: &'a str,
+    pub photo: Option<TextureId>,
+    pub total: Option<u64>,
+    pub tracks: &'a [Track<'a>],
+    /// Seconds since the profile came into view: the record slides out of its sleeve as it opens.
+    pub age: f64,
+}
+
+pub fn duration(minutes: u64) -> String {
     match (minutes / 60, minutes % 60) {
         (0, mins) => format!("{mins} min"),
         (hours, 0) => format!("{hours} h"),
@@ -98,191 +79,760 @@ fn duration(minutes: u64) -> String {
     }
 }
 
-fn heading(ui: &mut Ui, title: &str, caption: &str) {
-    ui.add_space(18.);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new(title)
-                .font(font("Bold", 19.))
-                .color(pal().text),
+fn caps(p: &Painter, text: &str, face: &str, size: f32, spacing: f32) -> Arc<egui::Galley> {
+    let mut job =
+        LayoutJob::simple_singleline(text.to_uppercase(), font(face, size), Color32::PLACEHOLDER);
+    job.sections[0].format.extra_letter_spacing = size * spacing;
+    p.layout_job(job)
+}
+
+/// The record's label: String's logo, made once (mipmapped, so it stays smooth at any size).
+fn label_texture(ctx: &Context) -> Option<TextureId> {
+    static LABEL: Mutex<Option<TextureHandle>> = Mutex::new(None);
+    let mut slot = LABEL.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        let logo = image::load_from_memory(ui::logo_disc::PNG)
+            .ok()?
+            .into_rgba8();
+        let logo = image::imageops::resize(&logo, 256, 256, image::imageops::FilterType::Lanczos3);
+        *slot = Some(ctx.load_texture(
+            "String record label",
+            ColorImage::from_rgba_unmultiplied([256, 256], logo.as_raw()),
+            TextureOptions {
+                mipmap_mode: Some(TextureFilter::Linear),
+                ..TextureOptions::LINEAR
+            },
+        ));
+    }
+    slot.as_ref().map(TextureHandle::id)
+}
+
+fn initial(name: &str) -> String {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map_or("?".into(), |c| c.to_uppercase().collect())
+}
+
+/// The sleeve: the picture printed on card, or dark stock with the listener's initial (and, when `big`, their name
+/// along the top), a soft shadow under it and the light catching its top.
+fn sleeve(p: &Painter, r: Rect, photo: Option<TextureId>, name: &str, big: bool) {
+    ui::glow(
+        p,
+        r.translate(vec2(0., r.height() * 0.03)),
+        2.,
+        (r.width() * 0.14).min(36.),
+        Color32::from_black_alpha(190),
+    );
+    match photo {
+        Some(t) => {
+            p.image(
+                t,
+                r,
+                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                Color32::WHITE,
+            );
+        }
+        None => {
+            p.rect_filled(r, 0, Color32::from_rgb(13, 13, 15));
+            let lines = p.with_clip_rect(r.intersect(p.clip_rect()));
+            let step = (r.width() / 30.).max(3.5);
+            let mut x = r.left() - r.height();
+            while x < r.right() {
+                lines.line_segment(
+                    [pos2(x, r.bottom()), pos2(x + r.height(), r.top())],
+                    (0.7, white(0.024)),
+                );
+                x += step;
+            }
+            let letter = initial(name);
+            if big {
+                let m = r.width() * 0.09;
+                let title = caps(p, name, "HUD", 10.5, 0.24);
+                let fits = title.size().x <= r.width() - 2. * m;
+                if fits {
+                    lines.galley(r.left_top() + vec2(m, m), title, pal().muted);
+                }
+                lines.text(
+                    pos2(r.left() + m - r.width() * 0.02, r.bottom() - m * 0.4),
+                    Align2::LEFT_BOTTOM,
+                    letter,
+                    font("Strong", r.width() * 0.56),
+                    white(0.62),
+                );
+            } else {
+                lines.text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    letter,
+                    font("Strong", r.width() * 0.5),
+                    white(0.62),
+                );
+            }
+        }
+    }
+    ui::gradient(
+        p,
+        Rect::from_min_max(r.min, pos2(r.right(), r.top() + r.height() * 0.42)),
+        white(0.045),
+        Color32::TRANSPARENT,
+        false,
+    );
+    p.rect_stroke(
+        r,
+        0,
+        (1., Color32::from_black_alpha(170)),
+        StrokeKind::Inside,
+    );
+    p.rect_stroke(r.shrink(1.), 0, (1., white(0.05)), StrokeKind::Inside);
+}
+
+/// A record half out of its sleeve: the record at `c` with radius `rr`, the sleeve `s` over it, and the sleeve's
+/// shadow falling on the record by its open edge.
+#[allow(clippy::too_many_arguments)]
+fn sleeve_and_record(
+    ctx: &Context,
+    p: &Painter,
+    s: Rect,
+    c: Pos2,
+    rr: f32,
+    weights: &[f64],
+    lit: Option<usize>,
+    photo: Option<TextureId>,
+    name: &str,
+    big: bool,
+) {
+    record::paint_tracks(p, c, rr, weights, lit, label_texture(ctx));
+    let mouth = Rect::from_min_max(
+        pos2(s.right(), c.y - rr),
+        pos2(s.right() + (rr * 0.22).clamp(4., 20.), c.y + rr),
+    );
+    ui::gradient(
+        p,
+        mouth,
+        Color32::from_black_alpha(150),
+        Color32::TRANSPARENT,
+        true,
+    );
+    sleeve(p, s, photo, name, big);
+}
+
+/// A small sleeve and record for a row in People: `r` is the sleeve; the record peeks out about half its width.
+pub fn mark(ui: &Ui, r: Rect, photo: Option<TextureId>, name: &str) {
+    let rr = r.width() * 0.46;
+    let c = pos2(r.right() + rr * 0.14, r.center().y);
+    sleeve_and_record(
+        ui.ctx(),
+        ui.painter(),
+        r,
+        c,
+        rr,
+        &[],
+        None,
+        photo,
+        name,
+        false,
+    );
+}
+
+/// The band of the record lit while its song's row is under the pointer.
+fn lit_id() -> Id {
+    Id::unique("profile record lit band")
+}
+
+/// The words under the record: what its bands are.
+fn side_caption(tracks: &[Track<'_>]) -> String {
+    let n = tracks.len();
+    let songs = if n == 1 { "song" } else { "songs" };
+    if n == 0 {
+        "Side A · nothing pressed yet".into()
+    } else if tracks.iter().all(|t| t.minutes.is_some()) {
+        format!("Side A · {n} {songs} · bands as wide as their listening")
+    } else {
+        format!("Side A · top {n} {songs}, most played at the edge")
+    }
+}
+
+/// The diamond and words that say where a profile stands: lit when other listeners can see it.
+fn standing(p: &Painter, at: Pos2, who: &Identity<'_>, width: f32, tint: Tint) {
+    let (label, lit) = match who.standing {
+        Standing::Public => ("Public profile", true),
+        Standing::Private => ("Private profile", false),
+        Standing::Local => ("Local profile", false),
+        Standing::Demo => ("Demo listener", true),
+        Standing::Preview => ("Visitor preview", true),
+    };
+    let d = 3.6;
+    let c = at + vec2(d, 0.);
+    let diamond = vec![
+        c - vec2(0., d),
+        c + vec2(d, 0.),
+        c + vec2(0., d),
+        c - vec2(d, 0.),
+    ];
+    if lit {
+        ui::glow(
+            p,
+            Rect::from_center_size(c, egui::Vec2::splat(7.)),
+            3.,
+            9.,
+            tint.ink(0.9),
         );
-        if !caption.is_empty() {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(hud(caption, 9.).color(pal().muted));
+        p.add(Shape::convex_polygon(
+            diamond,
+            tint.ink(1.),
+            egui::Stroke::NONE,
+        ));
+    } else {
+        p.add(Shape::closed_line(diamond, (1., pal().muted)));
+    }
+    let name = caps(p, label, "HUD", 10.5, 0.2);
+    let x = at.x + 2. * d + 10.;
+    let ink = if lit { tint.ink(1.) } else { pal().muted };
+    let w = name.size().x;
+    p.galley(pos2(x, at.y - name.size().y / 2.), name, ink);
+    if !who.note.is_empty() {
+        ui::spaced(
+            p,
+            Rect::from_min_max(pos2(x + w + 4., at.y - 8.), pos2(at.x + width, at.y + 8.)),
+            &format!("· {}", who.note.to_uppercase()),
+            "Mono",
+            10.5,
+            0.6,
+            pal().faint,
+            Align2::LEFT_CENTER,
+        );
+    }
+}
+
+/// The name's size: `big`, or smaller (down to `small`) so it fits `width` on one line.
+fn fitted(p: &Painter, text: &str, width: f32, big: f32, small: f32) -> f32 {
+    let w = p
+        .layout_no_wrap(text.into(), font("Strong", big), Color32::WHITE)
+        .size()
+        .x;
+    if w <= width {
+        big
+    } else {
+        (big * width / w).max(small)
+    }
+}
+
+/// The top of a profile: the sleeve and record, the listener's standing, name and listening time, and `actions`
+/// (buttons) under them.
+pub fn hero<R>(
+    ui: &mut Ui,
+    who: &Identity<'_>,
+    tint: Tint,
+    actions: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let w = ui.available_width();
+    let wide = w >= 780.;
+    let s = if wide { 236. } else { 184. };
+    let rr = s * 0.46;
+    let reach = s + rr * 1.42;
+    let caption_h = 34.;
+    let block = if who.total.is_some() { 184. } else { 132. };
+    let h = if wide {
+        s + caption_h
+    } else {
+        s + caption_h + 10. + block
+    };
+    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let p = ui
+        .painter()
+        .with_clip_rect(rect.expand2(vec2(30., 40.)).intersect(ui.clip_rect()));
+    let ctx = ui.ctx().clone();
+
+    let t = ((who.age - 0.12) / 0.9).clamp(0., 1.) as f32;
+    if t < 1. {
+        ctx.request_repaint();
+    }
+    let out = 1. - (1. - t).powi(3);
+    let s_rect = Rect::from_min_size(rect.left_top() + vec2(0., 6.), vec2(s, s));
+    let c = pos2(
+        s_rect.center().x + out * (s * 0.5 + rr * 0.42),
+        s_rect.center().y,
+    );
+    let weights: Vec<f64> = who
+        .tracks
+        .iter()
+        .map(|t| t.minutes.map_or(1., |m| m as f64))
+        .collect();
+    let lit = ctx
+        .data(|d| d.get_temp::<Option<usize>>(lit_id()))
+        .flatten();
+    sleeve_and_record(
+        &ctx, &p, s_rect, c, rr, &weights, lit, who.photo, who.name, true,
+    );
+    ui::spaced(
+        &p,
+        Rect::from_min_size(pos2(s_rect.left(), s_rect.bottom() + 12.), vec2(reach, 16.)),
+        &side_caption(who.tracks).to_uppercase(),
+        "Mono",
+        10.,
+        0.7,
+        pal().faint,
+        Align2::LEFT_CENTER,
+    );
+
+    let (x, top, width) = if wide {
+        let x = rect.left() + reach + 52.;
+        (x, s_rect.center().y - block / 2., rect.right() - x)
+    } else {
+        (rect.left(), s_rect.bottom() + caption_h + 10., w)
+    };
+    standing(&p, pos2(x, top + 7.), who, width, tint);
+    let size = fitted(&p, who.name, width, if wide { 50. } else { 38. }, 24.);
+    ui::glowing(
+        &p,
+        Rect::from_min_size(pos2(x, top + 20.), vec2(width, 64.)),
+        who.name,
+        "Strong",
+        size,
+        0.,
+        pal().text,
+        Align2::LEFT_CENTER,
+        (24., 0.35, tint),
+    );
+    let mut y = top + 96.;
+    if let Some(total) = who.total {
+        let figure = p.layout_no_wrap(duration(total), font("Strong", 30.), pal().text);
+        let fw = figure.size().x;
+        let fy = y + 22. - figure.size().y / 2.;
+        p.galley(pos2(x, fy), figure, pal().text);
+        let label = caps(&p, "listened on String", "HUD", 10., 0.2);
+        let ly = y + 26. - label.size().y / 2.;
+        p.galley(pos2(x + fw + 14., ly), label, pal().faint);
+        y += 52.;
+    }
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_size(pos2(x, y), vec2(width, 36.)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child.spacing_mut().item_spacing.x = 8.;
+    actions(&mut child)
+}
+
+/// A button that stays lit while what it opens is open.
+pub fn toggle(ui: &mut Ui, text: &str, icon: &str, on: bool, tint: Tint) -> egui::Response {
+    let label = caps(ui.painter(), text, "HUD", 11.5, 0.14);
+    let w = 17. * 2. + 15. + 9. + label.size().x - 11.5 * 0.14;
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 36.), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, text));
+    let hot = resp.hovered() || resp.has_focus();
+    let p = ui.painter();
+    let (fill, edge, ink) = match (on, hot) {
+        (true, _) => (tint.ink(0.12), tint.ink(0.55), tint.ink(1.)),
+        (false, true) => (tint.ink(0.08), tint.ink(0.6), pal().text),
+        (false, false) => (white(0.03), pal().hair3, pal().secondary),
+    };
+    p.rect_filled(r, 0, fill);
+    p.rect_stroke(r, 0, (1., edge), StrokeKind::Inside);
+    glyph::draw(
+        p,
+        Rect::from_center_size(pos2(r.left() + 17. + 7.5, r.center().y), vec2(15., 15.)),
+        icon,
+        ink,
+    );
+    let at = pos2(r.left() + 17. + 24., r.center().y - label.size().y / 2.);
+    if on {
+        ui::glow(
+            p,
+            Rect::from_min_size(at, label.size()).expand2(vec2(3., 0.)),
+            3.,
+            8.,
+            tint.ink(0.2),
+        );
+    }
+    p.galley(at, label, ink);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The bars' white: the tint a little dimmed, so the glow around it reads.
+fn bar_ink(t: Tint) -> Color32 {
+    let [r, g, b] = t.rgb().map(|v| (v as f32 * 0.82) as u8);
+    Color32::from_rgb(r, g, b)
+}
+
+/// A listening-time bar with the feathered glow String's charts have.
+fn bar(p: &Painter, r: Rect, minutes: u64, max: u64, tint: Tint) {
+    p.rect_filled(r, 2, pal().raised);
+    if max > 0 && minutes > 0 {
+        let ink = r.with_max_x(r.left() + (r.width() * minutes as f32 / max as f32).min(r.width()));
+        ui::glow(p, ink, 2., 20., tint.ink(0.10));
+        ui::glow(p, ink, 2., 10., tint.ink(0.28));
+        p.rect_filled(ink, 2, bar_ink(tint));
+    }
+}
+
+/// The songs on the record as a tracklist, A1 first; with times, each with its bar, else (with room) in two columns
+/// like the back of a sleeve. Pointing at a row lights its band on the record when `link`.
+pub fn tracklist(ui: &mut Ui, tracks: &[Track<'_>], tint: Tint, link: bool) {
+    let by_time = !tracks.is_empty() && tracks.iter().all(|t| t.minutes.is_some());
+    let max = tracks.iter().filter_map(|t| t.minutes).max().unwrap_or(0);
+    panel::panel_h(
+        ui,
+        "Side A · most-played songs",
+        if by_time {
+            "listening time"
+        } else {
+            "most played first"
+        },
+        tint,
+    );
+    if tracks.is_empty() {
+        panel::note(ui, "No songs yet.");
+        return;
+    }
+    const ROW: f32 = 54.;
+    let w = ui.available_width();
+    let columns = if !by_time && w >= 700. && tracks.len() > 2 {
+        2
+    } else {
+        1
+    };
+    let per = tracks.len().div_ceil(columns);
+    let gap = 32.;
+    let cw = (w - gap * (columns - 1) as f32) / columns as f32;
+    let (area, _) = ui.allocate_exact_size(vec2(w, per as f32 * ROW), Sense::hover());
+    let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+    let mut hovered = None;
+    for (i, track) in tracks.iter().enumerate() {
+        let (col, row) = (i / per, i % per);
+        let r = Rect::from_min_size(
+            pos2(
+                area.left() + col as f32 * (cw + gap),
+                area.top() + row as f32 * ROW,
+            ),
+            vec2(cw, ROW),
+        );
+        let hot = ui.rect_contains_pointer(r);
+        if hot {
+            hovered = Some(i);
+            p.rect_filled(r, 0, white(0.03));
+        }
+        track_row(&p, r, i, track, max, hot, tint);
+        let last = row + 1 == per || i + 1 == tracks.len();
+        if !last {
+            p.hline(r.x_range(), r.bottom() - 0.5, (1., pal().hair));
+        }
+    }
+    if link {
+        let ctx = ui.ctx();
+        let before = ctx
+            .data(|d| d.get_temp::<Option<usize>>(lit_id()))
+            .flatten();
+        if before != hovered {
+            ctx.data_mut(|d| d.insert_temp(lit_id(), hovered));
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// One song of the tracklist in `r`: its place on the side, title, artist, and its time and bar when known.
+fn track_row(p: &Painter, r: Rect, i: usize, track: &Track<'_>, max: u64, hot: bool, tint: Tint) {
+    p.text(
+        pos2(r.left() + 8., r.center().y),
+        Align2::LEFT_CENTER,
+        format!("A{}", i + 1),
+        font("Mono", 12.),
+        if hot { tint.ink(1.) } else { pal().faint },
+    );
+    let x = r.left() + 46.;
+    let end = match track.minutes {
+        Some(m) => {
+            p.text(
+                pos2(r.right() - 8., r.center().y),
+                Align2::RIGHT_CENTER,
+                duration(m),
+                font("Mono", 12.),
+                pal().secondary,
+            )
+            .left()
+                - 18.
+        }
+        None => r.right() - 8.,
+    };
+    let wide = r.width() >= 620. && track.minutes.is_some();
+    let label_w = if wide { (end - x) * 0.46 } else { end - x };
+    ui::label(
+        p,
+        Rect::from_min_size(pos2(x, r.top() + 8.), vec2(label_w, 21.)),
+        track.title,
+        "Strong",
+        14.,
+        pal().text,
+    );
+    ui::label(
+        p,
+        Rect::from_min_size(pos2(x, r.top() + 29.), vec2(label_w, 15.)),
+        track.detail,
+        "Mono",
+        10.5,
+        pal().faint,
+    );
+    if let Some(m) = track.minutes {
+        let b = if wide {
+            Rect::from_min_max(
+                pos2(x + label_w + 18., r.center().y - 3.5),
+                pos2(end, r.center().y + 3.5),
+            )
+        } else {
+            Rect::from_min_max(pos2(x, r.bottom() - 8.), pos2(end, r.bottom() - 4.))
+        };
+        bar(p, b, m, max, tint);
+    }
+}
+
+/// Forget the lit band (a profile without a linked tracklist is showing).
+pub fn unlight(ctx: &Context) {
+    ctx.data_mut(|d| d.remove::<Option<usize>>(lit_id()));
+}
+
+/// Panels side by side when there is room (each as tall as the tallest), else one under another.
+fn panels(ui: &mut Ui, salt: &str, parts: Vec<Box<dyn FnOnce(&mut Ui) + '_>>) {
+    if parts.is_empty() {
+        return;
+    }
+    let gap = 18.;
+    let w = ui.available_width();
+    let cols = if w >= 700. { parts.len() } else { 1 };
+    if cols == 1 {
+        for draw in parts {
+            panel::panel(ui, 0., draw);
+            ui.add_space(gap);
+        }
+        return;
+    }
+    let cw = ((w - gap * (cols - 1) as f32) / cols as f32).floor();
+    let id = ui.scope_id().with(("profile panels", salt, cols));
+    let even: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.);
+    let mut tallest = 0.0_f32;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for draw in parts {
+            ui.allocate_ui_with_layout(vec2(cw, 0.), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(cw);
+                let (_, natural) = panel::panel(ui, even, draw);
+                tallest = tallest.max(natural);
             });
         }
     });
-    ui.separator();
-}
-
-const MEASURE_RESERVE: f32 = 93.;
-
-fn axis(ui: &mut Ui, max: u64) {
-    let width = ui.available_width();
-    let (bounds, _) = ui.allocate_exact_size(vec2(width, 22.), Sense::hover());
-    let start = if width >= 620. {
-        width * 0.43 + ui.spacing().item_spacing.x
-    } else {
-        0.
-    };
-    let x0 = bounds.left() + start;
-    let x1 = bounds.right() - MEASURE_RESERVE;
-    for (x, align, value) in [
-        (x0, egui::Align2::LEFT_CENTER, 0),
-        ((x0 + x1) / 2., egui::Align2::CENTER_CENTER, max / 2),
-        (x1, egui::Align2::RIGHT_CENTER, max),
-    ] {
-        if align == egui::Align2::CENTER_CENTER && value == 0 {
-            continue;
-        }
-        ui.painter().text(
-            egui::pos2(x, bounds.center().y),
-            align,
-            duration(value),
-            font("Mono", 10.),
-            pal().muted,
-        );
+    if tallest != even {
+        ui.data_mut(|d| d.insert_temp(id, tallest));
+        ui.ctx().request_repaint();
     }
+    ui.add_space(gap);
 }
 
-fn track_bar(ui: &mut Ui, minutes: u64, max: u64) {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.), Sense::hover());
-    let bar = egui::Rect::from_center_size(row.center(), vec2(row.width(), 7.));
-    let painter = ui.painter();
-    painter.rect_filled(bar, 2., pal().raised);
-    if max > 0 && minutes > 0 {
-        let ink = egui::Rect::from_min_size(
-            bar.min,
-            vec2(
-                (bar.width() * minutes as f32 / max as f32).min(bar.width()),
-                bar.height(),
-            ),
-        );
-        ui::glow(painter, ink, 2., 20., white(0.10));
-        ui::glow(painter, ink, 2., 10., white(0.28));
-        painter.rect_filled(ink, 2., egui::Color32::from_gray(193));
-    }
-}
-
-fn measured_row(ui: &mut Ui, title: &str, detail: &str, minutes: u64, max: u64) {
-    ui.add_space(6.);
-    let width = ui.available_width();
-    let label_width = if width >= 620. { width * 0.43 } else { width };
-    let label = |ui: &mut Ui| {
-        ui.set_width(label_width);
-        ui.add(egui::Label::new(RichText::new(title).strong().color(pal().text)).wrap());
-        if !detail.is_empty() {
-            ui.label(RichText::new(detail).size(12.).color(pal().muted));
-        }
-    };
-    let measure = |ui: &mut Ui| {
-        ui.horizontal(|ui| {
-            let track_width = (ui.available_width() - MEASURE_RESERVE).max(24.);
-            ui.allocate_ui(vec2(track_width, 18.), |ui| {
-                ui.set_width(track_width);
-                track_bar(ui, minutes, max);
-            });
-            ui.label(mono(&duration(minutes), 11.).color(pal().secondary));
-        });
-    };
-    if width >= 620. {
-        ui.horizontal_centered(|ui| {
-            ui.allocate_ui_with_layout(vec2(label_width, 30.), Layout::top_down(Align::Min), label);
-            measure(ui);
-        });
-    } else {
-        label(ui);
-        measure(ui);
-    }
-    ui.add_space(4.);
-    ui.separator();
-}
-
-pub fn demo(ui: &mut Ui, demo: &Demo) {
-    let total = demo.tracks.iter().map(|track| track.minutes).sum();
-    hero(
-        ui,
-        HANDLE,
-        "DEMO PROFILE",
-        demo.picture.as_ref(),
-        Some(total),
-    );
-    heading(ui, "Most-played songs", "LISTENING TIME");
-    let maximum = demo
-        .tracks
-        .iter()
-        .map(|track| track.minutes)
-        .max()
-        .unwrap_or(0);
-    axis(ui, maximum);
-    for track in &demo.tracks {
-        measured_row(ui, &track.title, &track.detail, track.minutes, maximum);
-    }
-}
-
-pub fn statistics(ui: &mut Ui, summary: &Value) {
+/// What a listener shares, in String's panels: the tracklist of their record, their listening time and library, then
+/// their favourite artists and albums. Only what they share is drawn. `show_total` adds the total to the listening
+/// time (the hero shows it otherwise).
+pub fn statistics(
+    ui: &mut Ui,
+    summary: &Value,
+    tracks: &[Track<'_>],
+    tint: Tint,
+    link: bool,
+    show_total: bool,
+) {
+    let periods = summary["periods"]
+        .as_array()
+        .filter(|values| values.len() == 3);
+    let library = summary["library"]
+        .as_array()
+        .filter(|values| values.len() == 3);
+    let total = summary["total"].as_u64().filter(|_| show_total);
     if summary.get("total").is_none()
         && ["periods", "songs", "artists", "albums", "library"]
             .iter()
             .all(|field| summary.get(field).is_none())
     {
-        ui.add_space(20.);
-        ui.label(RichText::new("No listening statistics shared.").color(pal().muted));
+        panel::empty_note(ui, "No listening statistics shared");
+        ui.add_space(18.);
         return;
     }
-    if let Some(periods) = summary["periods"]
-        .as_array()
-        .filter(|values| values.len() == 3)
-    {
-        heading(ui, "Listening by period", "LISTENING TIME");
-        let max = periods.iter().filter_map(Value::as_u64).max().unwrap_or(0);
-        if max > 0 {
-            axis(ui, max);
-        }
-        for (label, minutes) in ["This week", "This month", "This year"]
-            .into_iter()
-            .zip(periods)
-        {
-            if let Some(minutes) = minutes.as_u64() {
-                measured_row(ui, label, "", minutes, max);
-            }
-        }
+    if summary.get("songs").is_some() {
+        panels(
+            ui,
+            "songs",
+            vec![Box::new(|ui| tracklist(ui, tracks, tint, link))],
+        );
     }
-    for (field, label) in [
-        ("songs", "Most-played songs"),
+    let mut row: Vec<Box<dyn FnOnce(&mut Ui) + '_>> = Vec::new();
+    if periods.is_some() || total.is_some() {
+        row.push(Box::new(move |ui| listening_time(ui, periods, total, tint)));
+    }
+    if let Some(library) = library {
+        row.push(Box::new(move |ui| library_counts(ui, library, tint)));
+    }
+    panels(ui, "time", row);
+    let mut row: Vec<Box<dyn FnOnce(&mut Ui) + '_>> = Vec::new();
+    for (field, title) in [
         ("artists", "Favorite artists"),
         ("albums", "Favorite albums"),
     ] {
         if let Some(rows) = summary[field].as_array() {
-            heading(ui, label, "BY LISTENING TIME");
-            if rows.is_empty() {
-                ui.label(RichText::new("No entries yet.").color(pal().muted));
-            }
-            for (index, row) in rows.iter().enumerate() {
-                if let Some(title) = row[0].as_str() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(mono(&format!("{:02}", index + 1), 11.).color(pal().muted));
-                        ui.label(RichText::new(title).strong());
-                        if let Some(detail) = row[1].as_str() {
-                            ui.label(RichText::new(detail).size(12.).color(pal().muted));
-                        }
-                    });
-                    ui.separator();
-                }
-            }
+            row.push(Box::new(move |ui| ranked(ui, title, rows, tint)));
         }
     }
-    if let Some(library) = summary["library"]
-        .as_array()
-        .filter(|values| values.len() == 3)
+    panels(ui, "favorites", row);
+}
+
+fn listening_time(ui: &mut Ui, periods: Option<&Vec<Value>>, total: Option<u64>, tint: Tint) {
+    panel::panel_h(ui, "Listening time", "on String", tint);
+    if let Some(total) = total {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
+        let p = ui.painter();
+        let figure = p.layout_no_wrap(duration(total), font("Strong", 28.), pal().text);
+        let fw = figure.size().x;
+        p.galley(
+            pos2(r.left() + 8., r.center().y - figure.size().y / 2.),
+            figure,
+            pal().text,
+        );
+        let label = caps(p, "in all", "HUD", 10., 0.2);
+        p.galley(
+            pos2(r.left() + 22. + fw, r.center().y + 3. - label.size().y / 2.),
+            label,
+            pal().faint,
+        );
+        ui.add_space(8.);
+    }
+    let Some(periods) = periods else {
+        return;
+    };
+    let max = periods.iter().filter_map(Value::as_u64).max().unwrap_or(0);
+    for (label, minutes) in ["This week", "This month", "This year"]
+        .into_iter()
+        .zip(periods)
     {
-        heading(ui, "Library", "");
-        ui.horizontal_wrapped(|ui| {
-            for (label, count) in ["songs", "albums", "artists"].into_iter().zip(library) {
-                if let Some(count) = count.as_u64() {
-                    ui.label(RichText::new(format!("{count} {label}")).color(pal().secondary));
-                }
+        let Some(minutes) = minutes.as_u64() else {
+            continue;
+        };
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::hover());
+        let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+        p.text(
+            pos2(r.left() + 8., r.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font("UI", 13.5),
+            pal().secondary,
+        );
+        let end = p
+            .text(
+                pos2(r.right() - 8., r.center().y),
+                Align2::RIGHT_CENTER,
+                duration(minutes),
+                font("Mono", 12.),
+                pal().secondary,
+            )
+            .left()
+            - 16.;
+        let start = r.left() + 112.;
+        if end > start + 20. {
+            bar(
+                &p,
+                Rect::from_min_max(
+                    pos2(start, r.center().y - 3.5),
+                    pos2(end, r.center().y + 3.5),
+                ),
+                minutes,
+                max,
+                tint,
+            );
+        }
+    }
+}
+
+fn library_counts(ui: &mut Ui, library: &[Value], tint: Tint) {
+    panel::panel_h(ui, "Library", "on their PC", tint);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 70.), Sense::hover());
+    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+    let cw = r.width() / 3.;
+    for (i, (label, count)) in ["songs", "albums", "artists"]
+        .into_iter()
+        .zip(library)
+        .enumerate()
+    {
+        let Some(count) = count.as_u64() else {
+            continue;
+        };
+        let x = r.left() + cw * i as f32 + if i == 0 { 8. } else { 20. };
+        if i > 0 {
+            p.vline(
+                r.left() + cw * i as f32,
+                r.y_range().shrink(10.),
+                (1., pal().hair),
+            );
+        }
+        p.text(
+            pos2(x, r.top() + 24.),
+            Align2::LEFT_CENTER,
+            crate::screens::settings::num(count),
+            font("Strong", 26.),
+            pal().text,
+        );
+        let name = caps(&p, label, "HUD", 10., 0.2);
+        p.galley(pos2(x, r.top() + 46.), name, pal().faint);
+    }
+}
+
+fn ranked(ui: &mut Ui, title: &str, rows: &[Value], tint: Tint) {
+    panel::panel_h(ui, title, "most played first", tint);
+    if rows.is_empty() {
+        panel::note(ui, "No entries yet.");
+    }
+    let named: Vec<_> = rows
+        .iter()
+        .filter_map(|row| Some((row[0].as_str()?, row[1].as_str())))
+        .collect();
+    for (i, (name, detail)) in named.iter().enumerate() {
+        let h = if detail.is_some() { 48. } else { 38. };
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+        p.text(
+            pos2(r.left() + 8., r.center().y),
+            Align2::LEFT_CENTER,
+            format!("{:02}", i + 1),
+            font("Mono", 12.),
+            pal().faint,
+        );
+        let x = r.left() + 46.;
+        let w = r.right() - 8. - x;
+        match detail {
+            Some(detail) => {
+                ui::label(
+                    &p,
+                    Rect::from_min_size(pos2(x, r.top() + 6.), vec2(w, 21.)),
+                    name,
+                    "Strong",
+                    13.5,
+                    pal().text,
+                );
+                ui::label(
+                    &p,
+                    Rect::from_min_size(pos2(x, r.top() + 26.), vec2(w, 15.)),
+                    detail,
+                    "Mono",
+                    10.5,
+                    pal().faint,
+                );
             }
-        });
+            None => {
+                ui::label(
+                    &p,
+                    Rect::from_min_size(pos2(x, r.center().y - 10.5), vec2(w, 21.)),
+                    name,
+                    "Strong",
+                    13.5,
+                    pal().text,
+                );
+            }
+        }
+        if i + 1 < named.len() {
+            p.hline(r.x_range(), r.bottom() - 0.5, (1., pal().hair));
+        }
     }
 }
