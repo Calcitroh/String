@@ -16,12 +16,13 @@ assert.ok(project, "local project ID is required");
 const database = `supabase_db_${project}`;
 const created = [];
 const password = randomUUID();
-const send = async (path, { token, body, method = "POST", admin = false, type = "application/json" } = {}) => {
+const send = async (path, { token, body, method = "POST", admin = false, type = "application/json", ifNoneMatch } = {}) => {
   const headers = {
     apikey: admin ? local.SERVICE_ROLE_KEY : (local.ANON_KEY ?? local.PUBLISHABLE_KEY),
     "Content-Type": type,
   };
   if (token || admin) headers.Authorization = `Bearer ${admin ? local.SERVICE_ROLE_KEY : token}`;
+  if (ifNoneMatch) headers["If-None-Match"] = ifNoneMatch;
   const encoded = type === "application/json" && !Buffer.isBuffer(body) ? JSON.stringify(body) : body;
   return fetch(new URL(path, url), { headers, method, body: encoded });
 };
@@ -115,6 +116,31 @@ try {
   await expect(200,rpc(b,"report",{handle:"copperband",kind:"avatar",reason:"other",avatar:picture.revision}));
   const reports=await (await expect(200,rpc(mod,"mod_queue"))).json();
   assert.ok(reports.some((entry)=>entry.target===a.id && entry.reason==="other"));
+
+  const legacyRevision=randomUUID();
+  const exif=Buffer.concat([Buffer.from("Exif\0\0","ascii"),Buffer.from("49492a0008000000000000000000","hex")]);
+  const jfif=Buffer.from("ffe000104a46494600010100000100010000","hex");
+  const legacy=Buffer.concat([preview.subarray(0,2),jfif,Buffer.from([0xff,0xe1,0,exif.length+2]),exif,
+    Buffer.from([0xff,0xfe,0,comment.length+2]),comment,preview.subarray(2)]);
+  await expect(200,send(`/storage/v1/object/string-avatars/${a.id}/${legacyRevision}.jpg`,
+    {admin:true,body:legacy,type:"image/jpeg"}));
+  await expect(200,send("/rest/v1/rpc/string_media",{admin:true,body:{actor:a.id,op:"avatar",args:{revision:legacyRevision,aal:"aal1"}}}));
+  const legacyQueue=await (await expect(200,rpc(mod,"mod_queue"))).json();
+  const legacyEntry=legacyQueue.find((entry)=>entry.target===a.id && entry.revision===legacyRevision);
+  await expect(200,rpc(mod,"moderate",{id:legacyEntry.id,decision:"approve_picture"}));
+  const legacyImage=`/functions/v1/profile-media?op=image&owner=${a.id}&revision=${legacyRevision}`;
+  const legacyRead=await expect(200,send(legacyImage,{token:b.token,method:"GET"}));
+  const served=Buffer.from(await legacyRead.arrayBuffer());
+  const previousTag=`"${legacyRevision}"`;
+  const revalidated=await send(legacyImage,{token:b.token,method:"GET",ifNoneMatch:previousTag});
+  assert.deepEqual([served.includes(exif),served.includes(comment),revalidated.status],[false,false,200],
+    "legacy metadata is stripped and the old representation is refreshed");
+  assert.deepEqual(served,preview,"compressed picture data remains unchanged");
+  assert.deepEqual(Buffer.from(await revalidated.arrayBuffer()),preview);
+  const currentTag=legacyRead.headers.get("etag");
+  assert.ok(currentTag && currentTag!==previousTag);
+  await expect(304,send(legacyImage,{token:b.token,method:"GET",ifNoneMatch:currentTag}));
+
   await expect(403,send("/functions/v1/profile-media?op=maintenance",{token:b.token,body:{}}));
   await expect(200,send("/functions/v1/profile-media?op=maintenance",{token:mod.token,body:{}}));
   const invalidBodies=[Buffer.from('{"password":'),null,undefined,{password:"x".repeat(2049)}];

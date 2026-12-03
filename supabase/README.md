@@ -26,6 +26,8 @@ With the hosted origin and publishable key configured as build variables, build 
 
 Private account and moderation tables use RLS and explicit grants. Client access is through the checked profile RPC and the private picture gateway. Account changes, approved avatar reads, and statistics sharing are observable in the local policy and API tests.
 
+The picture gateway strips camera metadata when serving stored JPEGs and uses versioned cache validators. Legacy originals remain in the private bucket until picture removal, account erasure or cleanup of a superseded revision.
+
 Publishing copies at most one typed stats snapshot, with up to five labels per ranking. The published total and period values use rounded minutes. Some older profiles mix phone and desktop rankings, so their ranking categories stay empty when String cannot separate them. Library data and individual plays remain local.
 
 Account deletion hides the profile and clears the shared summary before removing avatars and the Auth account. An interrupted deletion can be resumed after sign-in. Previously enrolled users removed from a closed pilot can still sign in to delete their existing accounts. Removing a pilot member also unlists their profile and clears their publishing consent and shared statistics. Accounts with a verified authenticator must complete MFA to use profile and media operations. There is no online account requirement for playing music.

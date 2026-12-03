@@ -56,6 +56,44 @@ function picture(input: Uint8Array) {
   }
 }
 
+// Both generations of the server encoder produce baseline, single-scan JPEGs.
+// Keep the coding tables, frame and entropy-coded scan byte-for-byte. Older
+// revisions can also contain application markers and comments from the upload.
+function servedPicture(bytes: Uint8Array) {
+  const invalid = new Refusal(404, "Picture unavailable.");
+  if (bytes.length > maxBytes || bytes[0] !== 0xff || bytes[1] !== 0xd8) throw invalid;
+  let offset = 2;
+  let written = 2;
+  while (offset < bytes.length) {
+    const start = offset;
+    if (bytes[offset++] !== 0xff) throw invalid;
+    while (bytes[offset] === 0xff) offset++;
+    const marker = bytes[offset++];
+    if (offset + 2 > bytes.length) throw invalid;
+    const length = bytes[offset] * 256 + bytes[offset + 1];
+    const end = offset + length;
+    if (length < 2 || end > bytes.length) throw invalid;
+    offset = end;
+    if ((marker >= 0xe0 && marker <= 0xef) || marker === 0xfe) continue;
+    if (![0xdb, 0xc0, 0xc4, 0xdd, 0xda].includes(marker)) throw invalid;
+    bytes.copyWithin(written, start, end);
+    written += end - start;
+    if (marker !== 0xda) continue;
+
+    const scan = offset;
+    while (offset < bytes.length) {
+      if (bytes[offset++] !== 0xff) continue;
+      while (bytes[offset] === 0xff) offset++;
+      const next = bytes[offset++];
+      if (next === 0 || (next >= 0xd0 && next <= 0xd7)) continue;
+      if (next !== 0xd9) throw invalid;
+      bytes.copyWithin(written, scan, offset);
+      return bytes.subarray(0, written + offset - scan);
+    }
+  }
+  throw invalid;
+}
+
 async function media(actor: string, aal: string, op: string, args: object = {}) {
   const { data, error } = await admin.rpc("string_media", { actor, op, args: { ...args, aal } });
   if (error) {
@@ -132,7 +170,7 @@ Deno.serve(async (request) => {
       if (!identifier.test(owner) || !identifier.test(revision)) throw new Refusal(404, "Picture unavailable.");
       const object = await media(user.id, aal, "image", { owner, revision, session: claims.session_id });
       if (typeof object !== "string") throw new Refusal(404, "Picture unavailable.");
-      const tag = `"${revision}"`;
+      const tag = `"pixels-v2-${revision}"`;
       const headers = {
         "Content-Type": "image/jpeg", "Cache-Control": "private, no-cache",
         "X-Content-Type-Options": "nosniff", ETag: tag,
@@ -140,7 +178,7 @@ Deno.serve(async (request) => {
       if (request.headers.get("if-none-match") === tag) return new Response(null, { status: 304, headers });
       const { data, error: failure } = await bucket.download(object);
       if (failure || data.size > maxBytes) throw new Refusal(404, "Picture unavailable.");
-      return new Response(data, { headers });
+      return new Response(servedPicture(new Uint8Array(await data.arrayBuffer())), { headers });
     }
     if (request.method !== "POST") return reply({ error: "Unknown request." }, 405);
     if (op === "maintenance") {
