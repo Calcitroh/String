@@ -135,6 +135,15 @@ pub const CASES: &[Case] = &[
         ready: crate::screens::settings::smoke::ready,
     },
     Case {
+        name: "profile-offline",
+        prepare: |v| v.go(Route::Profile),
+        ready: |v| {
+            v.views.history.current == Route::Profile
+                && v.views.account.worker.is_none()
+                && v.views.account.me.is_null()
+        },
+    },
+    Case {
         name: "42-settings-updates",
         prepare: crate::screens::settings::smoke::updates,
         ready: crate::screens::settings::smoke::updates_ready,

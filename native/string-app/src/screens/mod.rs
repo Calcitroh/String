@@ -15,6 +15,7 @@ pub mod lyrics;
 mod motion;
 pub mod now_playing;
 pub mod playlist;
+pub mod profile;
 pub mod recap;
 pub mod search;
 pub mod settings;
@@ -45,6 +46,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         Route::Liked => liked::show,
         Route::Search => search::show,
         Route::Stats => stats::show,
+        Route::Profile => profile::show,
         Route::Settings => settings::show,
         Route::Dupes => dupes::show,
         Route::Shelf(_) => albums::show_shelf,

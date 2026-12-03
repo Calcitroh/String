@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createHmac, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+
+// Local operator passes credentials using stdin. Exercise the normal API as
+// two verified test users. The admin key is used only to seed disposable users.
+let input = "";
+for await (const chunk of process.stdin) input += chunk;
+const local = JSON.parse(input);
+const url = new URL(local.API_URL);
+assert.equal(url.hostname, "127.0.0.1");
+const created = [];
+const password = randomUUID();
+const send = async (path, { token, body, method = "POST", admin = false, type = "application/json" } = {}) => {
+  const headers = {
+    apikey: admin ? local.SERVICE_ROLE_KEY : (local.ANON_KEY ?? local.PUBLISHABLE_KEY),
+    "Content-Type": type,
+  };
+  if (token || admin) headers.Authorization = `Bearer ${admin ? local.SERVICE_ROLE_KEY : token}`;
+  return fetch(new URL(path, url), { headers, method, body: body === undefined ? undefined : type === "application/json" ? JSON.stringify(body) : body });
+};
+async function expect(status, response) {
+  const result = await response;
+  if (result.status !== status) throw new Error(`Expected ${status}; got ${result.status} ${(await result.text()).slice(0,200)}`);
+  return result;
+}
+async function member() {
+  const email = `${randomUUID()}@example.test`;
+  const user = await (await expect(200,send("/auth/v1/admin/users",{admin:true,body:{email,password,email_confirm:true}}))).json();
+  created.push(user.id);
+  assert.match(user.id,/^[0-9a-f-]{36}$/);
+  execFileSync("docker",["exec","supabase_db_string-profiles-local","psql","-U","postgres","-q","-c",
+    `insert into string_private.pilot_members values ('${user.id}');`]);
+  const session = await (await expect(200,send("/auth/v1/token?grant_type=password",{body:{email,password}}))).json();
+  return { id:user.id,email,token:session.access_token };
+}
+const rpc = (who, op, args = {}) => send("/rest/v1/rpc/string_profile",{token:who?.token,body:{op,args}});
+function totp(secret) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const bits = [...secret.replace(/=+$/, "")].map((c) => alphabet.indexOf(c).toString(2).padStart(5,"0")).join("");
+  const key = Buffer.from((bits.match(/.{8}/g) ?? []).map((binary) => Number.parseInt(binary,2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)));
+  const digest = createHmac("sha1",key).update(counter).digest();
+  return String((digest.readUInt32BE(digest.at(-1)&15)&0x7fffffff)%1_000_000).padStart(6,"0");
+}
+async function moderator() {
+  const who=await member();
+  assert.match(who.id,/^[0-9a-f-]{36}$/);
+  execFileSync("docker",["exec","supabase_db_string-profiles-local","psql","-U","postgres","-q","-c",
+    `insert into string_private.mods values ('${who.id}');`]);
+  await expect(200,rpc(who,"self"));
+  await expect(403,rpc(who,"mod_queue"));
+  const factor=await (await expect(200,send("/auth/v1/factors",{token:who.token,body:{factor_type:"totp"}}))).json();
+  const challenge=await (await expect(200,send(`/auth/v1/factors/${factor.id}/challenge`,{token:who.token,body:{}}))).json();
+  const raised=await (await expect(200,send(`/auth/v1/factors/${factor.id}/verify`,{
+    token:who.token,body:{challenge_id:challenge.id,code:totp(factor.totp.secret)},
+  }))).json();
+  return {...who,token:raised.access_token};
+}
+async function mailCode(email, kind) {
+  const mail = new URL(local.INBUCKET_URL ?? local.MAILPIT_URL ?? "http://127.0.0.1:56324");
+  assert.equal(mail.hostname,"127.0.0.1");
+  for (let attempt=0;attempt<40;attempt++) {
+    const search=new URL("/api/v1/search",mail);
+    search.searchParams.set("query",`to:${email}`);
+    const box=await (await fetch(search)).json();
+    for (const message of box.messages ?? []) {
+      if (!message.Subject.includes(kind)) continue;
+      const content=await (await fetch(new URL(`/api/v1/message/${message.ID}`,mail))).json();
+      const match=(content.HTML ?? content.Text).match(/\b\d{6,8}\b/);
+      if (match) return match[0];
+    }
+    await new Promise((resolve)=>setTimeout(resolve,250));
+  }
+  throw new Error(`Local mail capture did not deliver ${kind} code`);
+}
+try {
+  const a=await member(), b=await member();
+  const profile=await (await expect(200,rpc(a,"self"))).json();
+  assert.equal(profile.public,false);
+  await expect(200,rpc(b,"self"));
+  await expect(200,rpc(a,"handle",{handle:"CopperBand"}));
+  await expect(404,rpc(b,"find",{handle:"copperband"}));
+  await expect(200,rpc(a,"visibility",{public:true}));
+  assert.equal((await (await expect(200,rpc(b,"find",{handle:"copperband"}))).json()).handle,"CopperBand");
+  await expect(403,rpc(b,"mod_queue"));
+  await expect(401,send("/functions/v1/profile-media?op=avatar",{body:{}}));
+  const avatar=await readFile(process.argv[2]);
+  const picture=await (await expect(200,send("/functions/v1/profile-media?op=avatar",{token:a.token,body:avatar,type:"image/jpeg"}))).json();
+  const image=`/functions/v1/profile-media?op=image&owner=${a.id}&revision=${picture.revision}`;
+  assert.ok((await (await expect(200,send(image,{token:a.token,method:"GET"}))).arrayBuffer()).byteLength<=65536);
+  await expect(404,send(image,{token:b.token,method:"GET"}));
+  const mod=await moderator();
+  const queue=await (await expect(200,rpc(mod,"mod_queue"))).json();
+  const pending=queue.find((entry)=>entry.target===a.id && entry.revision===picture.revision);
+  assert.ok(pending);
+  await expect(200,send(image,{token:mod.token,method:"GET"}));
+  await expect(200,rpc(mod,"moderate",{id:pending.id,decision:"approve_picture"}));
+  await expect(200,send(image,{token:b.token,method:"GET"}));
+  await expect(200,rpc(b,"report",{handle:"copperband",kind:"avatar",reason:"other",avatar:picture.revision}));
+  const reports=await (await expect(200,rpc(mod,"mod_queue"))).json();
+  assert.ok(reports.some((entry)=>entry.target===a.id && entry.reason==="other"));
+  await expect(403,send("/functions/v1/profile-media?op=maintenance",{token:b.token,body:{}}));
+  await expect(200,send("/functions/v1/profile-media?op=maintenance",{token:mod.token,body:{}}));
+  await expect(400,send("/functions/v1/profile-media?op=avatar",{token:a.token,body:Buffer.from("broken"),type:"image/jpeg"}));
+  await expect(200,send("/functions/v1/profile-media?op=remove_avatar",{token:a.token,body:{}}));
+  await expect(404,send(image,{token:a.token,method:"GET"}));
+  await expect(403,send("/functions/v1/profile-media?op=delete",{token:a.token,body:{password:"DifferentPassword"}}));
+  await expect(200,send("/functions/v1/profile-media?op=delete",{token:a.token,body:{password}}));
+  await expect(403,rpc(a,"self"));
+  await expect(404,rpc(b,"find",{handle:"copperband"}));
+  const email=`${randomUUID()}@example.test`;
+  const signup=await (await expect(200,send("/auth/v1/signup",{body:{email,password}}))).json();
+  created.push(signup.id ?? signup.user?.id);
+  const confirmation=await mailCode(email,"Confirm");
+  const verified=await (await expect(200,send("/auth/v1/verify",{body:{type:"signup",email,token:confirmation}}))).json();
+  assert.ok(verified.refresh_token);
+  await expect(200,send("/auth/v1/token?grant_type=refresh_token",{body:{refresh_token:verified.refresh_token}}));
+  const reset=await send("/auth/v1/recover",{body:{email}});
+  if (reset.status===429) {
+    // Local Auth enforces the per-recipient interval across account emails.
+    await new Promise((resolve)=>setTimeout(resolve,61000));
+    await expect(200,send("/auth/v1/recover",{body:{email}}));
+  } else await expect(200,reset);
+  const recovery=await mailCode(email,"Reset");
+  const recovered=await (await expect(200,send("/auth/v1/verify",{body:{type:"recovery",email,token:recovery}}))).json();
+  const newPassword=randomUUID();
+  await expect(200,send("/auth/v1/user",{method:"PUT",token:recovered.access_token,body:{password:newPassword}}));
+  await expect(200,send("/auth/v1/token?grant_type=password",{body:{email,password:newPassword}}));
+  console.log("Profile API checks passed for auth, privacy, moderation privilege, image validation, image removal and account deletion.");
+} finally {
+  for (const id of created.filter(Boolean)) await send(`/auth/v1/admin/users/${id}`,{admin:true,method:"DELETE"});
+}
