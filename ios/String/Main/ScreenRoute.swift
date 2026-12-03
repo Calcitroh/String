@@ -3,6 +3,9 @@ enum ScreenRoute: String, CaseIterable {
     case home, about
 
     static func from(arguments: [String]) -> ScreenRoute {
-        .home
+        guard let flag = arguments.firstIndex(of: "-screen"), flag + 1 < arguments.count else {
+            return .home
+        }
+        return ScreenRoute(rawValue: arguments[flag + 1]) ?? .home
     }
 }
