@@ -331,6 +331,11 @@ impl eframe::App for App {
         }
         rt.store.tick(&mut s, st, Instant::now());
         self.views.account.tick(&mut s, ctx);
+        crate::screens::profile::tie_note(
+            &mut self.views.account,
+            &mut self.views.profile,
+            &self.views.history.current,
+        );
         // Songs moved to the Recycle Bin are merged into the copies kept here, which runs while String is minimised
         // too; a close that waited for them goes on once they are. Paths from `--add` are added here too, so a
         // helper's songs come in while String is minimised.

@@ -79,6 +79,63 @@ pub fn duration(minutes: u64) -> String {
     }
 }
 
+/// A listening time that never ends. TestingKitty, a listener anyone can find in People, has been listening forever,
+/// so its times are drawn as an endless loop instead of a number. The server takes times of at most ten digits, so
+/// no real profile can send this one.
+pub const ENDLESS: u64 = u64::MAX;
+
+/// Whether `handle` is TestingKitty's (usernames are unique without regard to case).
+pub fn is_endless(handle: &str) -> bool {
+    handle.eq_ignore_ascii_case("TestingKitty")
+}
+
+/// TestingKitty's summary as shown: its total and its week, month and year endless, the rest as shared.
+pub fn endless_summary(summary: &Value) -> Value {
+    let mut shown = summary.clone();
+    if let Some(fields) = shown.as_object_mut() {
+        if fields.contains_key("total") {
+            fields.insert("total".into(), ENDLESS.into());
+        }
+        if let Some(periods) = fields.get_mut("periods").and_then(Value::as_array_mut) {
+            periods.fill(ENDLESS.into());
+        }
+    }
+    shown
+}
+
+/// An endless listening time in `r`: a figure eight with a light running round it, round and round for as long as
+/// it's in view.
+fn endless_loop(p: &Painter, r: Rect, tint: Tint) {
+    use std::f32::consts::TAU;
+    let ctx = p.ctx();
+    ctx.request_repaint();
+    // A lemniscate is four times as wide as it is tall at its fullest, near enough: fit it to the space.
+    let a = (r.width() / 2.).min(r.height() * 1.41);
+    let at = |th: f32| {
+        let (s, c) = th.sin_cos();
+        r.center() + vec2(a * c, a * s * c) / (1. + s * s)
+    };
+    let track: Vec<Pos2> = (0..=96).map(|i| at(i as f32 / 96. * TAU)).collect();
+    p.add(Shape::line(track, (1.4, white(0.13))));
+    let head = (ctx.input(|i| i.time) / 1.7).fract() as f32 * TAU;
+    let tail = TAU * 0.4;
+    let steps = 44;
+    for i in 0..steps {
+        let f0 = i as f32 / steps as f32;
+        let f1 = (i + 1) as f32 / steps as f32;
+        let from = at(head - tail * (1. - f0));
+        let to = at(head - tail * (1. - f1));
+        p.line_segment([from, to], (0.8 + 1.8 * f1, tint.ink(f1 * f1)));
+    }
+    ui::glow(
+        p,
+        Rect::from_center_size(at(head), vec2(3., 3.)),
+        2.,
+        8.,
+        tint.ink(0.7),
+    );
+}
+
 fn caps(p: &Painter, text: &str, face: &str, size: f32, spacing: f32) -> Arc<egui::Galley> {
     let mut job =
         LayoutJob::simple_singleline(text.to_uppercase(), font(face, size), Color32::PLACEHOLDER);
@@ -396,10 +453,20 @@ pub fn hero<R>(
     );
     let mut y = top + 96.;
     if let Some(total) = who.total {
-        let figure = p.layout_no_wrap(duration(total), font("Strong", 30.), pal().text);
-        let fw = figure.size().x;
-        let fy = y + 22. - figure.size().y / 2.;
-        p.galley(pos2(x, fy), figure, pal().text);
+        let fw = if total == ENDLESS {
+            endless_loop(
+                &p,
+                Rect::from_min_size(pos2(x, y + 22. - 13.), vec2(74., 26.)),
+                tint,
+            );
+            74.
+        } else {
+            let figure = p.layout_no_wrap(duration(total), font("Strong", 30.), pal().text);
+            let fw = figure.size().x;
+            let fy = y + 22. - figure.size().y / 2.;
+            p.galley(pos2(x, fy), figure, pal().text);
+            fw
+        };
         let label = caps(&p, "listened on String", "HUD", 10., 0.2);
         let ly = y + 26. - label.size().y / 2.;
         p.galley(pos2(x + fw + 14., ly), label, pal().faint);
@@ -628,7 +695,7 @@ fn panels(ui: &mut Ui, salt: &str, parts: Vec<Box<dyn FnOnce(&mut Ui) + '_>>) {
 
 /// What a listener shares, in String's panels: the tracklist of their record, their listening time and library, then
 /// their favourite artists and albums. Only what they share is drawn. `show_total` adds the total to the listening
-/// time (the hero shows it otherwise).
+/// time (the hero shows it otherwise). `own` is your own profile as you see it, so its words say "your".
 pub fn statistics(
     ui: &mut Ui,
     summary: &Value,
@@ -636,6 +703,7 @@ pub fn statistics(
     tint: Tint,
     link: bool,
     show_total: bool,
+    own: bool,
 ) {
     let periods = summary["periods"]
         .as_array()
@@ -665,7 +733,7 @@ pub fn statistics(
         row.push(Box::new(move |ui| listening_time(ui, periods, total, tint)));
     }
     if let Some(library) = library {
-        row.push(Box::new(move |ui| library_counts(ui, library, tint)));
+        row.push(Box::new(move |ui| library_counts(ui, library, tint, own)));
     }
     panels(ui, "time", row);
     let mut row: Vec<Box<dyn FnOnce(&mut Ui) + '_>> = Vec::new();
@@ -685,13 +753,23 @@ fn listening_time(ui: &mut Ui, periods: Option<&Vec<Value>>, total: Option<u64>,
     if let Some(total) = total {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
         let p = ui.painter();
-        let figure = p.layout_no_wrap(duration(total), font("Strong", 28.), pal().text);
-        let fw = figure.size().x;
-        p.galley(
-            pos2(r.left() + 8., r.center().y - figure.size().y / 2.),
-            figure,
-            pal().text,
-        );
+        let fw = if total == ENDLESS {
+            endless_loop(
+                p,
+                Rect::from_min_size(pos2(r.left() + 8., r.center().y - 12.), vec2(66., 24.)),
+                tint,
+            );
+            66.
+        } else {
+            let figure = p.layout_no_wrap(duration(total), font("Strong", 28.), pal().text);
+            let fw = figure.size().x;
+            p.galley(
+                pos2(r.left() + 8., r.center().y - figure.size().y / 2.),
+                figure,
+                pal().text,
+            );
+            fw
+        };
         let label = caps(p, "in all", "HUD", 10., 0.2);
         p.galley(
             pos2(r.left() + 22. + fw, r.center().y + 3. - label.size().y / 2.),
@@ -720,8 +798,15 @@ fn listening_time(ui: &mut Ui, periods: Option<&Vec<Value>>, total: Option<u64>,
             font("UI", 13.5),
             pal().secondary,
         );
-        let end = p
-            .text(
+        let end = if minutes == ENDLESS {
+            let figure = Rect::from_min_max(
+                pos2(r.right() - 8. - 34., r.center().y - 7.),
+                pos2(r.right() - 8., r.center().y + 7.),
+            );
+            endless_loop(&p, figure, tint);
+            figure.left() - 16.
+        } else {
+            p.text(
                 pos2(r.right() - 8., r.center().y),
                 Align2::RIGHT_CENTER,
                 duration(minutes),
@@ -729,7 +814,8 @@ fn listening_time(ui: &mut Ui, periods: Option<&Vec<Value>>, total: Option<u64>,
                 pal().secondary,
             )
             .left()
-            - 16.;
+                - 16.
+        };
         let start = r.left() + 112.;
         if end > start + 20. {
             bar(
@@ -746,8 +832,9 @@ fn listening_time(ui: &mut Ui, periods: Option<&Vec<Value>>, total: Option<u64>,
     }
 }
 
-fn library_counts(ui: &mut Ui, library: &[Value], tint: Tint) {
-    panel::panel_h(ui, "Library", "on their PC", tint);
+fn library_counts(ui: &mut Ui, library: &[Value], tint: Tint, own: bool) {
+    let whose = if own { "on your PC" } else { "on their PC" };
+    panel::panel_h(ui, "Library", whose, tint);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 70.), Sense::hover());
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
     let cw = r.width() / 3.;

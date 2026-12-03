@@ -37,6 +37,39 @@ pub struct ProfileView {
     pub(crate) menu: Option<bool>,
     /// The page whose record was last drawn, and how long it had been in view (the self-test waits for it to settle).
     hero_seen: Option<(Route, f64)>,
+    /// The profile page the account's note came up on (see `tie_note`).
+    note_on: Option<Route>,
+}
+
+/// The account's note (an error, a word on what just happened) belongs to the profile page it came up on: going to
+/// another page, the My profile / People switch included, clears it, so "Profile or picture unavailable." from a
+/// search doesn't follow you to your own profile. A note that comes in while another screen is open waits for the
+/// first profile page you open. Run once a frame, after the account's results are in.
+pub fn tie_note(account: &mut crate::accounts::Account, view: &mut ProfileView, current: &Route) {
+    if account.note.is_empty() {
+        view.note_on = None;
+        return;
+    }
+    match &view.note_on {
+        Some(on) if on != current => {
+            account.note.clear();
+            view.note_on = None;
+        }
+        Some(_) => {}
+        None if is_profile_page(current) => view.note_on = Some(current.clone()),
+        None => {}
+    }
+}
+
+fn is_profile_page(route: &Route) -> bool {
+    matches!(
+        route,
+        Route::Profile
+            | Route::People
+            | Route::PublicProfile(_)
+            | Route::ProfileDemo
+            | Route::ProfilePreview
+    )
 }
 
 impl ProfileView {
@@ -547,14 +580,14 @@ fn owner(ui: &mut Ui, v: &mut View<'_>) {
             if sharing && let Some(preview) = v.views.account.preview.clone() {
                 section(ui, "Preview", "what other listeners will see", tint);
                 let tracks = face::shared_songs(&preview);
-                face::statistics(ui, &preview, &tracks, tint, false, true);
+                face::statistics(ui, &preview, &tracks, tint, false, true, false);
                 ui.add_space(10.);
                 section(ui, "Shared now", "what other listeners see today", tint);
             }
         }
         let me = &v.views.account.me;
         let tracks = face::shared_songs(&me["summary"]);
-        face::statistics(ui, &me["summary"], &tracks, tint, true, false);
+        face::statistics(ui, &me["summary"], &tracks, tint, true, false, true);
     } else {
         face::unlight(&ctx);
         let picture = shown(&ctx, v.views.account.local_image.as_ref(), v);
@@ -942,7 +975,12 @@ fn public_profile(ui: &mut Ui, v: &mut View<'_>, handle: &str) {
     );
     let picture = shown(&ctx, photo(&v.views.account, true, false), v);
     let a = &v.views.account;
-    let summary = &a.other["summary"];
+    let summary = if face::is_endless(handle) {
+        std::borrow::Cow::Owned(face::endless_summary(&a.other["summary"]))
+    } else {
+        std::borrow::Cow::Borrowed(&a.other["summary"])
+    };
+    let summary = summary.as_ref();
     let tracks = face::shared_songs(summary);
     let reportable = a.other["id"] != a.me["id"];
     let has_avatar = !a.other["avatar"].is_null();
@@ -992,7 +1030,7 @@ fn public_profile(ui: &mut Ui, v: &mut View<'_>, handle: &str) {
         });
     });
     ui.add_space(26.);
-    face::statistics(ui, summary, &tracks, tint, true, false);
+    face::statistics(ui, summary, &tracks, tint, true, false, false);
     if let Some((kind, reason)) = report {
         let a = &mut v.views.account;
         a.rpc(
@@ -1027,7 +1065,7 @@ fn demo_profile(ui: &mut Ui, v: &mut View<'_>) {
     face::hero(ui, &who, tint, |_| {});
     ui.add_space(26.);
     let summary = json!({"songs": []});
-    face::statistics(ui, &summary, &tracks, tint, true, false);
+    face::statistics(ui, &summary, &tracks, tint, true, false, false);
 }
 
 fn preview(ui: &mut Ui, v: &mut View<'_>) {
@@ -1060,7 +1098,7 @@ fn preview(ui: &mut Ui, v: &mut View<'_>) {
     };
     face::hero(ui, &who, tint, |_| {});
     ui.add_space(26.);
-    face::statistics(ui, summary, &tracks, tint, true, false);
+    face::statistics(ui, summary, &tracks, tint, true, false, false);
 }
 
 fn form(ui: &mut Ui, a: &mut Account, tint: Tint) {
@@ -1420,6 +1458,75 @@ pub fn menu_frame() -> Frame {
         })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{ProfileView, Route, tie_note};
+    use crate::accounts::Account;
+
+    fn note(text: &str) -> (Account, ProfileView) {
+        let mut account = Account::default();
+        account.note = text.into();
+        (account, ProfileView::default())
+    }
+
+    #[test]
+    fn a_search_note_is_gone_once_you_switch_to_your_profile() {
+        let (mut a, mut view) = note("Profile or picture unavailable.");
+        let search = Route::PublicProfile("nobody_here".into());
+        tie_note(&mut a, &mut view, &search);
+        tie_note(&mut a, &mut view, &search);
+        assert_eq!(a.note, "Profile or picture unavailable.", "it stays while you are on its page");
+        tie_note(&mut a, &mut view, &Route::Profile);
+        assert!(a.note.is_empty());
+    }
+
+    #[test]
+    fn a_note_goes_when_you_leave_for_another_screen_and_come_back() {
+        let (mut a, mut view) = note("No profiles match that username.");
+        tie_note(&mut a, &mut view, &Route::People);
+        tie_note(&mut a, &mut view, &Route::Songs);
+        tie_note(&mut a, &mut view, &Route::People);
+        assert!(a.note.is_empty());
+    }
+
+    #[test]
+    fn a_note_from_elsewhere_waits_for_the_first_profile_page() {
+        let (mut a, mut view) = note("String accounts are temporarily unavailable.");
+        tie_note(&mut a, &mut view, &Route::Home);
+        tie_note(&mut a, &mut view, &Route::Songs);
+        tie_note(&mut a, &mut view, &Route::Profile);
+        assert_eq!(a.note, "String accounts are temporarily unavailable.");
+        tie_note(&mut a, &mut view, &Route::People);
+        assert!(a.note.is_empty());
+    }
+
+    #[test]
+    fn testing_kitty_listens_forever_and_nobody_else_does() {
+        use super::face::{ENDLESS, endless_summary, is_endless};
+        use serde_json::json;
+        assert!(is_endless("testingkitty") && is_endless("TestingKitty"));
+        assert!(!is_endless("TesterKitty") && !is_endless("TestingKitty2"));
+        let shown = endless_summary(&json!({"total": 5, "periods": [1, 2, 3], "library": [1, 1, 1]}));
+        assert_eq!(shown["total"], json!(ENDLESS));
+        assert_eq!(shown["periods"], json!([ENDLESS, ENDLESS, ENDLESS]));
+        assert_eq!(shown["library"], json!([1, 1, 1]), "the rest stays as shared");
+        let unshared = endless_summary(&json!({"songs": []}));
+        assert!(unshared.get("total").is_none() && unshared.get("periods").is_none());
+        assert_eq!(endless_summary(&serde_json::Value::Null), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn a_new_note_ties_to_the_page_it_comes_up_on() {
+        let (mut a, mut view) = note("Profile or picture unavailable.");
+        tie_note(&mut a, &mut view, &Route::People);
+        tie_note(&mut a, &mut view, &Route::Profile);
+        a.note = "Use at least 12 characters.".into();
+        tie_note(&mut a, &mut view, &Route::Profile);
+        tie_note(&mut a, &mut view, &Route::Profile);
+        assert_eq!(a.note, "Use at least 12 characters.");
+    }
+}
+
 pub(crate) mod smoke {
     use super::{Route, demo};
     use crate::smoke::Case;
@@ -1478,7 +1585,7 @@ pub(crate) mod smoke {
         v.views.profile.sharing = false;
     }
 
-    pub const CASES: [Case; 9] = [
+    pub const CASES: [Case; 10] = [
         Case {
             name: "profile-people-search",
             prepare: |v| {
@@ -1549,6 +1656,32 @@ pub(crate) mod smoke {
                 v.go(Route::ProfilePreview);
             },
             ready: |v| v.views.history.current == Route::ProfilePreview && settled(v),
+        },
+        Case {
+            name: "profile-testingkitty",
+            prepare: |v| {
+                let a = &mut v.views.account;
+                a.other = json!({
+                    "id": "00000000-0000-0000-0000-000000000002",
+                    "handle": "TestingKitty",
+                    "avatar": "kitty",
+                    "summary": {
+                        "total": 9_999_999_999_u64,
+                        "periods": [9_999_999_999_u64, 9_999_999_999_u64, 9_999_999_999_u64],
+                        "library": [1, 1, 1],
+                        "songs": [["Glass Orbit", "Test Signal"], ["Northern Static", "Test Signal"], ["Low Tide", "Test Signal"]],
+                        "artists": [["Test Signal"]],
+                        "albums": [["Synthetic Weather", "Test Signal"]]
+                    }
+                });
+                a.requested_handle = "TestingKitty".into();
+                a.image_for = "00000000-0000-0000-0000-000000000002".into();
+                a.image_revision = "kitty".into();
+                v.go(Route::PublicProfile("TestingKitty".into()));
+            },
+            ready: |v| {
+                v.views.history.current == Route::PublicProfile("TestingKitty".into()) && settled(v)
+            },
         },
         Case {
             name: "profile-private-ask",
