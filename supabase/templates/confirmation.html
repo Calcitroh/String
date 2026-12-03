@@ -1,2 +1,51 @@
-<p>Enter this confirmation code in String:</p>
-<p><strong>{{ .Token }}</strong></p>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="supported-color-schemes" content="dark">
+<title>Confirm your String account</title>
+<style>
+:root { color-scheme: dark; supported-color-schemes: dark; }
+body { margin: 0; padding: 0; background: #000; }
+@media (max-width: 560px) {
+  .sheet { padding: 28px 22px 26px !important; }
+  .code { font-size: 30px !important; letter-spacing: 8px !important; }
+  .title { font-size: 23px !important; }
+}
+@media (max-width: 360px) {
+  .rule, .note { display: none !important; }
+}
+</style>
+</head>
+<body bgcolor="#000" style="margin:0;padding:0;background:#000;">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;font-size:1px;line-height:1px;color:#000;">Your code to finish making your String account.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#000" style="background:#000;">
+<tr><td align="center" style="padding:44px 14px 40px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:520px;">
+<tr><td style="padding:0 0 18px 2px;font-family:'Segoe UI','Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;font-weight:700;letter-spacing:7px;color:#f2f2f4;">STRING</td></tr>
+<tr><td class="sheet" bgcolor="#0a0a0c" style="background:#0a0a0c;border:1px solid #2b2b30;padding:34px 36px 30px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+<tr>
+<td style="white-space:nowrap;padding-right:12px;font-family:'Segoe UI','Helvetica Neue',Helvetica,Arial,sans-serif;font-size:11px;font-weight:700;letter-spacing:2px;color:#e6e6ea;text-shadow:0 0 8px rgba(255,255,255,0.35);">NEW ACCOUNT</td>
+<td class="rule" width="100%" style="padding:0;"><div style="height:1px;line-height:1px;font-size:1px;background:#26262b;">&nbsp;</div></td>
+<td class="note" style="white-space:nowrap;padding-left:12px;font-family:Consolas,'Cascadia Mono',Menlo,monospace;font-size:11px;letter-spacing:0.5px;color:#6e6e75;">one-time code</td>
+</tr>
+</table>
+<h1 class="title" style="margin:26px 0 10px;font-family:'Segoe UI','Helvetica Neue',Helvetica,Arial,sans-serif;font-size:26px;line-height:1.25;font-weight:600;color:#f2f2f4;">Confirm your String account</h1>
+<p style="margin:0 0 26px;font-family:'Segoe UI','Helvetica Neue',Helvetica,Arial,sans-serif;font-size:15px;line-height:1.6;color:#b4b4ba;">Enter this code in String to finish making your account.</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+<tr><td align="center" bgcolor="#000" style="background:#000;border:1px solid #3a3a40;padding:20px 12px 24px;">
+<div style="font-family:'Segoe UI','Helvetica Neue',Helvetica,Arial,sans-serif;font-size:10px;font-weight:700;letter-spacing:2.5px;color:#7c7c84;padding-bottom:12px;">CONFIRMATION CODE</div>
+<div class="code" style="font-family:Consolas,'Cascadia Mono',Menlo,'Courier New',monospace;font-size:36px;line-height:1.1;font-weight:700;letter-spacing:12px;padding-left:12px;color:#fafafc;text-shadow:0 0 18px rgba(255,255,255,0.35);">{{ .Token }}</div>
+</td></tr>
+</table>
+<p style="margin:24px 0 0;font-family:'Segoe UI','Helvetica Neue',Helvetica,Arial,sans-serif;font-size:13px;line-height:1.6;color:#86868d;">The code works once and expires soon. If you didn&rsquo;t make a String account, ignore this email: without the code, nothing happens.</p>
+</td></tr>
+<tr><td style="padding:18px 2px 0;font-family:'Segoe UI','Helvetica Neue',Helvetica,Arial,sans-serif;font-size:12px;line-height:1.6;color:#56565c;">You got this email because someone made a String account with this address.</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>

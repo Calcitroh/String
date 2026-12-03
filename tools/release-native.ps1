@@ -161,7 +161,7 @@ $f = Join-Path $rustDocs 'COPYRIGHT-library.html'
 if (-not (Test-Path -LiteralPath $f)) { 'missing the Rust licence COPYRIGHT-library.html'; exit 1 }
 Copy-Item -LiteralPath $f (Join-Path $app 'licenses\Rust-COPYRIGHT-library.html')
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') (Join-Path $app 'licenses\String-LICENSE.txt')
-# who made the built-in themes' pictures
+# who made the built-in themes' pictures and icons drawn from others' sets
 Copy-Item -LiteralPath (Join-Path $root 'native\string-app\assets\themes\CREDITS.txt') (Join-Path $app 'licenses\Artwork.txt')
 "$($used.Count) libraries, $($texts.Count) distinct licence texts"
 
