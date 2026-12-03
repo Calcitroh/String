@@ -248,10 +248,12 @@ pub fn panel_h(ui: &mut Ui, label: &str, note: &str, tint: Tint) {
             (name, note) = compact;
         }
     }
-    let (r, _) = ui.allocate_exact_size(
+    let (r, heading) = ui.allocate_exact_size(
         vec2(ui.available_width(), note.size().y.max(10.5)),
         Sense::hover(),
     );
+    // Painted, so screen readers are given the panel's name as its heading.
+    heading.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, label));
     let p = ui
         .painter()
         .with_clip_rect(r.expand2(vec2(0., 8.)).intersect(ui.clip_rect()));
@@ -644,18 +646,41 @@ pub fn ask(
     danger: bool,
     tint: Tint,
 ) -> Option<bool> {
-    // The key press that opened the question (Enter on a focused button) is still in this frame's input: it must not
-    // also answer it. Enter counts only once the question was already on screen the frame before.
+    // The key press that opened the question (Enter on a focused button) must not also answer it, neither in the frame
+    // it opens nor by the keyboard repeating that key while it's held: Enter answers only as a new press, once a key
+    // held when the question opened has been let go.
     let frame = ctx.cumulative_frame_nr();
     let shown = Id::unique(("panel ask shown", title, text));
-    let (mut first, last) = ctx
-        .data(|d| d.get_temp::<(u64, u64)>(shown))
-        .unwrap_or((frame, frame));
-    if last + 1 < frame {
-        first = frame; // not on screen last frame: it opens now
-    }
-    let settled = first < frame;
-    ctx.data_mut(|d| d.insert_temp(shown, (first, frame)));
+    let (down, let_go, fresh) = ctx.input(|i| {
+        let enter = |pressed: bool, repeat: Option<bool>| {
+            i.events.iter().any(|e| match e {
+                egui::Event::Key {
+                    key: Key::Enter,
+                    pressed: p,
+                    repeat: r,
+                    modifiers,
+                    ..
+                } => *p == pressed && repeat.is_none_or(|want| *r == want) && modifiers.is_none(),
+                _ => false,
+            })
+        };
+        (
+            i.key_down(Key::Enter),
+            enter(false, None),
+            enter(true, Some(false)),
+        )
+    });
+    let earlier = ctx.data(|d| d.get_temp::<(u64, u64, bool)>(shown));
+    let (first, free) = match earlier {
+        // on screen last frame (or earlier this frame): the same question
+        Some((first, last, free)) if last + 1 >= frame => {
+            (first, free || (frame > first && (let_go || !down)))
+        }
+        // it opens now; a key down now is the one that opened it
+        _ => (frame, !down),
+    };
+    let settled = first < frame && free;
+    ctx.data_mut(|d| d.insert_temp(shown, (first, frame, free)));
     let (answer, closed) = dialog(ctx, "ask", title, tint, |ui| {
         ui.add(Label::new(body(text)).wrap());
         ui.add_space(14.);
@@ -666,9 +691,7 @@ pub fn ask(
             // Enter on a focused Cancel is Cancel's click, never the answer.
             if no.clicked() {
                 Some(false)
-            } else if yes.clicked()
-                || (settled && !no.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-            {
+            } else if yes.clicked() || (settled && fresh && !no.has_focus()) {
                 Some(true)
             } else {
                 None
@@ -683,45 +706,68 @@ pub fn ask(
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_question_never_takes_the_key_that_opened_it_as_its_answer() {
+    /// What `ask` answers over frames with these Enter events: `Some((pressed, repeat))` or none.
+    fn answers_to(frames: &[Option<(bool, bool)>]) -> Vec<Option<bool>> {
         let ctx = Context::default();
         crate::theme::install(&ctx);
-        let input = |enter: bool| egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900., 600.))),
-            events: if enter {
-                vec![egui::Event::Key {
-                    key: Key::Enter,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                }]
-            } else {
-                Vec::new()
-            },
-            ..Default::default()
-        };
-        let mut answers = Vec::new();
-        for enter in [true, false, true] {
-            let mut answer = None;
-            let out = ctx.run_ui(input(enter), |ui| {
-                answer = ask(
-                    ui.ctx(),
-                    "Make public",
-                    "Anyone can see it.",
-                    "Make public",
-                    false,
-                    Tint::Mono,
-                );
-            });
-            out.drop_without_applying_deltas();
-            answers.push(answer);
-        }
+        frames
+            .iter()
+            .map(|enter| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900., 600.))),
+                    events: enter
+                        .map(|(pressed, repeat)| egui::Event::Key {
+                            key: Key::Enter,
+                            physical_key: None,
+                            pressed,
+                            repeat,
+                            modifiers: egui::Modifiers::NONE,
+                        })
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                };
+                let mut answer = None;
+                let out = ctx.run_ui(input, |ui| {
+                    answer = ask(
+                        ui.ctx(),
+                        "Make public",
+                        "Anyone can see it.",
+                        "Make public",
+                        false,
+                        Tint::Mono,
+                    );
+                });
+                out.drop_without_applying_deltas();
+                answer
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_question_never_takes_the_key_that_opened_it_as_its_answer() {
+        let press = Some((true, false));
+        let repeat = Some((true, true));
+        let release = Some((false, false));
         assert_eq!(
-            answers,
-            [None, None, Some(true)],
+            answers_to(&[press, release, None, press]),
+            [None, None, None, Some(true)],
             "the Enter that opened it is ignored, the next one answers"
+        );
+        assert_eq!(
+            answers_to(&[press, repeat, repeat, None, repeat]),
+            [None, None, None, None, None],
+            "holding the Enter that opened it never answers, however long it repeats"
+        );
+        assert_eq!(
+            answers_to(&[press, repeat, release, press]),
+            [None, None, None, Some(true)],
+            "let go and pressed again, it answers"
+        );
+        assert_eq!(
+            answers_to(&[None, press]),
+            [None, Some(true)],
+            "opened by the mouse, the first Enter answers"
         );
     }
 

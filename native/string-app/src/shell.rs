@@ -11,6 +11,12 @@ pub fn shortcuts(ui: &Ui, v: &mut View<'_>) {
     let ctx = ui.ctx();
     let key = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
     let no = Modifiers::NONE;
+    // egui lets go of a text box's focus as Escape comes in, before this runs: whether one was being typed in is
+    // last frame's answer.
+    let typed_id = egui::Id::unique("shell typing last frame");
+    let typed_before = ctx.data(|d| d.get_temp::<bool>(typed_id)).unwrap_or(false);
+    let typing_now = ctx.text_edit_focused(); // read outside `data_mut`: egui's lock isn't reentrant
+    ctx.data_mut(|d| d.insert_temp(typed_id, typing_now));
     if crate::screens::recap::is_open(v) {
         crate::screens::recap::keys(ctx, v);
         return;
@@ -20,9 +26,10 @@ pub fn shortcuts(ui: &Ui, v: &mut View<'_>) {
     }
     let typing = ctx.text_edit_focused();
     // A dialog (a question, Edit info, deleting an account) has the keys: Escape is its Cancel, and nothing behind it
-    // plays, skips or navigates. Escape in a text box still only leaves the box, as it always has.
+    // plays, skips or navigates. Escape in a text box still only leaves the box, as it always has, so a draft in
+    // Edit info isn't thrown away by the key that only meant "done typing".
     if ctx.memory(|m| m.top_modal_layer().is_some()) {
-        if typing && key(no, Key::Escape) {
+        if (typing || typed_before) && key(no, Key::Escape) {
             ctx.memory_mut(|m| m.stop_text_input());
         }
         return;
