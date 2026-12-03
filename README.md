@@ -2,7 +2,7 @@
 
 A dark, monochrome local music player for Windows 10 and 11, written in Rust. Plays your music files right where they sit, without changing them. No ads, no subscriptions, no account required.
 
-Started as a personal passion project for myself and a friend — open-sourced under MIT in case anyone else just wants a quiet, lightweight player for their own library.
+Started as a personal passion project for myself and a friend — open-sourced under MIT in case anyone else wants a sleek, lightweight player for their own library.
 
 ![Now Playing](docs/screenshots/mono-01-now-playing.png)
 
