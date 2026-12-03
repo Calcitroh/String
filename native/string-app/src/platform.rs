@@ -48,7 +48,7 @@ pub enum Start {
 const ADD_WAIT: Duration = Duration::from_secs(5);
 
 pub fn claim(args: &Args) -> io::Result<Start> {
-    let names = if args.smoke.is_some() {
+    let names = if args.smoke.is_some() || args.profile_pilot() {
         Names::smoke()
     } else {
         Names::string()
@@ -96,6 +96,7 @@ pub struct Platform {
     root: PathBuf,
     hwnd: Option<Hwnd>,
     smoke: bool,
+    profile_pilot: bool,
     uncloaking: bool,
     sender: mpsc::Sender<Command>,
     receiver: mpsc::Receiver<Command>,
@@ -132,6 +133,7 @@ impl Platform {
             root: args.root.clone(),
             hwnd: None,
             smoke,
+            profile_pilot: args.profile_pilot(),
             uncloaking: false,
             sender,
             receiver,
@@ -147,7 +149,7 @@ impl Platform {
                 &args.root,
                 smoke.then(|| crate::screens::lyrics::fixture_url("STRING_SMOKE_LASTFM_PORT")),
             ),
-            updates: Arc::new(Updates::new(&args.root, smoke)),
+            updates: Arc::new(Updates::new(&args.root, smoke || args.profile_pilot())),
             picker: None,
             helpers,
             added_at_start: added.clone(),
@@ -161,6 +163,8 @@ impl Platform {
                 .with_active(false)
                 .with_position([-30000., -30000.])
                 .with_taskbar(false)
+        } else if self.profile_pilot {
+            v.with_app_id("String.PrivatePilot").with_title("String Private Pilot")
         } else {
             v.with_app_id("String.Native")
         }

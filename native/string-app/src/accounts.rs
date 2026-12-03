@@ -1,0 +1,613 @@
+mod credential;
+#[cfg(test)]
+mod hosted_test;
+mod http;
+pub(crate) mod summary;
+
+use crate::playback::Session;
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use egui::{Context, TextureHandle};
+use http::{Client, Tokens};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+pub enum Action {
+    Restore,
+    SignIn(String, String),
+    SignUp(String, String),
+    RequestReset(String),
+    Verify(String, String, bool),
+    Password(String),
+    SignOut,
+    Rpc(&'static str, Value),
+    Sync(Box<summary::Source>, Vec<String>, Value, Value, String),
+    Upload(PathBuf),
+    LocalPicture(PathBuf),
+    RemoveAvatar,
+    Picture(String, String),
+    Delete(String),
+}
+
+enum Feedback {
+    Profile(Value),
+    Result(Value),
+    Note(&'static str),
+    Unchanged,
+    Recovery,
+    SignedOut,
+    Picture(egui::ColorImage),
+    LocalPicture(Vec<u8>),
+}
+
+struct Worker {
+    api: Client,
+    tokens: Option<(Tokens, Instant)>,
+    scope: String,
+    persistent: bool,
+}
+
+impl Worker {
+    fn accept(&mut self, tokens: Tokens) -> bool {
+        let saved = !self.persistent || credential::save(&self.scope, &tokens.refresh_token);
+        if !saved {
+            credential::clear(&self.scope);
+        }
+        let expires = Instant::now() + tokens.expiry();
+        self.tokens = Some((tokens, expires));
+        saved
+    }
+
+    fn restore(&mut self, refresh: String) -> Result<Feedback, String> {
+        let tokens = self.api.auth(
+            "/auth/v1/token?grant_type=refresh_token",
+            json!({"refresh_token":refresh}),
+        )?;
+        self.accept(tokens);
+        self.profile("self", json!({}))
+    }
+
+    fn access(&mut self) -> Result<&str, String> {
+        let Some((tokens, expires)) = &self.tokens else {
+            return Err("Sign in first.".into());
+        };
+        if Instant::now() >= *expires {
+            let token = tokens.refresh_token.clone();
+            self.restore(token)?;
+        }
+        Ok(&self.tokens.as_ref().unwrap().0.access_token)
+    }
+
+    fn profile(&mut self, op: &str, args: Value) -> Result<Feedback, String> {
+        // Take the token out of the mutable borrow before making a request.
+        let token = self.access()?.to_owned();
+        let value = self.api.profile(&token, op, args)?;
+        Ok(if value.get("generation").is_some() {
+            Feedback::Profile(value)
+        } else {
+            Feedback::Result(value)
+        })
+    }
+
+    fn run(&mut self, action: Action) -> Result<Feedback, String> {
+        match action {
+            Action::Restore => {
+                if let Some(refresh) = self
+                    .persistent
+                    .then(|| credential::load(&self.scope))
+                    .flatten()
+                {
+                    self.restore(refresh)
+                } else {
+                    Ok(Feedback::SignedOut)
+                }
+            }
+            Action::SignIn(email, password) => {
+                let tokens = self.api.auth(
+                    "/auth/v1/token?grant_type=password",
+                    json!({"email":email,"password":password}),
+                )?;
+                let saved = self.accept(tokens);
+                let profile = self.profile("self", json!({}))?;
+                Ok(if !saved {
+                    if let Feedback::Profile(mut value) = profile {
+                        value["session_only"] = true.into();
+                        Feedback::Profile(value)
+                    } else {
+                        profile
+                    }
+                } else {
+                    profile
+                })
+            }
+            Action::SignUp(email, password) => {
+                self.api.json(
+                    "POST",
+                    "/auth/v1/signup",
+                    None,
+                    json!({"email":email,"password":password}),
+                )?;
+                Ok(Feedback::Note(
+                    "If signup is available, enter the code sent to your email.",
+                ))
+            }
+            Action::RequestReset(email) => {
+                // Use the same public response for unknown and registered email addresses.
+                let _ = self
+                    .api
+                    .json("POST", "/auth/v1/recover", None, json!({"email":email}));
+                Ok(Feedback::Note(
+                    "If the account exists, String will send a recovery code.",
+                ))
+            }
+            Action::Verify(email, token, recovery) => {
+                let kind = if recovery { "recovery" } else { "signup" };
+                let tokens = self.api.auth(
+                    "/auth/v1/verify",
+                    json!({"email":email,"token":token,"type":kind}),
+                )?;
+                if recovery {
+                    let expires = Instant::now() + tokens.expiry();
+                    self.tokens = Some((tokens, expires));
+                    return Ok(Feedback::Recovery);
+                }
+                self.accept(tokens);
+                self.profile("self", json!({}))
+            }
+            Action::Password(password) => {
+                let token = self.access()?.to_owned();
+                self.api.json(
+                    "PUT",
+                    "/auth/v1/user",
+                    Some(&token),
+                    json!({"password":password}),
+                )?;
+                if let Some((t, _)) = &self.tokens
+                    && self.persistent
+                {
+                    credential::save(&self.scope, &t.refresh_token);
+                }
+                self.profile("self", json!({}))
+            }
+            Action::SignOut => {
+                let token = self.tokens.take().map(|(t, _)| t.access_token);
+                if self.persistent {
+                    credential::clear(&self.scope);
+                }
+                if let Some(token) = token {
+                    let _ = self.api.json(
+                        "POST",
+                        "/auth/v1/logout?scope=local",
+                        Some(&token),
+                        json!({}),
+                    );
+                }
+                Ok(Feedback::SignedOut)
+            }
+            Action::Rpc(op, args) => self.profile(op, args),
+            Action::Sync(source, fields, acknowledged, generation, device) => {
+                let payload = summary::build(&source, &fields);
+                if payload == acknowledged {
+                    Ok(Feedback::Unchanged)
+                } else {
+                    self.profile(
+                        "sync",
+                        json!({"summary":payload,"generation":generation,"device":device}),
+                    )
+                }
+            }
+            Action::Upload(path) => {
+                let jpeg = prepare(&path)?;
+                let token = self.access()?.to_owned();
+                self.api.upload(&token, &jpeg)?;
+                self.profile("self", json!({}))
+            }
+            Action::LocalPicture(path) => Ok(Feedback::LocalPicture(prepare(&path)?)),
+            Action::RemoveAvatar => {
+                let token = self.access()?.to_owned();
+                self.api.json(
+                    "POST",
+                    "/functions/v1/profile-media?op=remove_avatar",
+                    Some(&token),
+                    json!({}),
+                )?;
+                self.profile("self", json!({}))
+            }
+            Action::Picture(owner, id) => {
+                let token = self.access()?.to_owned();
+                let image = self.api.avatar(&token, &owner, &id)?;
+                Ok(Feedback::Picture(
+                    decode_picture(&image).ok_or("Picture unavailable.")?,
+                ))
+            }
+            Action::Delete(password) => {
+                let token = self.access()?.to_owned();
+                self.api.json(
+                    "POST",
+                    "/functions/v1/profile-media?op=delete",
+                    Some(&token),
+                    json!({"password":password}),
+                )?;
+                self.tokens = None;
+                if self.persistent {
+                    credential::clear(&self.scope);
+                }
+                Ok(Feedback::SignedOut)
+            }
+        }
+    }
+}
+
+pub(crate) fn decode_picture(bytes: &[u8]) -> Option<egui::ColorImage> {
+    if bytes.len() > 65536 {
+        return None;
+    }
+    let mut decoder =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(256);
+    limits.max_image_height = Some(256);
+    limits.max_alloc = Some(512 * 1024);
+    decoder.limits(limits);
+    let picture = decoder.decode().ok()?.into_rgb8();
+    Some(egui::ColorImage::from_rgb(
+        [picture.width() as usize, picture.height() as usize],
+        &picture,
+    ))
+}
+
+pub(crate) fn prepare(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let fail = || "Use a static JPEG, PNG or WebP picture under 8 MiB.".to_owned();
+    let mut source = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|_| fail())?
+        .take(8 * 1024 * 1024 + 1)
+        .read_to_end(&mut source)
+        .map_err(|_| fail())?;
+    if source.len() > 8 * 1024 * 1024 {
+        return Err(fail());
+    }
+    let format = image::guess_format(&source).map_err(|_| fail())?;
+    if !matches!(
+        format,
+        image::ImageFormat::Jpeg | image::ImageFormat::Png | image::ImageFormat::WebP
+    ) {
+        return Err(fail());
+    }
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(source), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(80 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader
+        .decode()
+        .map_err(|_| fail())?
+        .resize_to_fill(256, 256, image::imageops::FilterType::Triangle)
+        .into_rgb8();
+    for quality in [85, 70, 55] {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality)
+            .encode_image(&image)
+            .map_err(|_| fail())?;
+        if jpeg.len() <= 65536 {
+            return Ok(jpeg);
+        }
+    }
+    Err(fail())
+}
+
+#[derive(Default)]
+pub struct Account {
+    pub worker: Option<Sender<Action>>,
+    result: Option<Receiver<Result<Feedback, String>>>,
+    pub busy: bool,
+    pub note: String,
+    pub me: Value,
+    pub other: Value,
+    pub image: Option<TextureHandle>,
+    pub image_for: String,
+    pub local_image: Option<TextureHandle>,
+    pub local_loaded: bool,
+    pub handle: String,
+    pub email: String,
+    pub password: String,
+    pub code: String,
+    pub lookup: String,
+    pub form: u8,
+    pub recovery: bool,
+    pub private_confirm: bool,
+    pub delete_confirm: bool,
+    pub takeover: bool,
+    pub selection: Vec<String>,
+    pub preview: Option<Value>,
+    pub last_lookup: Option<Instant>,
+    next_sync: Option<Instant>,
+    waiting_privacy: bool,
+    device: String,
+    pub enabled: bool,
+    restore_on_start: bool,
+    pilot_scope: Option<String>,
+}
+
+impl Account {
+    pub fn new(root: &Path, isolated: bool, pilot: bool) -> Self {
+        let client = (!isolated).then(Client::configured).flatten();
+        let pilot_scope = pilot.then(|| root.to_string_lossy().into_owned());
+        Self {
+            enabled: client.is_some(),
+            restore_on_start: client.is_some_and(|c| {
+                credential::load(&credential_scope(c.scope(), pilot_scope.as_deref())).is_some()
+            }),
+            pilot_scope,
+            ..Self::default()
+        }
+    }
+
+    pub fn connect(&mut self, ctx: &Context) {
+        if self.worker.is_some() || !self.enabled {
+            return;
+        }
+        let (sender, receiver) = unbounded();
+        let (results, result) = unbounded();
+        let ctx = ctx.clone();
+        let Some(api) = Client::configured() else {
+            return;
+        };
+        let scope = credential_scope(api.scope(), self.pilot_scope.as_deref());
+        let device_scope = format!("{scope} publishing device");
+        self.device = credential::load(&device_scope).unwrap_or_else(|| {
+            let id = format!("{:032x}", rand::random::<u128>());
+            if credential::save(&device_scope, &id) {
+                id
+            } else {
+                String::new()
+            }
+        });
+        if std::thread::Builder::new()
+            .name("String accounts".into())
+            .spawn(move || {
+                let mut worker = Worker {
+                    api,
+                    tokens: None,
+                    scope,
+                    persistent: true,
+                };
+                for job in receiver {
+                    if results.send(worker.run(job)).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+            })
+            .is_ok()
+        {
+            self.worker = Some(sender);
+            self.result = Some(result);
+            self.send(Action::Restore);
+        }
+    }
+
+    pub fn send(&mut self, action: Action) {
+        if !self.busy && self.worker.as_ref().is_some_and(|w| w.send(action).is_ok()) {
+            self.busy = true;
+            self.note.clear();
+        }
+    }
+
+    pub fn picture(&mut self, owner: String, revision: String) {
+        self.image = None;
+        self.image_for = owner.clone();
+        self.send(Action::Picture(owner, revision));
+    }
+
+    pub fn rpc(&mut self, op: &'static str, args: Value) {
+        self.send(Action::Rpc(op, args));
+    }
+
+    pub fn set_consent(&mut self, s: &mut Session, fields: Vec<String>, make_private: bool) {
+        let id = self.me["id"].as_str().unwrap_or_default();
+        let removed: Vec<_> = self.me["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|name| !fields.iter().any(|field| field == name))
+            .collect();
+        if make_private || !removed.is_empty() {
+            s.set_field(
+                "profileRemoval",
+                json!({"id":id,"fields":removed,"private":make_private}),
+            );
+            self.waiting_privacy = true;
+            self.next_sync = Some(Instant::now() + Duration::from_secs(30));
+        }
+        if make_private {
+            self.rpc("visibility", json!({"public":false}));
+        } else {
+            self.rpc("consent", json!({"fields":fields}));
+        }
+    }
+
+    pub fn select_device(&mut self, replace: bool) {
+        if self.device.is_empty() {
+            self.note = "Windows could not protect this PC’s publishing credential.".into();
+            return;
+        }
+        self.rpc("publisher", json!({"device":self.device,"replace":replace}));
+    }
+
+    pub fn tick(&mut self, s: &mut Session, ctx: &Context) {
+        if self
+            .last_lookup
+            .is_some_and(|at| at.elapsed() >= Duration::from_secs(60))
+        {
+            self.other = Value::Null;
+            self.last_lookup = None;
+            if self.me["id"].as_str() != Some(self.image_for.as_str()) {
+                self.image = None;
+            }
+        }
+        if std::mem::take(&mut self.restore_on_start) {
+            self.connect(ctx);
+        }
+        if let Some(result) = self.result.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.busy = false;
+            match result {
+                Ok(Feedback::Profile(data)) => {
+                    let settings_changed = self.me["generation"] != data["generation"];
+                    self.me = data;
+                    self.handle = self.me["handle"].as_str().unwrap_or_default().into();
+                    let selected = self.me["fields"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|k| k.as_str().map(str::to_owned))
+                        .collect::<Vec<_>>();
+                    if self.selection != selected || settings_changed {
+                        self.preview = None;
+                    }
+                    self.selection = selected;
+                    self.recovery = false;
+                    if self.me["session_only"] == true {
+                        self.note =
+                            "Signed in for this session. Windows couldn’t save the credential."
+                                .into();
+                    }
+                    if self.waiting_privacy {
+                        self.waiting_privacy = false;
+                        s.set_field("profileRemoval", Value::Null);
+                    }
+                    if settings_changed {
+                        self.next_sync = None;
+                    }
+                }
+                Ok(Feedback::Result(value)) => {
+                    self.other = value;
+                    self.image = None;
+                    self.last_lookup = Some(Instant::now());
+                    ctx.request_repaint_after(Duration::from_secs(60));
+                }
+                Ok(Feedback::Picture(image)) => {
+                    self.image = Some(ctx.load_texture(
+                        "String profile",
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    ))
+                }
+                Ok(Feedback::LocalPicture(image)) => {
+                    use base64::Engine as _;
+                    s.set_field(
+                        "localProfilePicture",
+                        base64::engine::general_purpose::STANDARD
+                            .encode(image)
+                            .into(),
+                    );
+                    self.local_loaded = false;
+                }
+                Ok(Feedback::Recovery) => self.recovery = true,
+                Ok(Feedback::Note(note)) => self.note = note.into(),
+                Ok(Feedback::Unchanged) => {}
+                Ok(Feedback::SignedOut) => {
+                    self.me = Value::Null;
+                    self.other = Value::Null;
+                    self.image = None;
+                    self.password.clear();
+                    self.code.clear();
+                    self.selection.clear();
+                    self.recovery = false;
+                    self.preview = None;
+                }
+                Err(error) => self.note = error,
+            }
+        }
+        if self.busy || self.me.is_null() {
+            return;
+        }
+        let now = Instant::now();
+        if self.next_sync.is_some_and(|next| next > now) {
+            return;
+        }
+        let pending = s.field("profileRemoval").clone();
+        if !pending["id"].is_null() && pending["id"] == self.me["id"] {
+            self.waiting_privacy = true;
+            if pending["private"] == true {
+                self.rpc("visibility", json!({"public":false}));
+            } else {
+                self.rpc("revoke", json!({"fields":pending["fields"]}));
+            }
+            self.next_sync = Some(now + Duration::from_secs(300));
+            ctx.request_repaint_after(Duration::from_secs(300));
+            return;
+        }
+        if self.me["publisher"].as_str() != Some(self.device.as_str())
+            || self.selection.is_empty()
+            || self.me["public"] != true
+        {
+            return;
+        }
+        if let Some(sent) = self.me["published_at"].as_i64() {
+            let remaining = sent
+                .saturating_add(86_400)
+                .saturating_sub(chrono::Utc::now().timestamp());
+            if remaining > 0 {
+                let delay = Duration::from_secs(remaining.min(86_400) as u64);
+                self.next_sync = Some(now + delay);
+                ctx.request_repaint_after(delay);
+                return;
+            }
+        }
+        let selected = self.me["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|k| k.as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        let source = summary::Source::capture(s, &selected);
+        self.send(Action::Sync(
+            Box::new(source),
+            selected,
+            self.me["summary"].clone(),
+            self.me["generation"].clone(),
+            self.device.clone(),
+        ));
+        let period = Duration::from_secs(900);
+        self.next_sync = Some(now + period);
+        ctx.request_repaint_after(period);
+    }
+
+    pub fn choose_local(&mut self, path: PathBuf, ctx: &Context) {
+        if let Some(worker) = &self.worker {
+            if !self.busy && worker.send(Action::LocalPicture(path)).is_ok() {
+                self.busy = true;
+            }
+            return;
+        }
+        let (send, result) = unbounded();
+        let ctx = ctx.clone();
+        if std::thread::Builder::new()
+            .name("String profile picture".into())
+            .spawn(move || {
+                let _ = send.send(prepare(&path).map(Feedback::LocalPicture));
+                ctx.request_repaint();
+            })
+            .is_ok()
+        {
+            self.result = Some(result);
+            self.busy = true;
+        }
+    }
+}
+
+fn credential_scope(origin: &str, pilot: Option<&str>) -> String {
+    let Some(pilot) = pilot else {
+        return origin.into();
+    };
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    pilot.hash(&mut hash);
+    format!("{origin} private pilot {:x}", hash.finish())
+}

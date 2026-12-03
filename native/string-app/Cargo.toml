@@ -10,6 +10,9 @@ publish.workspace = true
 name = "String"
 path = "src/main.rs"
 
+[features]
+profile-pilot = []
+
 [dependencies]
 string-core = { path = "../string-core" }
 string-audio = { path = "../string-audio" }
@@ -33,6 +36,10 @@ zip = { version = "*", default-features = false, features = ["deflate"] }
 mimalloc = { version = "0.1", default-features = false }
 rustc-hash = "2"
 crc32fast = "1"
+ureq = { version = "3", features = ["platform-verifier"] }
+base64 = "0.23"
+url = "2"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
 
 [dev-dependencies]
 string-extras = { path = "../string-extras", features = ["test-feed"] }

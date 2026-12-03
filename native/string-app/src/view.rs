@@ -16,6 +16,7 @@ pub enum Overlay {
 }
 #[derive(Default)]
 pub struct Views {
+    pub account: crate::accounts::Account,
     /// "Your week", while it is open.
     pub recap: Option<crate::screens::recap::RecapView>,
     pub lyrics: Option<crate::screens::lyrics::LyricsView>,

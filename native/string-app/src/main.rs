@@ -4,6 +4,7 @@
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod add_work;
+mod accounts;
 pub mod app;
 #[cfg(test)]
 mod checks;
@@ -67,6 +68,10 @@ fn resolved(path: &Path) -> std::io::Result<PathBuf> {
     ))
 }
 impl Args {
+    pub(crate) fn profile_pilot(&self) -> bool {
+        cfg!(feature = "profile-pilot") && self.explicit && self.smoke.is_none()
+    }
+
     fn parse() -> Result<Self, Error> {
         Self::options(std::env::args_os().skip(1))
     }
@@ -142,6 +147,18 @@ impl Args {
         let explicit = root.is_some();
         let default = string_core::data::default_data_dir().ok_or("Missing profile location")?;
         let root = root.unwrap_or_else(|| default.clone());
+        if cfg!(feature = "profile-pilot") && !smoke {
+            if !explicit || quit || add.is_some() {
+                return Err("The private pilot requires --data <disposable directory>.".into());
+            }
+            let actual = resolved(&root)?.to_string_lossy().to_lowercase();
+            let live = resolved(&default)?.to_string_lossy().to_lowercase();
+            let actual = Path::new(&actual);
+            let live = Path::new(&live);
+            if actual.starts_with(live) || live.starts_with(actual) {
+                return Err("The private pilot cannot use the installed String library.".into());
+            }
+        }
         if smoke {
             let out = out.ok_or("Smoke mode requires --out")?;
             if !explicit {

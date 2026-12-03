@@ -11,6 +11,7 @@ pub enum Route {
     Liked,
     Search,
     Stats,
+    Profile,
     Settings,
     Dupes,
     /// One of the Albums page's shelves in full ("shelf/dust").
@@ -60,6 +61,7 @@ impl Route {
             "liked" => Self::Liked,
             "search" => Self::Search,
             "stats" => Self::Stats,
+            "profile" => Self::Profile,
             "settings" => Self::Settings,
             "dupes" => Self::Dupes,
             _ => Self::Home,
@@ -86,6 +88,7 @@ impl Route {
             Self::Liked => "Liked",
             Self::Search => "Search",
             Self::Stats => "Stats",
+            Self::Profile => "Profile",
             Self::Settings => "Settings",
             Self::Dupes => "Dupes",
         }
@@ -125,6 +128,11 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::Route;
+
+    #[test]
+    fn profile_round_trips_through_saved_navigation() {
+        assert_eq!(Route::parse(&Route::Profile.path()), Route::Profile);
+    }
 
     #[test]
     fn a_shelf_route_survives_its_path() {

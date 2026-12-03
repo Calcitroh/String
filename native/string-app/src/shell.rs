@@ -461,17 +461,21 @@ fn topbar(ui: &mut Ui, v: &mut View<'_>) {
             pal().muted,
         );
     }
-    if ui::round_btn(
+    let menu = ui::round_btn(
         ui,
         area(r.right() - 54., y - 16., 32., 32.),
         "gear",
-        "Library settings",
-        v.views.history.current == Route::Settings,
+        "Profile and settings",
+        matches!(v.views.history.current, Route::Profile | Route::Settings),
         false,
         v.tint,
-    )
-    .clicked()
-    {
-        v.go(Route::Settings);
-    }
+    );
+    egui::Popup::menu(&menu).show(|ui| {
+        for (label, route) in [("Profile", Route::Profile), ("Settings", Route::Settings)] {
+            if ui.button(label).clicked() {
+                v.go(route);
+                ui.close();
+            }
+        }
+    });
 }

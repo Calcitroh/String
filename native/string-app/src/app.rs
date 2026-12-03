@@ -111,6 +111,11 @@ impl App {
         adds.attach(ctx);
         theme::install(ctx);
         let now = Instant::now();
+        let account = crate::accounts::Account::new(
+            &args.root,
+            args.smoke.is_some() || (args.explicit && !args.profile_pilot()),
+            args.profile_pilot(),
+        );
         let mut a = Self {
             smoke: args.smoke.clone().map(Smoke::new),
             args,
@@ -120,6 +125,7 @@ impl App {
             adds,
             views: Views {
                 lyrics: Some(lyrics),
+                account,
                 ..Default::default()
             },
             covers: CoverCache::new(ctx),
@@ -322,6 +328,7 @@ impl eframe::App for App {
             lyrics.check_visible(self.views.overlay, self.minimized, s.state.queue.current());
         }
         rt.store.tick(&mut s, st, Instant::now());
+        self.views.account.tick(&mut s, ctx);
         // Songs moved to the Recycle Bin are merged into the copies kept here, which runs while String is minimised
         // too; a close that waited for them goes on once they are. Paths from `--add` are added here too, so a
         // helper's songs come in while String is minimised.
