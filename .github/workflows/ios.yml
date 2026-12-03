@@ -28,3 +28,12 @@ jobs:
       - run: >
           xcodebuild test -project ios/StringPhone.xcodeproj -scheme StringPhone
           -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath ios/build
+      - run: >
+          ios/ci/screenshots.sh ios/build/Build/Products/Debug-iphonesimulator/StringPhone.app
+          ios/build/screenshots "${{ steps.sim.outputs.udid }}"
+      # Only unsigned simulator pictures are kept: anyone can download a public repository's artifacts.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: ios/build/screenshots
+          retention-days: 7
