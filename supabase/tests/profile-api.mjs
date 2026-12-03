@@ -10,6 +10,10 @@ for await (const chunk of process.stdin) input += chunk;
 const local = JSON.parse(input);
 const url = new URL(local.API_URL);
 assert.equal(url.hostname, "127.0.0.1");
+const config = await readFile(new URL("../config.toml", import.meta.url), "utf8");
+const project = config.match(/^project_id\s*=\s*"([a-z0-9-]+)"\s*$/m)?.[1];
+assert.ok(project, "local project ID is required");
+const database = `supabase_db_${project}`;
 const created = [];
 const password = randomUUID();
 const send = async (path, { token, body, method = "POST", admin = false, type = "application/json" } = {}) => {
@@ -30,7 +34,7 @@ async function member() {
   const user = await (await expect(200,send("/auth/v1/admin/users",{admin:true,body:{email,password,email_confirm:true}}))).json();
   created.push(user.id);
   assert.match(user.id,/^[0-9a-f-]{36}$/);
-  execFileSync("docker",["exec","supabase_db_string-profiles-local","psql","-U","postgres","-q","-c",
+  execFileSync("docker",["exec",database,"psql","-U","postgres","-q","-c",
     `insert into string_private.pilot_members values ('${user.id}');`]);
   const session = await (await expect(200,send("/auth/v1/token?grant_type=password",{body:{email,password}}))).json();
   return { id:user.id,email,token:session.access_token };
@@ -48,15 +52,17 @@ function totp(secret) {
 async function moderator() {
   const who=await member();
   assert.match(who.id,/^[0-9a-f-]{36}$/);
-  execFileSync("docker",["exec","supabase_db_string-profiles-local","psql","-U","postgres","-q","-c",
+  execFileSync("docker",["exec",database,"psql","-U","postgres","-q","-c",
     `insert into string_private.mods values ('${who.id}');`]);
-  await expect(200,rpc(who,"self"));
   await expect(403,rpc(who,"mod_queue"));
   const factor=await (await expect(200,send("/auth/v1/factors",{token:who.token,body:{factor_type:"totp"}}))).json();
   const challenge=await (await expect(200,send(`/auth/v1/factors/${factor.id}/challenge`,{token:who.token,body:{}}))).json();
   const raised=await (await expect(200,send(`/auth/v1/factors/${factor.id}/verify`,{
     token:who.token,body:{challenge_id:challenge.id,code:totp(factor.totp.secret)},
   }))).json();
+  const passwordOnly=await (await expect(200,send("/auth/v1/token?grant_type=password",{body:{email:who.email,password}}))).json();
+  await expect(403,rpc({token:passwordOnly.access_token},"self"));
+  await expect(403,send("/functions/v1/profile-media?op=delete",{token:passwordOnly.access_token,body:{password}}));
   return {...who,token:raised.access_token};
 }
 async function mailCode(email, kind) {
@@ -83,14 +89,20 @@ try {
   await expect(200,rpc(b,"self"));
   await expect(200,rpc(a,"handle",{handle:"CopperBand"}));
   await expect(404,rpc(b,"find",{handle:"copperband"}));
+  assert.equal(execFileSync("docker",["exec",database,"psql","-U","postgres","-Atqc",
+    `select hits from string_private.rate where owner='${b.id}' and operation='read'`],{encoding:"utf8"}).trim(),"1");
   await expect(200,rpc(a,"visibility",{public:true}));
   assert.equal((await (await expect(200,rpc(b,"find",{handle:"copperband"}))).json()).handle,"CopperBand");
   await expect(403,rpc(b,"mod_queue"));
   await expect(401,send("/functions/v1/profile-media?op=avatar",{body:{}}));
-  const avatar=await readFile(process.argv[2]);
+  const fixture=await readFile(process.argv[2]);
+  const comment=Buffer.from("String fixture camera note", "ascii");
+  const avatar=Buffer.concat([fixture.subarray(0,2),Buffer.from([0xff,0xfe,0,comment.length+2]),comment,fixture.subarray(2)]);
   const picture=await (await expect(200,send("/functions/v1/profile-media?op=avatar",{token:a.token,body:avatar,type:"image/jpeg"}))).json();
   const image=`/functions/v1/profile-media?op=image&owner=${a.id}&revision=${picture.revision}`;
-  assert.ok((await (await expect(200,send(image,{token:a.token,method:"GET"}))).arrayBuffer()).byteLength<=65536);
+  const preview=Buffer.from(await (await expect(200,send(image,{token:a.token,method:"GET"}))).arrayBuffer());
+  assert.ok(preview.length<=65536);
+  assert.ok(!preview.includes(comment), "photo metadata is discarded");
   await expect(404,send(image,{token:b.token,method:"GET"}));
   const mod=await moderator();
   const queue=await (await expect(200,rpc(mod,"mod_queue"))).json();
@@ -104,13 +116,31 @@ try {
   assert.ok(reports.some((entry)=>entry.target===a.id && entry.reason==="other"));
   await expect(403,send("/functions/v1/profile-media?op=maintenance",{token:b.token,body:{}}));
   await expect(200,send("/functions/v1/profile-media?op=maintenance",{token:mod.token,body:{}}));
+  await expect(200,send("/functions/v1/profile-media?op=delete",{token:b.token,body:{password}}));
+  await expect(403,rpc(b,"self"));
+  await expect(200,rpc(mod,"self"));
   await expect(400,send("/functions/v1/profile-media?op=avatar",{token:a.token,body:Buffer.from("broken"),type:"image/jpeg"}));
   await expect(200,send("/functions/v1/profile-media?op=remove_avatar",{token:a.token,body:{}}));
   await expect(404,send(image,{token:a.token,method:"GET"}));
   await expect(403,send("/functions/v1/profile-media?op=delete",{token:a.token,body:{password:"DifferentPassword"}}));
-  await expect(200,send("/functions/v1/profile-media?op=delete",{token:a.token,body:{password}}));
+  // Seed a second page of historical objects beneath this disposable owner.
+  // Account erasure must finish Storage cleanup before dropping its Auth row.
+  const storage = "/storage/v1/object";
+  for (let first=0; first<101; first+=10) {
+    const count=Math.min(10,101-first);
+    await Promise.all(Array.from({length:count},()=>expect(200,send(`${storage}/string-avatars/${a.id}/${randomUUID()}.jpg`,
+      {admin:true,type:"image/jpeg",body:fixture}))));
+  }
+  await expect(200,send("/rest/v1/rpc/string_media",{admin:true,body:{actor:a.id,op:"delete",args:{aal:"aal1"}}}));
+  const fresh=await (await expect(200,send("/auth/v1/token?grant_type=password",{body:{email:a.email,password}}))).json();
+  const resumed=await (await expect(200,rpc({token:fresh.access_token},"self"))).json();
+  assert.deepEqual(Object.keys(resumed).sort(),["generation","id","state"]);
+  assert.equal(resumed.state,"deleting");
+  await expect(200,send("/functions/v1/profile-media?op=delete",{token:fresh.access_token,body:{password}}));
+  const files=await (await expect(200,send(`${storage}/list/string-avatars`,{admin:true,body:{prefix:a.id,limit:100}}))).json();
+  assert.deepEqual(files,[]);
   await expect(403,rpc(a,"self"));
-  await expect(404,rpc(b,"find",{handle:"copperband"}));
+  await expect(404,rpc(mod,"find",{handle:"copperband"}));
   const email=`${randomUUID()}@example.test`;
   const signup=await (await expect(200,send("/auth/v1/signup",{body:{email,password}}))).json();
   created.push(signup.id ?? signup.user?.id);
