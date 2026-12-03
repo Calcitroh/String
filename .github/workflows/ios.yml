@@ -1,0 +1,30 @@
+# String for iPhone: builds and tests the app on GitHub's Macs. Runs only for the iphone branch and by hand, with no
+# secrets: nothing here signs the app.
+name: iPhone
+on:
+  push:
+    branches: [iphone]
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@v4
+      - run: xcodebuild -version
+      - run: brew install xcodegen
+      - run: xcodegen generate
+        working-directory: ios
+      - id: sim
+        run: echo "udid=$(ios/ci/pick-simulator.sh)" >> "$GITHUB_OUTPUT"
+      - run: >
+          xcodebuild test -project ios/StringPhone.xcodeproj -scheme StringPhone
+          -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath ios/build

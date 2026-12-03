@@ -10,6 +10,12 @@ test-runs/
 CLAUDE.md
 CLAUDE.local.md
 
+# String for iPhone: the Xcode project and its Info.plist are made on the build machine
+ios/*.xcodeproj/
+ios/String/Info.plist
+ios/Config/Local.xcconfig
+ios/build/
+
 # a cover server deployed from tools\cover-server keeps its own settings
 tools/cover-server/wrangler.toml
 tools/cover-server/.wrangler/

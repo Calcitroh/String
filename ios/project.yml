@@ -1,0 +1,58 @@
+# String for iPhone. XcodeGen makes StringPhone.xcodeproj from this file on the build machine; the project itself is
+# never committed. The target is StringPhone (a module named String would hide Swift's String type); the home screen
+# shows "String".
+name: StringPhone
+options:
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+targets:
+  StringPhone:
+    type: application
+    platform: iOS
+    sources:
+      - path: String
+    settings:
+      base:
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+    info:
+      path: String/Info.plist
+      properties:
+        CFBundleDisplayName: String
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIUserInterfaceStyle: Dark
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+  StringPhoneTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: StringTests
+    dependencies:
+      - target: StringPhone
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: $(STRING_BUNDLE_ID).tests
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+schemes:
+  StringPhone:
+    build:
+      targets:
+        StringPhone: all
+        StringPhoneTests: [test]
+    test:
+      targets:
+        - StringPhoneTests

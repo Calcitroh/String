@@ -1,0 +1,17 @@
+// Settings every build of String for iPhone shares. A build that signs for TestFlight writes Local.xcconfig (never
+// committed) to set its own bundle id and team.
+SWIFT_VERSION = 6.0
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+IPHONEOS_DEPLOYMENT_TARGET = 26.0
+TARGETED_DEVICE_FAMILY = 1
+
+STRING_BUNDLE_ID = app.string.phone.dev
+PRODUCT_BUNDLE_IDENTIFIER = $(STRING_BUNDLE_ID)
+
+// Simulator builds are signed to run locally only: no Apple account needed.
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"
