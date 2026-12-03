@@ -81,7 +81,9 @@ fn path_string(path: &Path) -> io::Result<Cow<'_, str>> {
         "path is not Unicode",
     ))
 }
-fn key_text(path: &Path) -> Cow<'_, str> {
+/// The filename spelling used in a profile. On Windows, `native_path` restores
+/// the exact UTF-16 filename, including isolated surrogate code units.
+pub fn saved_path(path: &Path) -> Cow<'_, str> {
     path_string(path).unwrap_or_else(|_| path.to_string_lossy())
 }
 // Folder and loose-file selections can come from either the profile or the OS.
@@ -96,7 +98,7 @@ fn scan_input(path: &Path) -> Cow<'_, Path> {
 fn child(path: &Path, name: &str) -> PathBuf {
     native_path(&format!(
         "{}\\{}",
-        key_text(path).trim_end_matches(['\\', '/']),
+        saved_path(path).trim_end_matches(['\\', '/']),
         name
     ))
 }
@@ -245,7 +247,7 @@ impl Listing {
         Ok(())
     }
     fn inaccessible(&mut self, path: &Path, error: io::Error) {
-        self.unread.push(track_id(&key_text(path)));
+        self.unread.push(track_id(&saved_path(path)));
         self.issues.push(Issue {
             path: path.into(),
             error,
@@ -314,10 +316,10 @@ impl Library {
         let mut dirs: Vec<_> = roots.iter().map(|root| (root.clone(), vec![], None)).collect();
         for depth in 0..=MAX_DEPTH {
             dirs.retain(|(p, _, target): &(PathBuf, Vec<PathBuf>, Option<PathBuf>)| {
-                seen.insert(track_id(&key_text(p)))
+                seen.insert(track_id(&saved_path(p)))
                     && target
                         .as_ref()
-                        .is_none_or(|t| followed.insert(track_id(&key_text(t))))
+                        .is_none_or(|t| followed.insert(track_id(&saved_path(t))))
             });
             if dirs.is_empty() {
                 break;
@@ -329,7 +331,7 @@ impl Library {
             let mut next = vec![];
             for ((root, _, _), l) in dirs.iter().zip(batch) {
                 covers.insert(
-                    track_id(key_text(root).trim_end_matches(['\\', '/'])),
+                    track_id(saved_path(root).trim_end_matches(['\\', '/'])),
                     l.cover,
                 );
                 next.extend(l.dirs);
@@ -353,7 +355,7 @@ impl Library {
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => {
-                    keep.insert(track_id(&key_text(path)));
+                    keep.insert(track_id(&saved_path(path)));
                     report.issues.push(Issue {
                         path: path.to_owned(),
                         error,

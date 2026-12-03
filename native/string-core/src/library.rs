@@ -2,7 +2,7 @@
 
 mod scan;
 mod song_files;
-pub use scan::{is_song_name, scan_enters};
+pub use scan::{is_song_name, saved_path, scan_enters};
 use crate::{
     Fields,
     state::State,
@@ -58,18 +58,11 @@ impl Track {
     /// name itself before dropping it, including loose files passed in as native wide paths.
     #[cfg(windows)]
     fn selected_wide_path_exists(&self, roots: &[PathBuf], loose: &[PathBuf]) -> bool {
-        use crate::data::text;
-        use std::os::windows::ffi::OsStrExt;
         if !self.path.contains('\0') {
             return false;
         }
         let id = self.id();
-        let key = |p: &PathBuf| match p.to_str() {
-            Some(s) => track_id(s),
-            None => track_id(&text::from_units(
-                &p.as_os_str().encode_wide().collect::<Vec<_>>(),
-            )),
-        };
+        let key = |p: &PathBuf| track_id(&saved_path(p));
         if !loose.iter().any(|p| key(p) == id)
             && !roots.iter().any(|p| {
                 id.strip_prefix(key(p).trim_end_matches(['\\', '/']))

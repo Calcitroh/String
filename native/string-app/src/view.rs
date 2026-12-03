@@ -131,10 +131,7 @@ impl View<'_> {
         }
     }
     pub fn jump(&mut self, i: usize) {
-        if self.s.state.queue.jump(i, &self.s.models.catalog) {
-            self.s.state_dirty = true;
-            self.s.load_current(self.player, true, 0.);
-        }
+        self.s.jump(self.player, i);
     }
     pub fn like_current(&mut self) {
         if let Some(id) = self.s.state.queue.current().map(str::to_owned) {

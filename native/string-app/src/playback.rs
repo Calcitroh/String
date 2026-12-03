@@ -15,7 +15,7 @@ use std::{
 use string_audio::{Config, Event, Host, LoopRange, Player, Status, Track};
 use string_core::{
     data::{DataFolder, Document, SpotifyHistory},
-    library::Library,
+    library::{Library, saved_path, track_id},
     queue::{AdvancePlan, NextAction, PlaybackOptions},
     state::State,
     stats::{Listening, Track as CountedTrack},
@@ -556,8 +556,26 @@ impl Session {
             p.stop()
         }
     }
+    /// A failed file stays out of automatic advances. Choosing that song again
+    /// gives the decoder a fresh attempt (a drive may have been reconnected).
+    fn allow_retry(&mut self, id: &str) -> bool {
+        if let Some(song) = self.models.catalog.tracks.get_mut(id)
+            && !song.hidden
+            && self.failed.remove(id)
+        {
+            song.unplayable = false;
+            return true;
+        }
+        false
+    }
+
     /// Play these songs from `index`; false when none of them can play, and nothing changed.
     pub fn play_ids(&mut self, p: &impl Transport, ids: &[String], index: isize, ctx: Value) -> bool {
+        if let Ok(i) = usize::try_from(index)
+            && let Some(id) = ids.get(i)
+        {
+            self.allow_retry(id);
+        }
         let started = self.state.play_ids(
             ids,
             index,
@@ -571,6 +589,16 @@ impl Session {
         }
         started
     }
+    pub fn jump(&mut self, p: &impl Transport, i: usize) {
+        if let Some(item) = self.state.queue.items().get(i) {
+            let id = item.id.clone();
+            self.allow_retry(&id);
+        }
+        if self.state.queue.jump(i, &self.models.catalog) {
+            self.state_dirty = true;
+            self.load_current(p, true, 0.);
+        }
+    }
     pub fn toggle(&mut self, p: &impl Transport) {
         if self.active != 0 && self.current().is_some() {
             p.toggle()
@@ -579,7 +607,12 @@ impl Session {
         }
     }
     pub fn resume(&mut self, p: &impl Transport) {
-        if self.current().is_some() {
+        if self.active_failed
+            && let Some(id) = self.state.queue.current().map(str::to_owned)
+            && self.allow_retry(&id)
+        {
+            self.load_current(p, true, self.state.queue.pos());
+        } else if self.current().is_some() {
             if p.status().key == Some(self.active) {
                 p.play()
             } else {
@@ -992,7 +1025,7 @@ impl Host for QueueHost {
                     s.active_failed = true;
                     s.was_playing = false;
                 }
-                let id = string_core::library::track_id(&track.path.to_string_lossy());
+                let id = track_id(&saved_path(&track.path));
                 s.failed.insert(id.clone());
                 if let Some(row) = s.models.catalog.tracks.get_mut(&id) {
                     row.unplayable = true
@@ -1449,6 +1482,56 @@ mod player_tests {
         assert_eq!(s.failed.len(), 5);
         assert!(!player.status().playing);
         assert!(s.current().is_none());
+    }
+
+    #[test]
+    fn a_restored_song_can_be_selected_or_resumed_without_restarting() {
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+
+        for action in ["song", "queue", "resume"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(OsString::from_wide(&[0xd800])).with_extension("wav");
+            let sibling = dir.path().join("\u{fffd}.wav");
+            write_song(&sibling, 8);
+            let name = saved_path(&path);
+            let other = saved_path(&sibling);
+            let id = track_id(&name);
+            let mut s = session(&[&name, &other]);
+            select(&mut s, &[&id], 0);
+            s.set_setting("autoplay", false.into());
+            let shared = Arc::new(Mutex::new(s));
+            let host = QueueHost {
+                session: shared.clone(),
+                ctx: Context::default(),
+            };
+            let player = std::cell::RefCell::new(OfflinePlayer::new(8000, Config::default(), host));
+            let transport = Deferred {
+                player: &player,
+                cmds: Default::default(),
+            };
+            shared.lock().unwrap().load_current(&transport, true, 0.);
+            transport.apply();
+            player.borrow_mut().render_secs(0.1);
+            let mut s = shared.lock().unwrap();
+            assert!(s.failed.contains(&id), "the missing file failed");
+            assert!(!s.models.catalog.tracks[&track_id(&other)].unplayable);
+            s.rebuild();
+            assert!(s.models.catalog.tracks[&id].unplayable, "automatic skips remain active");
+            write_song(&path, 8);
+            match action {
+                "song" => assert!(s.play_ids(&transport, std::slice::from_ref(&id), 0, Value::Null)),
+                "queue" => s.jump(&transport, 0),
+                _ => s.toggle(&transport),
+            }
+            drop(s);
+            transport.apply();
+            player.borrow_mut().render_secs(0.5);
+            let status = player.borrow().status();
+            let s = shared.lock().unwrap();
+            assert!(status.playing, "{action}");
+            assert_eq!(s.bar_song(status).unwrap().id, id, "{action}");
+            assert!(!s.failed.contains(&id));
+        }
     }
 
     fn write_song(path: &std::path::Path, seconds: u32) {
