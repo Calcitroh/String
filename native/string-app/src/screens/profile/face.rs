@@ -107,6 +107,10 @@ pub fn endless_summary(summary: &Value) -> Value {
 /// it's in view.
 fn endless_loop(p: &Painter, r: Rect, tint: Tint) {
     use std::f32::consts::TAU;
+    // Scrolled out of view, it neither draws nor asks for frames.
+    if !p.clip_rect().intersects(r.expand(10.)) {
+        return;
+    }
     let ctx = p.ctx();
     ctx.request_repaint();
     // A lemniscate is four times as wide as it is tall at its fullest, near enough: fit it to the space.
@@ -309,15 +313,34 @@ fn side_caption(tracks: &[Track<'_>]) -> String {
     }
 }
 
-/// The diamond and words that say where a profile stands: lit when other listeners can see it.
-fn standing(p: &Painter, at: Pos2, who: &Identity<'_>, width: f32, tint: Tint) {
-    let (label, lit) = match who.standing {
+/// Painted words, given to screen readers as text: what `r`'s drawing says.
+fn speak(resp: &egui::Response, text: &str) {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+}
+
+/// A listening time in words: a duration, or "endless".
+fn spoken(minutes: u64) -> String {
+    if minutes == ENDLESS {
+        "endless".into()
+    } else {
+        duration(minutes)
+    }
+}
+
+/// Where a profile stands, and whether that is lit (other listeners can see it).
+fn standing_label(standing: &Standing) -> (&'static str, bool) {
+    match standing {
         Standing::Public => ("Public profile", true),
         Standing::Private => ("Private profile", false),
         Standing::Local => ("Local profile", false),
         Standing::Demo => ("Demo listener", true),
         Standing::Preview => ("Visitor preview", true),
-    };
+    }
+}
+
+/// The diamond and words that say where a profile stands: lit when other listeners can see it.
+fn standing(p: &Painter, at: Pos2, who: &Identity<'_>, width: f32, tint: Tint) {
+    let (label, lit) = standing_label(&who.standing);
     let d = 3.6;
     let c = at + vec2(d, 0.);
     let diamond = vec![
@@ -383,7 +406,14 @@ pub fn hero<R>(
     actions: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     let w = ui.available_width();
-    let wide = w >= 780.;
+    // Side by side only while the buttons under the name fit beside the record (their width as last drawn).
+    let actions_id = Id::unique((
+        "profile hero actions",
+        who.name,
+        std::mem::discriminant(&who.standing),
+    ));
+    let needed: f32 = ui.data(|d| d.get_temp(actions_id)).unwrap_or(0.);
+    let wide = w >= 780. && w - (236. * (1. + 0.46 * 1.42) + 52.) >= needed;
     let s = if wide { 236. } else { 184. };
     let rr = s * 0.46;
     let reach = s + rr * 1.42;
@@ -394,7 +424,18 @@ pub fn hero<R>(
     } else {
         s + caption_h + 10. + block
     };
-    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    {
+        let (where_, _) = standing_label(&who.standing);
+        let mut said = format!("{}. {where_}", who.name);
+        if !who.note.is_empty() {
+            said += &format!(", {}", who.note);
+        }
+        if let Some(total) = who.total {
+            said += &format!(". Listened {} on String", spoken(total));
+        }
+        speak(&resp, &said);
+    }
     let p = ui
         .painter()
         .with_clip_rect(rect.expand2(vec2(30., 40.)).intersect(ui.clip_rect()));
@@ -478,7 +519,13 @@ pub fn hero<R>(
             .layout(Layout::left_to_right(Align::Center)),
     );
     child.spacing_mut().item_spacing.x = 8.;
-    actions(&mut child)
+    let out = actions(&mut child);
+    let used = child.min_rect().width().max(0.);
+    if (used - needed).abs() > 0.5 {
+        ctx.data_mut(|d| d.insert_temp(actions_id, used));
+        ctx.request_repaint();
+    }
+    out
 }
 
 /// A button that stays lit while what it opens is open.
@@ -574,6 +621,12 @@ pub fn tracklist(ui: &mut Ui, tracks: &[Track<'_>], tint: Tint, link: bool) {
             ),
             vec2(cw, ROW),
         );
+        let row_id = ui.scope_id().with(("profile track", i));
+        let mut said = format!("A{}: {}, {}", i + 1, track.title, track.detail);
+        if let Some(m) = track.minutes {
+            said += &format!(", {}", spoken(m));
+        }
+        speak(&ui.interact(r, row_id, Sense::hover()), &said);
         let hot = ui.rect_contains_pointer(r);
         if hot {
             hovered = Some(i);
@@ -705,6 +758,22 @@ pub fn statistics(
     show_total: bool,
     own: bool,
 ) {
+    // The sharing preview and what's shared now are drawn on one page with different fields: each keeps its own
+    // panel heights, or the two would overwrite each other's and redraw every frame.
+    ui.push_id(("profile statistics", link, show_total, own), |ui| {
+        statistics_in(ui, summary, tracks, tint, link, show_total, own)
+    });
+}
+
+fn statistics_in(
+    ui: &mut Ui,
+    summary: &Value,
+    tracks: &[Track<'_>],
+    tint: Tint,
+    link: bool,
+    show_total: bool,
+    own: bool,
+) {
     let periods = summary["periods"]
         .as_array()
         .filter(|values| values.len() == 3);
@@ -751,7 +820,8 @@ pub fn statistics(
 fn listening_time(ui: &mut Ui, periods: Option<&Vec<Value>>, total: Option<u64>, tint: Tint) {
     panel::panel_h(ui, "Listening time", "on String", tint);
     if let Some(total) = total {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
+        speak(&resp, &format!("{} in all", spoken(total)));
         let p = ui.painter();
         let fw = if total == ENDLESS {
             endless_loop(
@@ -782,6 +852,22 @@ fn listening_time(ui: &mut Ui, periods: Option<&Vec<Value>>, total: Option<u64>,
         return;
     };
     let max = periods.iter().filter_map(Value::as_u64).max().unwrap_or(0);
+    // Every bar ends where the widest figure begins, so the bars' lengths compare only their times.
+    const ENDLESS_W: f32 = 34.;
+    let figure_w = periods
+        .iter()
+        .filter_map(Value::as_u64)
+        .map(|m| {
+            if m == ENDLESS {
+                ENDLESS_W
+            } else {
+                ui.painter()
+                    .layout_no_wrap(duration(m), font("Mono", 12.), pal().secondary)
+                    .size()
+                    .x
+            }
+        })
+        .fold(0., f32::max);
     for (label, minutes) in ["This week", "This month", "This year"]
         .into_iter()
         .zip(periods)
@@ -789,7 +875,8 @@ fn listening_time(ui: &mut Ui, periods: Option<&Vec<Value>>, total: Option<u64>,
         let Some(minutes) = minutes.as_u64() else {
             continue;
         };
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::hover());
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::hover());
+        speak(&resp, &format!("{label}: {}", spoken(minutes)));
         let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
         p.text(
             pos2(r.left() + 8., r.center().y),
@@ -798,13 +885,12 @@ fn listening_time(ui: &mut Ui, periods: Option<&Vec<Value>>, total: Option<u64>,
             font("UI", 13.5),
             pal().secondary,
         );
-        let end = if minutes == ENDLESS {
+        if minutes == ENDLESS {
             let figure = Rect::from_min_max(
-                pos2(r.right() - 8. - 34., r.center().y - 7.),
+                pos2(r.right() - 8. - ENDLESS_W, r.center().y - 7.),
                 pos2(r.right() - 8., r.center().y + 7.),
             );
             endless_loop(&p, figure, tint);
-            figure.left() - 16.
         } else {
             p.text(
                 pos2(r.right() - 8., r.center().y),
@@ -812,10 +898,9 @@ fn listening_time(ui: &mut Ui, periods: Option<&Vec<Value>>, total: Option<u64>,
                 duration(minutes),
                 font("Mono", 12.),
                 pal().secondary,
-            )
-            .left()
-                - 16.
-        };
+            );
+        }
+        let end = r.right() - 8. - figure_w - 16.;
         let start = r.left() + 112.;
         if end > start + 20. {
             bar(
@@ -835,7 +920,13 @@ fn listening_time(ui: &mut Ui, periods: Option<&Vec<Value>>, total: Option<u64>,
 fn library_counts(ui: &mut Ui, library: &[Value], tint: Tint, own: bool) {
     let whose = if own { "on your PC" } else { "on their PC" };
     panel::panel_h(ui, "Library", whose, tint);
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 70.), Sense::hover());
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 70.), Sense::hover());
+    let counts: Vec<String> = ["songs", "albums", "artists"]
+        .into_iter()
+        .zip(library)
+        .filter_map(|(label, n)| Some(format!("{} {label}", n.as_u64()?)))
+        .collect();
+    speak(&resp, &format!("Library {whose}: {}", counts.join(", ")));
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
     let cw = r.width() / 3.;
     for (i, (label, count)) in ["songs", "albums", "artists"]
@@ -854,11 +945,30 @@ fn library_counts(ui: &mut Ui, library: &[Value], tint: Tint, own: bool) {
                 (1., pal().hair),
             );
         }
-        p.text(
+        // A count too wide for its third is set smaller, never over its neighbour.
+        let room = (r.left() + cw * (i + 1) as f32 - 8. - x).max(1.);
+        let text = crate::screens::settings::num(count);
+        let natural = p
+            .layout_no_wrap(text.clone(), font("Strong", 26.), pal().text)
+            .size()
+            .x;
+        let size = if natural <= room {
+            26.
+        } else {
+            (26. * room / natural).max(11.)
+        };
+        p.with_clip_rect(
+            Rect::from_x_y_ranges(
+                r.left() + cw * i as f32..=r.left() + cw * (i + 1) as f32,
+                r.y_range(),
+            )
+            .intersect(p.clip_rect()),
+        )
+        .text(
             pos2(x, r.top() + 24.),
             Align2::LEFT_CENTER,
-            crate::screens::settings::num(count),
-            font("Strong", 26.),
+            text,
+            font("Strong", size),
             pal().text,
         );
         let name = caps(&p, label, "HUD", 10., 0.2);
@@ -877,7 +987,14 @@ fn ranked(ui: &mut Ui, title: &str, rows: &[Value], tint: Tint) {
         .collect();
     for (i, (name, detail)) in named.iter().enumerate() {
         let h = if detail.is_some() { 48. } else { 38. };
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        speak(
+            &resp,
+            &match detail {
+                Some(detail) => format!("{}. {name}, {detail}", i + 1),
+                None => format!("{}. {name}", i + 1),
+            },
+        );
         let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
         p.text(
             pos2(r.left() + 8., r.center().y),

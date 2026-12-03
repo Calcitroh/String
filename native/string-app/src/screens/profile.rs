@@ -39,25 +39,33 @@ pub struct ProfileView {
     hero_seen: Option<(Route, f64)>,
     /// The profile page the account's note came up on (see `tie_note`).
     note_on: Option<Route>,
+    /// The sign-in box was drawn last frame and says the account's note itself, beside its buttons: the page's top
+    /// line, out of view below a small window's sleeve, then stays quiet.
+    status_in_form: bool,
 }
 
 /// The account's note (an error, a word on what just happened) belongs to the profile page it came up on: going to
 /// another page, the My profile / People switch included, clears it, so "Profile or picture unavailable." from a
 /// search doesn't follow you to your own profile. A note that comes in while another screen is open waits for the
-/// first profile page you open. Run once a frame, after the account's results are in.
-pub fn tie_note(account: &mut crate::accounts::Account, view: &mut ProfileView, current: &Route) {
+/// first profile page you open. `visible` is the page in view: none while Record or Lyrics covers it, which counts as
+/// another screen. Run once a frame, after the account's results are in.
+pub fn tie_note(
+    account: &mut crate::accounts::Account,
+    view: &mut ProfileView,
+    visible: Option<&Route>,
+) {
     if account.note.is_empty() {
         view.note_on = None;
         return;
     }
-    match &view.note_on {
-        Some(on) if on != current => {
+    match (&view.note_on, visible) {
+        (Some(on), Some(current)) if on == current => {}
+        (Some(_), _) => {
             account.note.clear();
             view.note_on = None;
         }
-        Some(_) => {}
-        None if is_profile_page(current) => view.note_on = Some(current.clone()),
-        None => {}
+        (None, Some(current)) if is_profile_page(current) => view.note_on = Some(current.clone()),
+        (None, _) => {}
     }
 }
 
@@ -113,7 +121,9 @@ fn page(ui: &mut Ui, v: &mut View<'_>) {
     let route = v.views.history.current.clone();
     let own = matches!(route, Route::Profile | Route::ProfilePreview);
     header(ui, v, &route, own);
-    status(ui, &v.views.account, v.tint);
+    if !std::mem::take(&mut v.views.profile.status_in_form) {
+        status(ui, &v.views.account, v.tint);
+    }
     if v.views.account.deletion_only() {
         restricted(ui, v);
         return;
@@ -634,13 +644,14 @@ fn offline_and_auth(ui: &mut Ui, v: &mut View<'_>) {
     if !a.enabled {
         return;
     }
+    let in_form = &mut v.views.profile.status_in_form;
     let busy = a.busy;
     form_panel(ui, |ui| {
         panel::panel_h(ui, "Online profile", "optional · private by default", tint);
         if a.worker.is_none() {
             say(
                 ui,
-                "Share a username, a picture and the listening stats you pick with other String listeners. Invite-only for now: your music and play history stay on this PC.",
+                "Share a username, a picture and the listening stats you pick with other String listeners. Your music and play history stay on this PC.",
             );
             if buttons(ui, |ui| {
                 Btn::new("Online accounts", tint)
@@ -703,6 +714,11 @@ fn offline_and_auth(ui: &mut Ui, v: &mut View<'_>) {
                 form(ui, a, tint);
             }
         });
+        *in_form = true;
+        if !a.note.is_empty() || a.busy {
+            ui.add_space(14.);
+            status(ui, a, tint);
+        }
     });
 }
 
@@ -942,7 +958,8 @@ fn person_row(
 }
 
 fn public_profile(ui: &mut Ui, v: &mut View<'_>, handle: &str) {
-    face::unlight(ui.ctx());
+    // The lit band stays as the tracklist below last set it: forgetting it here would make the tracklist set it
+    // again, and ask for another frame, every frame the pointer rests on a song.
     back(ui, v, "People", Route::People);
     let tint = v.tint;
     let a = &mut v.views.account;
@@ -1418,6 +1435,7 @@ fn sharing_panel(ui: &mut Ui, v: &mut View<'_>) {
 pub fn menu_row(ui: &mut Ui, icon: &str, label: &str, tint: Tint) -> bool {
     let w = ui.available_width().clamp(180., 260.);
     let (r, res) = ui.allocate_exact_size(vec2(w, 34.), Sense::click());
+    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let hot = res.hovered() || res.has_focus();
     let p = ui.painter();
     if hot {
@@ -1473,30 +1491,52 @@ mod tests {
     fn a_search_note_is_gone_once_you_switch_to_your_profile() {
         let (mut a, mut view) = note("Profile or picture unavailable.");
         let search = Route::PublicProfile("nobody_here".into());
-        tie_note(&mut a, &mut view, &search);
-        tie_note(&mut a, &mut view, &search);
-        assert_eq!(a.note, "Profile or picture unavailable.", "it stays while you are on its page");
-        tie_note(&mut a, &mut view, &Route::Profile);
+        tie_note(&mut a, &mut view, Some(&search));
+        tie_note(&mut a, &mut view, Some(&search));
+        assert_eq!(
+            a.note, "Profile or picture unavailable.",
+            "it stays while you are on its page"
+        );
+        tie_note(&mut a, &mut view, Some(&Route::Profile));
         assert!(a.note.is_empty());
     }
 
     #[test]
     fn a_note_goes_when_you_leave_for_another_screen_and_come_back() {
         let (mut a, mut view) = note("No profiles match that username.");
-        tie_note(&mut a, &mut view, &Route::People);
-        tie_note(&mut a, &mut view, &Route::Songs);
-        tie_note(&mut a, &mut view, &Route::People);
+        tie_note(&mut a, &mut view, Some(&Route::People));
+        tie_note(&mut a, &mut view, Some(&Route::Songs));
+        tie_note(&mut a, &mut view, Some(&Route::People));
         assert!(a.note.is_empty());
+    }
+
+    #[test]
+    fn record_or_lyrics_over_the_page_counts_as_another_screen() {
+        let (mut a, mut view) = note("Profile or picture unavailable.");
+        tie_note(&mut a, &mut view, Some(&Route::People));
+        tie_note(&mut a, &mut view, None);
+        tie_note(&mut a, &mut view, Some(&Route::People));
+        assert!(a.note.is_empty(), "gone once Record covered the page");
+
+        let (mut a, mut view) = note("String accounts are temporarily unavailable.");
+        tie_note(&mut a, &mut view, None);
+        tie_note(&mut a, &mut view, None);
+        assert_eq!(a.note, "String accounts are temporarily unavailable.");
+        tie_note(&mut a, &mut view, Some(&Route::People));
+        assert_eq!(
+            a.note, "String accounts are temporarily unavailable.",
+            "shown once a page is in view"
+        );
     }
 
     #[test]
     fn a_note_from_elsewhere_waits_for_the_first_profile_page() {
         let (mut a, mut view) = note("String accounts are temporarily unavailable.");
-        tie_note(&mut a, &mut view, &Route::Home);
-        tie_note(&mut a, &mut view, &Route::Songs);
-        tie_note(&mut a, &mut view, &Route::Profile);
+        tie_note(&mut a, &mut view, Some(&Route::Home));
+        tie_note(&mut a, &mut view, Some(&Route::Songs));
+        tie_note(&mut a, &mut view, Some(&Route::Profile));
         assert_eq!(a.note, "String accounts are temporarily unavailable.");
-        tie_note(&mut a, &mut view, &Route::People);
+        tie_note(&mut a, &mut view, Some(&Route::People));
         assert!(a.note.is_empty());
     }
 
@@ -1506,23 +1546,31 @@ mod tests {
         use serde_json::json;
         assert!(is_endless("testingkitty") && is_endless("TestingKitty"));
         assert!(!is_endless("TesterKitty") && !is_endless("TestingKitty2"));
-        let shown = endless_summary(&json!({"total": 5, "periods": [1, 2, 3], "library": [1, 1, 1]}));
+        let shown =
+            endless_summary(&json!({"total": 5, "periods": [1, 2, 3], "library": [1, 1, 1]}));
         assert_eq!(shown["total"], json!(ENDLESS));
         assert_eq!(shown["periods"], json!([ENDLESS, ENDLESS, ENDLESS]));
-        assert_eq!(shown["library"], json!([1, 1, 1]), "the rest stays as shared");
+        assert_eq!(
+            shown["library"],
+            json!([1, 1, 1]),
+            "the rest stays as shared"
+        );
         let unshared = endless_summary(&json!({"songs": []}));
         assert!(unshared.get("total").is_none() && unshared.get("periods").is_none());
-        assert_eq!(endless_summary(&serde_json::Value::Null), serde_json::Value::Null);
+        assert_eq!(
+            endless_summary(&serde_json::Value::Null),
+            serde_json::Value::Null
+        );
     }
 
     #[test]
     fn a_new_note_ties_to_the_page_it_comes_up_on() {
         let (mut a, mut view) = note("Profile or picture unavailable.");
-        tie_note(&mut a, &mut view, &Route::People);
-        tie_note(&mut a, &mut view, &Route::Profile);
+        tie_note(&mut a, &mut view, Some(&Route::People));
+        tie_note(&mut a, &mut view, Some(&Route::Profile));
         a.note = "Use at least 12 characters.".into();
-        tie_note(&mut a, &mut view, &Route::Profile);
-        tie_note(&mut a, &mut view, &Route::Profile);
+        tie_note(&mut a, &mut view, Some(&Route::Profile));
+        tie_note(&mut a, &mut view, Some(&Route::Profile));
         assert_eq!(a.note, "Use at least 12 characters.");
     }
 }

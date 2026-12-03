@@ -331,10 +331,16 @@ impl eframe::App for App {
         }
         rt.store.tick(&mut s, st, Instant::now());
         self.views.account.tick(&mut s, ctx);
+        // Record and Lyrics cover the page without leaving it: then no page is in view.
+        let visible = self
+            .views
+            .overlay
+            .is_none()
+            .then_some(&self.views.history.current);
         crate::screens::profile::tie_note(
             &mut self.views.account,
             &mut self.views.profile,
-            &self.views.history.current,
+            visible,
         );
         // Songs moved to the Recycle Bin are merged into the copies kept here, which runs while String is minimised
         // too; a close that waited for them goes on once they are. Paths from `--add` are added here too, so a

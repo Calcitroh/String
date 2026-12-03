@@ -19,6 +19,14 @@ pub fn shortcuts(ui: &Ui, v: &mut View<'_>) {
         return;
     }
     let typing = ctx.text_edit_focused();
+    // A dialog (a question, Edit info, deleting an account) has the keys: Escape is its Cancel, and nothing behind it
+    // plays, skips or navigates. Escape in a text box still only leaves the box, as it always has.
+    if ctx.memory(|m| m.top_modal_layer().is_some()) {
+        if typing && key(no, Key::Escape) {
+            ctx.memory_mut(|m| m.stop_text_input());
+        }
+        return;
+    }
     let back = ctx.input(|i| i.pointer.button_released(egui::PointerButton::Extra1))
         || (!typing && key(Modifiers::ALT, Key::ArrowLeft));
     let forward = ctx.input(|i| i.pointer.button_released(egui::PointerButton::Extra2))

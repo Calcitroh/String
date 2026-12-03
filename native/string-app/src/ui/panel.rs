@@ -644,6 +644,18 @@ pub fn ask(
     danger: bool,
     tint: Tint,
 ) -> Option<bool> {
+    // The key press that opened the question (Enter on a focused button) is still in this frame's input: it must not
+    // also answer it. Enter counts only once the question was already on screen the frame before.
+    let frame = ctx.cumulative_frame_nr();
+    let shown = Id::unique(("panel ask shown", title, text));
+    let (mut first, last) = ctx
+        .data(|d| d.get_temp::<(u64, u64)>(shown))
+        .unwrap_or((frame, frame));
+    if last + 1 < frame {
+        first = frame; // not on screen last frame: it opens now
+    }
+    let settled = first < frame;
+    ctx.data_mut(|d| d.insert_temp(shown, (first, frame)));
     let (answer, closed) = dialog(ctx, "ask", title, tint, |ui| {
         ui.add(Label::new(body(text)).wrap());
         ui.add_space(14.);
@@ -654,7 +666,8 @@ pub fn ask(
             // Enter on a focused Cancel is Cancel's click, never the answer.
             if no.clicked() {
                 Some(false)
-            } else if yes.clicked() || (!no.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+            } else if yes.clicked()
+                || (settled && !no.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
             {
                 Some(true)
             } else {
@@ -669,6 +682,48 @@ pub fn ask(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_never_takes_the_key_that_opened_it_as_its_answer() {
+        let ctx = Context::default();
+        crate::theme::install(&ctx);
+        let input = |enter: bool| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900., 600.))),
+            events: if enter {
+                vec![egui::Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }]
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        };
+        let mut answers = Vec::new();
+        for enter in [true, false, true] {
+            let mut answer = None;
+            let out = ctx.run_ui(input(enter), |ui| {
+                answer = ask(
+                    ui.ctx(),
+                    "Make public",
+                    "Anyone can see it.",
+                    "Make public",
+                    false,
+                    Tint::Mono,
+                );
+            });
+            out.drop_without_applying_deltas();
+            answers.push(answer);
+        }
+        assert_eq!(
+            answers,
+            [None, None, Some(true)],
+            "the Enter that opened it is ignored, the next one answers"
+        );
+    }
 
     #[test]
     fn hover_and_selection_paint_the_hud_switch_and_segment_states() {
@@ -759,6 +814,9 @@ mod tests {
         assert_eq!(ask_with_keys(&[Key::Enter]), Some(true));
         // Tab reaches the answer button, then Cancel
         assert_eq!(ask_with_keys(&[Key::Tab, Key::Enter]), Some(true));
-        assert_eq!(ask_with_keys(&[Key::Tab, Key::Tab, Key::Enter]), Some(false));
+        assert_eq!(
+            ask_with_keys(&[Key::Tab, Key::Tab, Key::Enter]),
+            Some(false)
+        );
     }
 }
