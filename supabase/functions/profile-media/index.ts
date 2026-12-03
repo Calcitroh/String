@@ -47,7 +47,8 @@ function picture(input: Uint8Array) {
       maxResolutionInMP: 0.066, maxMemoryUsageInMB: 8,
     });
     if (decoded.width !== 256 || decoded.height !== 256) throw new Error();
-    const bytes = jpeg.encode(decoded, 78).data;
+    const { width, height, data } = decoded;
+    const bytes = jpeg.encode({ width, height, data }, 78).data;
     if (bytes.length > maxBytes) throw new Error();
     return new Uint8Array(bytes);
   } catch {
@@ -55,8 +56,46 @@ function picture(input: Uint8Array) {
   }
 }
 
-async function media(actor: string, op: string, args: object = {}) {
-  const { data, error } = await admin.rpc("string_media", { actor, op, args });
+// Both generations of the server encoder produce baseline, single-scan JPEGs.
+// Keep the coding tables, frame and entropy-coded scan byte-for-byte. Older
+// revisions can also contain application markers and comments from the upload.
+function servedPicture(bytes: Uint8Array) {
+  const invalid = new Refusal(404, "Picture unavailable.");
+  if (bytes.length > maxBytes || bytes[0] !== 0xff || bytes[1] !== 0xd8) throw invalid;
+  let offset = 2;
+  let written = 2;
+  while (offset < bytes.length) {
+    const start = offset;
+    if (bytes[offset++] !== 0xff) throw invalid;
+    while (bytes[offset] === 0xff) offset++;
+    const marker = bytes[offset++];
+    if (offset + 2 > bytes.length) throw invalid;
+    const length = bytes[offset] * 256 + bytes[offset + 1];
+    const end = offset + length;
+    if (length < 2 || end > bytes.length) throw invalid;
+    offset = end;
+    if ((marker >= 0xe0 && marker <= 0xef) || marker === 0xfe) continue;
+    if (![0xdb, 0xc0, 0xc4, 0xdd, 0xda].includes(marker)) throw invalid;
+    bytes.copyWithin(written, start, end);
+    written += end - start;
+    if (marker !== 0xda) continue;
+
+    const scan = offset;
+    while (offset < bytes.length) {
+      if (bytes[offset++] !== 0xff) continue;
+      while (bytes[offset] === 0xff) offset++;
+      const next = bytes[offset++];
+      if (next === 0 || (next >= 0xd0 && next <= 0xd7)) continue;
+      if (next !== 0xd9) throw invalid;
+      bytes.copyWithin(written, scan, offset);
+      return bytes.subarray(0, written + offset - scan);
+    }
+  }
+  throw invalid;
+}
+
+async function media(actor: string, aal: string, op: string, args: object = {}) {
+  const { data, error } = await admin.rpc("string_media", { actor, op, args: { ...args, aal } });
   if (error) {
     const status = /^PT\d{3}$/.test(error.code) ? Number(error.code.slice(2)) : 503;
     if (status === 503) console.error("Profile database operation failed", op, error.code);
@@ -69,7 +108,31 @@ function path(user: string, revision: string) {
   return `${user}/${revision}.jpg`;
 }
 
-async function collect(user: string, deleting = false) {
+async function removeObjects(names: string[]) {
+  if (names.length && (await bucket.remove(names)).error) {
+    throw new Refusal(503, "Picture cleanup can be retried.");
+  }
+}
+
+async function erasePictures(user: string) {
+  // The account is already marked deleting. Drain bounded pages and keep the
+  // Auth account available for another attempt if any objects remain.
+  for (let page = 0; page < 3; page++) {
+    const { data, error } = await bucket.list(user, { limit: 100 });
+    if (error) throw new Refusal(503, "Picture cleanup can be retried.");
+    if (!data.length) return;
+    const names = data.map((file) => {
+      if (!file.id || file.name.includes("/")) throw new Refusal(503, "Picture cleanup needs attention.");
+      return `${user}/${file.name}`;
+    });
+    await removeObjects(names);
+    if (data.length < 100) return;
+  }
+  const { data, error } = await bucket.list(user, { limit: 1 });
+  if (error || data.length) throw new Refusal(503, "Account hidden. Retry to finish picture cleanup.");
+}
+
+async function collect(user: string, aal: string) {
   const { data, error } = await bucket.list(user, { limit: 100 });
   if (error) throw new Refusal(503, "Picture cleanup can be retried.");
   const remove = [];
@@ -77,13 +140,11 @@ async function collect(user: string, deleting = false) {
     const revision = file.name.endsWith(".jpg") && file.name.slice(0, -4);
     if (!revision || !identifier.test(revision)) continue;
     // Leave concurrent uploads alone until their commit window has elapsed.
-    if (deleting || (Date.now() - Date.parse(file.created_at) > 3600000 && await media(user, "orphan", { revision }))) {
+    if (Date.now() - Date.parse(file.created_at) > 3600000 && await media(user, aal, "orphan", { revision })) {
       remove.push(path(user, revision));
     }
   }
-  if (remove.length && (await bucket.remove(remove)).error) {
-    throw new Refusal(503, "Picture cleanup can be retried.");
-  }
+  await removeObjects(remove);
 }
 
 function reply(body: unknown, status = 200) {
@@ -102,12 +163,14 @@ Deno.serve(async (request) => {
     const payload = token.split(".")[1].replaceAll("-", "+").replaceAll("_", "/");
     // getUser verified the JWT before its claims are inspected.
     const claims = JSON.parse(atob(payload));
+    const aal = claims.aal === "aal2" ? "aal2" : "aal1";
     if (op === "image" && request.method === "GET") {
       const owner = query.get("owner") ?? "";
       const revision = query.get("revision") ?? "";
       if (!identifier.test(owner) || !identifier.test(revision)) throw new Refusal(404, "Picture unavailable.");
-      const object = await media(user.id, "image", { owner, revision, session: claims.aal === "aal2" ? claims.session_id : null });
-      const tag = `"${revision}"`;
+      const object = await media(user.id, aal, "image", { owner, revision, session: claims.session_id });
+      if (typeof object !== "string") throw new Refusal(404, "Picture unavailable.");
+      const tag = `"pixels-v2-${revision}"`;
       const headers = {
         "Content-Type": "image/jpeg", "Cache-Control": "private, no-cache",
         "X-Content-Type-Options": "nosniff", ETag: tag,
@@ -115,7 +178,7 @@ Deno.serve(async (request) => {
       if (request.headers.get("if-none-match") === tag) return new Response(null, { status: 304, headers });
       const { data, error: failure } = await bucket.download(object);
       if (failure || data.size > maxBytes) throw new Refusal(404, "Picture unavailable.");
-      return new Response(data, { headers });
+      return new Response(servedPicture(new Uint8Array(await data.arrayBuffer())), { headers });
     }
     if (request.method !== "POST") return reply({ error: "Unknown request." }, 405);
     if (op === "maintenance") {
@@ -131,33 +194,49 @@ Deno.serve(async (request) => {
     }
     if (op === "avatar") {
       if (request.headers.get("content-type") !== "image/jpeg") throw new Refusal(415, "JPEG required.");
-      await media(user.id, "reserve_avatar");
+      await media(user.id, aal, "reserve_avatar");
       const bytes = picture(await bounded(request, maxBytes));
-      await collect(user.id);
+      await collect(user.id, aal);
       const revision = crypto.randomUUID();
       const name = path(user.id, revision);
       const { error: upload } = await bucket.upload(name, bytes, { contentType: "image/jpeg", upsert: false });
       if (upload) throw new Refusal(503, "Picture upload failed.");
       // A timeout may hide a committed transaction. Collection checks whether
       // a revision is referenced before removing it.
-      const outdated: string[] = await media(user.id, "avatar", { revision });
-      if (outdated.length) await bucket.remove(outdated.map((id) => path(user.id, id)));
+      let outdated: string[];
+      try {
+        outdated = await media(user.id, aal, "avatar", { revision });
+      } catch (failure) {
+        // A withdrawal or deletion may have committed while Storage was writing.
+        // The authorizer has definitively declined this unique revision.
+        if (failure instanceof Refusal && failure.status === 403) await removeObjects([name]);
+        throw failure;
+      }
+      await removeObjects(outdated.map((id) => path(user.id, id)));
       return reply({ revision });
     }
     if (op === "remove_avatar") {
-      const outdated: string[] = await media(user.id, "remove_avatar");
-      if (outdated.length) await bucket.remove(outdated.map((id) => path(user.id, id)));
-      await collect(user.id);
+      const outdated: string[] = await media(user.id, aal, "remove_avatar");
+      await removeObjects(outdated.map((id) => path(user.id, id)));
+      await collect(user.id, aal);
       return reply({});
     }
     if (op === "delete") {
-      await media(user.id, "delete_attempt");
-      const form = JSON.parse(new TextDecoder().decode(await bounded(request, 2048)));
-      if (typeof form.password !== "string" || !user.email) throw new Refusal(400, "Enter your current password.");
+      await media(user.id, aal, "delete_attempt");
+      const invalidPassword = new Refusal(400, "Enter your current password.");
+      if (!request.body) throw invalidPassword;
+      const bytes = await bounded(request, 2048);
+      let form;
+      try {
+        form = JSON.parse(new TextDecoder().decode(bytes));
+      } catch {
+        throw invalidPassword;
+      }
+      if (typeof form?.password !== "string" || !user.email) throw invalidPassword;
       const { data, error: failed } = await verification.auth.signInWithPassword({ email: user.email, password: form.password });
       if (failed || data.user?.id !== user.id) throw new Refusal(403, "Password verification failed.");
-      await media(user.id, "delete");
-      await collect(user.id, true);
+      await media(user.id, aal, "delete");
+      await erasePictures(user.id);
       const revoked = await admin.auth.admin.signOut(token, "global");
       if (revoked.error) throw new Refusal(503, "Account hidden. Sign in to retry deletion.");
       const deleted = await admin.auth.admin.deleteUser(user.id);

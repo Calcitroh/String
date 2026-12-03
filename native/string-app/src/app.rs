@@ -116,6 +116,7 @@ impl App {
             args.smoke.is_some() || (args.explicit && !args.profile_pilot()),
             args.profile_pilot(),
         );
+        let profile = crate::screens::profile::ProfileView::new(&args.root, ctx);
         let mut a = Self {
             smoke: args.smoke.clone().map(Smoke::new),
             args,
@@ -126,6 +127,7 @@ impl App {
             views: Views {
                 lyrics: Some(lyrics),
                 account,
+                profile,
                 ..Default::default()
             },
             covers: CoverCache::new(ctx),

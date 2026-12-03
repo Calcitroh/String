@@ -22,7 +22,7 @@ pub(crate) fn classify(paths: Vec<PathBuf>) -> Vec<Location> {
         .into_iter()
         .filter(|p| p.is_absolute())
         .filter_map(|path| {
-            let key = path.to_string_lossy().to_lowercase();
+            let key = string_core::library::track_id(&string_core::library::saved_path(&path));
             if seen.contains(&key) {
                 return None;
             }
@@ -402,6 +402,36 @@ mod tests {
         )
         .unwrap();
         path
+    }
+
+    #[test]
+    fn named_add_keeps_distinct_windows_filenames_in_the_library_and_playlist() {
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+        use string_core::library::{native_path, saved_path};
+
+        let dir = tempfile::tempdir().unwrap();
+        let wide = dir.path().join(OsString::from_wide(&[0xd800]));
+        let printable = dir.path().join("\u{fffd}");
+        let mut paths = Vec::new();
+        let mut expected = Vec::new();
+        for folder in [&wide, &printable] {
+            fs::create_dir(folder).unwrap();
+            let child = song(folder, "album.flac");
+            let loose = folder.with_extension("flac");
+            fs::copy(&child, &loose).unwrap();
+            paths.extend([folder.clone(), loose.clone()]);
+            expected.extend([child, loose]);
+        }
+        let mut s = Session::new(Default::default(), Default::default(), Default::default());
+        named_add(&mut s, paths);
+        let report = scan_selection(&mut s);
+        assert!(report.issues.is_empty());
+        assert_eq!(report.read, 4);
+        let ids: Vec<_> = expected.iter().map(|p| track_id(&saved_path(p))).collect();
+        assert_eq!(&*s.models.playlists[0].ids, &ids);
+        for (id, path) in ids.iter().zip(expected) {
+            assert_eq!(native_path(&s.models.by_id[id].path), path);
+        }
     }
 
     #[test]

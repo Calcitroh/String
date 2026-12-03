@@ -13,6 +13,110 @@ pub(super) struct Client {
     agent: Agent,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    fn test_server(
+        route: &'static str,
+        responses: Vec<(&'static str, String)>,
+    ) -> (Client, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let api = Client {
+            origin: Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap(),
+            key: "local-test",
+            agent: Agent::config_builder()
+                .http_status_as_error(false)
+                .build()
+                .into(),
+        };
+        let server = std::thread::spawn(move || {
+            for (status, response) in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut lines = (&mut reader).lines();
+                assert!(
+                    lines
+                        .next()
+                        .unwrap()
+                        .unwrap()
+                        .starts_with(&format!("POST {route} "))
+                );
+                let headers: Vec<_> = lines
+                    .map(Result::unwrap)
+                    .take_while(|s| !s.is_empty())
+                    .collect();
+                let length: usize = headers
+                    .iter()
+                    .filter_map(|h| h.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                    .unwrap()
+                    .1
+                    .trim()
+                    .parse()
+                    .unwrap();
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()
+                )
+                .unwrap();
+                socket.flush().unwrap();
+            }
+        });
+        (api, server)
+    }
+
+    #[test]
+    fn recovery_masks_unknown_email_and_reports_service_failures() {
+        let statuses = [
+            "200 OK",
+            "404 Not Found",
+            "429 Too Many Requests",
+            "503 Unavailable",
+        ];
+        let (api, server) = test_server(
+            "/auth/v1/recover",
+            statuses.map(|s| (s, "{}".into())).to_vec(),
+        );
+        for accepted in [true, true, false, false] {
+            assert_eq!(
+                api.request_recovery("test@example.invalid").is_ok(),
+                accepted
+            );
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn refreshing_a_recovery_session_keeps_it_out_of_windows_credentials() {
+        use super::super::{Worker, credential};
+        let tokens = json!({"access_token":"example-access","refresh_token":"example-refresh","expires_in":3600});
+        let (api, server) = test_server(
+            "/auth/v1/token?grant_type=refresh_token",
+            vec![("200 OK", tokens.to_string())],
+        );
+        let scope = format!("recovery-test-{:032x}", rand::random::<u128>());
+        let mut worker = Worker {
+            api,
+            tokens: None,
+            scope: scope.clone(),
+            persistent: true,
+            recovering: true,
+            pending_mfa: None,
+        };
+        worker.refresh("fixture".into()).unwrap();
+        server.join().unwrap();
+        let saved = credential::load(&scope);
+        credential::clear(&scope);
+        assert!(saved.is_none());
+        assert_eq!(worker.access().unwrap(), "example-access");
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct Tokens {
     pub access_token: String,
@@ -108,6 +212,9 @@ impl Client {
         if bytes.len() as u64 > LIMIT {
             return Err("Account response is too large.".into());
         }
+        if route == "/auth/v1/recover" && matches!(status, 400 | 404 | 422) {
+            return Ok(Vec::new());
+        }
         if (200..300).contains(&status) {
             return Ok(bytes);
         }
@@ -146,6 +253,11 @@ impl Client {
     pub fn auth(&self, path: &str, body: Value) -> Result<Tokens, String> {
         serde_json::from_value(self.json("POST", path, None, body)?)
             .map_err(|_| "Sign-in was not confirmed.".into())
+    }
+
+    pub fn request_recovery(&self, email: &str) -> Result<(), String> {
+        self.json("POST", "/auth/v1/recover", None, json!({"email":email}))?;
+        Ok(())
     }
 
     pub fn profile(&self, token: &str, op: &str, args: Value) -> Result<Value, String> {

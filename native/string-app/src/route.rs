@@ -12,6 +12,10 @@ pub enum Route {
     Search,
     Stats,
     Profile,
+    People,
+    PublicProfile(String),
+    ProfileDemo,
+    ProfilePreview,
     Settings,
     Dupes,
     /// One of the Albums page's shelves in full ("shelf/dust").
@@ -51,6 +55,7 @@ impl Route {
                 "artist" => Self::Artist(key),
                 "pl" => Self::Playlist(key),
                 "shelf" => Self::Shelf(key),
+                "person" if valid_handle(&key) => Self::PublicProfile(key),
                 _ => Self::Home,
             };
         }
@@ -62,6 +67,9 @@ impl Route {
             "search" => Self::Search,
             "stats" => Self::Stats,
             "profile" => Self::Profile,
+            "people" => Self::People,
+            "profile-demo" => Self::ProfileDemo,
+            "profile-preview" => Self::ProfilePreview,
             "settings" => Self::Settings,
             "dupes" => Self::Dupes,
             _ => Self::Home,
@@ -73,6 +81,9 @@ impl Route {
             Self::Artist(k) => format!("artist/{}", encode(k)),
             Self::Playlist(k) => format!("pl/{}", encode(k)),
             Self::Shelf(k) => format!("shelf/{}", encode(k)),
+            Self::PublicProfile(handle) => format!("person/{}", encode(handle)),
+            Self::ProfileDemo => "profile-demo".into(),
+            Self::ProfilePreview => "profile-preview".into(),
             v => v.title().to_lowercase(),
         }
     }
@@ -88,11 +99,25 @@ impl Route {
             Self::Liked => "Liked",
             Self::Search => "Search",
             Self::Stats => "Stats",
-            Self::Profile => "Profile",
+            Self::Profile | Self::PublicProfile(_) | Self::ProfileDemo | Self::ProfilePreview => {
+                "Profile"
+            }
+            Self::People => "People",
             Self::Settings => "Settings",
             Self::Dupes => "Dupes",
         }
     }
+}
+
+pub fn valid_handle(handle: &str) -> bool {
+    (3..=24).contains(&handle.len())
+        && handle
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+        && handle
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 #[derive(Default)]
 pub struct History {
@@ -132,6 +157,18 @@ mod tests {
     #[test]
     fn profile_round_trips_through_saved_navigation() {
         assert_eq!(Route::parse(&Route::Profile.path()), Route::Profile);
+    }
+
+    #[test]
+    fn people_routes_round_trip() {
+        for route in [
+            Route::People,
+            Route::PublicProfile("Quiet_Listener".into()),
+            Route::ProfileDemo,
+            Route::ProfilePreview,
+        ] {
+            assert_eq!(Route::parse(&route.path()), route);
+        }
     }
 
     #[test]

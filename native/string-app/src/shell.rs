@@ -466,7 +466,15 @@ fn topbar(ui: &mut Ui, v: &mut View<'_>) {
         area(r.right() - 54., y - 16., 32., 32.),
         "gear",
         "Profile and settings",
-        matches!(v.views.history.current, Route::Profile | Route::Settings),
+        matches!(
+            v.views.history.current,
+            Route::Profile
+                | Route::People
+                | Route::PublicProfile(_)
+                | Route::ProfileDemo
+                | Route::ProfilePreview
+                | Route::Settings
+        ),
         false,
         v.tint,
     );

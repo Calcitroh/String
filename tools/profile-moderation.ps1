@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][uri]$Url,
     [Parameter(Mandatory)][string]$PublishableKey,
-    [ValidateSet('Enroll','Queue','Picture','Decide','Maintain')][string]$Command = 'Queue',
+    [ValidateSet('Enroll','Queue','Hidden','Picture','Decide','Maintain')][string]$Command = 'Queue',
     [long]$After = 0,
     [long]$Report,
     [ValidateSet('approve_picture','remove_picture','allow_handle','require_rename','hide','restore','dismiss')]
@@ -50,6 +50,7 @@ try {
     $session = $null
     switch ($Command) {
         Queue { Call '/rest/v1/rpc/string_profile' @{op='mod_queue';args=@{after=$After}} }
+        Hidden { Call '/rest/v1/rpc/string_profile' @{op='mod_hidden';args=@{after=$After}} }
         Maintain { Call '/functions/v1/profile-media?op=maintenance' @{} }
         Decide {
             if (-not $Report -or -not $Decision) {throw 'Supply a report ID and a decision.'}

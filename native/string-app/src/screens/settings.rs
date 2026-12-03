@@ -19,7 +19,7 @@ use std::{
     sync::{LazyLock, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
-use string_core::library::Library;
+use string_core::library::{Library, saved_path};
 
 const SONGS: &str =
     "Songs|*.mp3;*.flac;*.m4a;*.m4b;*.aac;*.ogg;*.oga;*.opus;*.wav;*.weba;*.webm|All files|*.*";
@@ -139,7 +139,7 @@ pub(crate) fn add_roots_to(
     }
     let mut roots = strings(s.field("roots"));
     let existing = roots.len();
-    roots.extend(list.iter().map(|p| p.to_string_lossy().into_owned()));
+    roots.extend(list.iter().map(|p| saved_path(p).into_owned()));
     // Consider parents first. A parent that is itself covered cannot cover a deeper
     // request beyond the scanner's depth limit. Keep the original order in the profile.
     let mut by_path: Vec<_> = roots
@@ -195,7 +195,7 @@ pub(crate) fn add_songs_to(
         .map(|p| p.trim_end_matches(['\\', '/']).to_lowercase())
         .collect();
     for p in list.iter().filter(|p| is_song_path(p)) {
-        let p = p.to_string_lossy().into_owned();
+        let p = saved_path(p).into_owned();
         let id = p.to_lowercase();
         let indexed_under_root = s.models.by_id.contains_key(&id)
             && id.rsplit_once('\\').is_some_and(|(folder, name)| {

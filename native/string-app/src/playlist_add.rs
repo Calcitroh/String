@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     time::Duration,
 };
-use string_core::library::track_id;
+use string_core::library::{saved_path, track_id};
 use string_platform::instance::{Claim, Names};
 
 pub(crate) fn claim(
@@ -56,12 +56,12 @@ pub(crate) fn reserve(s: &mut Session, name: &str, paths: &[Location]) {
         .collect();
     let ids: Vec<_> = paths
         .iter()
-        .filter_map(|path| {
-            let id = track_id(path.path.to_str()?);
+        .map(|path| {
+            let id = track_id(&saved_path(&path.path));
             if path.directory {
-                Some(format!("{}\\", id.trim_end_matches(['/', '\\'])))
+                format!("{}\\", id.trim_end_matches(['/', '\\']))
             } else {
-                Some(id)
+                id
             }
         })
         .filter(|id| seen.insert(id.clone()))

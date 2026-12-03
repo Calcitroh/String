@@ -270,24 +270,13 @@ impl UpdateFolder {
                 "The version inside the signed release differs from the release name",
             ));
         }
-        // Only clear old preparations after the new signed payload is ready.
-        for item in fs::read_dir(&self.path)? {
-            let item = item?;
-            if item.path() == stage.path() || item.file_name() == ".prepare.lock" {
-                continue;
-            }
-            let p = item.path();
-            let metadata = fs::symlink_metadata(&p)?;
-            if metadata.file_attributes() & REPARSE != 0 {
-                if metadata.file_attributes() & 0x10 != 0 {
-                    fs::remove_dir(p)?;
-                } else {
-                    fs::remove_file(p)?;
+        // An open file in an older preparation must not discard the new installer.
+        if let Ok(entries) = fs::read_dir(&self.path) {
+            for item in entries.flatten() {
+                let old = item.path();
+                if old != stage.path() && is_prepared_directory(&old) {
+                    let _ = fs::remove_dir_all(old);
                 }
-            } else if metadata.is_dir() {
-                fs::remove_dir_all(p)?;
-            } else {
-                fs::remove_file(p)?;
             }
         }
         Ok(PreparedRelease {
@@ -298,6 +287,42 @@ impl UpdateFolder {
             folder: self,
         })
     }
+}
+fn is_prepared_directory(path: &Path) -> bool {
+    let Some(version) = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("String-"))
+        .map(|name| name.split_once('-').map_or(name, |(v, _)| v))
+    else {
+        return false;
+    };
+    if !version
+        .parse::<Version>()
+        .is_ok_and(|v| v.to_string() == version)
+    {
+        return false;
+    }
+    // Earlier String releases used this same layout. Do not follow directory links.
+    let Ok(_dir) = open_dir(path) else {
+        return false;
+    };
+    let Ok(_app) = open_dir(&path.join("app")) else {
+        return false;
+    };
+    let Ok(_setup) = open_dir(&path.join("app/setup")) else {
+        return false;
+    };
+    [
+        r"app\String.exe",
+        r"app\setup\install.ps1",
+        r"app\setup\version.txt",
+    ]
+    .iter()
+    .all(|name| {
+        fs::symlink_metadata(path.join(name))
+            .is_ok_and(|m| m.is_file() && m.file_attributes() & REPARSE == 0)
+    })
 }
 fn spelling_differs(path: &Path, fixed: &str) -> bool {
     let name = path.as_os_str().to_string_lossy();
