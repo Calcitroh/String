@@ -340,6 +340,11 @@ at a time.
     playlist String no longer has is skipped, written to errors.log and told to the phone. A play counts when the
     phone passed min(30 s, half the song); its seconds go to Stats as phone listening, split where the hour turns,
     under String's names when it knows the song.
+  - **Trying it on a copy**: close the String you use (the two share the single-instance names), copy its data
+    folder, and open String on the copy with `--data <copy>`. The copy has the same pairings, so the phone syncs
+    with it. Turn the switch on in the copy only and make changes on the phone: the copy takes them and the phone
+    lets them go, so they stay in the copy. When the String you use opens again, the phone shows its library again;
+    with its switch still off, the phone keeps later changes until it's turned on.
 - **Genres** (Home's Genres row, Settings → Genres, Edit info's Genre box): a song's genres are, in order, Edit info's
   (`edits[id].genre`, saved in String), its own genre tag when that is a real genre (`string-extras/src/genres/clean.rs`
   leaves out catch-all words like "Music" or "People & Blogs", piles of more than four keywords, and merges spellings),
