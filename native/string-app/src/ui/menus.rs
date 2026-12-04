@@ -346,7 +346,7 @@ impl Session {
         }
         Some(pl)
     }
-    fn lists_changed(&mut self) {
+    pub(crate) fn lists_changed(&mut self) {
         self.models.refresh_lists(&self.state);
         self.generation += 1;
         self.state_dirty = true;
@@ -439,12 +439,24 @@ impl Session {
         };
         let items = pl["items"].as_array_mut().unwrap();
         let before = items.len();
+        let mut gone = Vec::new();
         let mut i = 0;
-        items.retain(|_| {
+        items.retain(|v| {
             i += 1;
-            !places.contains(&(i - 1))
+            let keep = !places.contains(&(i - 1));
+            if !keep && let Some(id) = v.as_str().or(v["id"].as_str()) {
+                gone.push(id.to_owned());
+            }
+            keep
         });
         if items.len() != before {
+            // Kept with the time, so an older add from a phone doesn't put the song back.
+            if !pl["removed"].is_object() {
+                pl["removed"] = json!({});
+            }
+            for id in gone {
+                pl["removed"][id] = now.into();
+            }
             pl["updated"] = now.into();
             self.lists_changed();
         }

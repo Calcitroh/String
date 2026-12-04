@@ -736,33 +736,55 @@ impl Session {
         self.was_playing = false;
     }
     pub fn toggle_like(&mut self, ids: &[String]) {
-        let likes = self
-            .state
-            .fields
-            .entry("liked")
-            .or_insert_with(|| json!({}));
-        if !likes.is_object() {
-            *likes = json!({})
-        }
-        let obj = likes.as_object_mut().unwrap();
-        let remove = ids.iter().all(|id| obj.contains_key(id));
+        let remove = ids.iter().all(|id| self.field("liked").get(id).is_some());
+        let now = Local::now().timestamp_millis();
         for id in ids {
-            if remove {
-                obj.remove(id);
-            } else {
-                obj.insert(id.clone(), Local::now().timestamp_millis().into());
-            }
+            // A click here always wins: its time comes after any change kept for the song, even one from a phone
+            // whose clock runs ahead.
+            let kept = self.like_stamp(if remove { "liked" } else { "unliked" }, id);
+            self.put_like(id, !remove, now.max(kept.map_or(now, |at| at + 1)));
         }
         self.models.refresh_lists(&self.state);
         self.generation += 1;
         self.state_dirty = true;
     }
     /// Likes or unlikes `id` as of `at` (ms), unless a newer opposite change is kept; true when anything changed.
-    pub fn set_like(&mut self, _id: &str, _liked: bool, _at: i64) -> bool {
-        false
+    pub fn set_like(&mut self, id: &str, liked: bool, at: i64) -> bool {
+        let changed = self.put_like(id, liked, at);
+        if changed {
+            self.models.refresh_lists(&self.state);
+            self.generation += 1;
+        }
+        changed
+    }
+    /// `set_like` without refreshing the lists, for a run of changes that refreshes them once. An unlike is kept in
+    /// `unliked` with its time, so a like made earlier elsewhere (a phone) can't bring the song back.
+    pub(crate) fn put_like(&mut self, id: &str, liked: bool, at: i64) -> bool {
+        let (from, to) = if liked { ("unliked", "liked") } else { ("liked", "unliked") };
+        if liked == self.field("liked").get(id).is_some() {
+            return false;
+        }
+        if self.like_stamp(from, id).is_some_and(|kept| kept > at) {
+            return false;
+        }
+        object(&mut self.state.fields, from).remove(id);
+        object(&mut self.state.fields, to).insert(id.to_owned(), at.into());
+        self.state_dirty = true;
+        true
+    }
+    /// When `id` went into `liked` or `unliked`, in ms; 0 for a like saved without a time.
+    fn like_stamp(&self, key: &str, id: &str) -> Option<i64> {
+        let v = self.field(key).get(id)?;
+        Some(v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).unwrap_or(0))
     }
     /// Counts one play of `id`, at `at` (ms).
-    pub fn count_play(&mut self, _id: &str, _at: i64) {}
+    pub fn count_play(&mut self, id: &str, at: i64) {
+        let plays = object(&mut self.state.fields, "plays");
+        let n = plays.get(id).and_then(|p| p[0].as_u64()).unwrap_or(0);
+        plays.insert(id.to_owned(), json!([n + 1, at]));
+        self.plays_revision += 1;
+        self.state_dirty = true;
+    }
     pub fn insert(&mut self, p: &Player, ids: &[String], later: bool) {
         self.state.queue.insert(ids, later, &self.models.catalog);
         self.queue_changed(p);
@@ -862,19 +884,8 @@ impl Session {
                     self.state_dirty = true;
                 }
                 if !self.counted && st.position > 30.0_f64.min(st.duration.unwrap_or(60.) / 2.) {
-                    let plays = self
-                        .state
-                        .fields
-                        .entry("plays")
-                        .or_insert_with(|| json!({}));
-                    if !plays.is_object() {
-                        *plays = json!({})
-                    }
-                    let n = plays[&id][0].as_u64().unwrap_or(0);
-                    plays[&id] = json!([n + 1, Local::now().timestamp_millis()]);
-                    self.plays_revision += 1;
+                    self.count_play(&id, Local::now().timestamp_millis());
                     self.counted = true;
-                    self.state_dirty = true;
                 }
             }
         }
@@ -918,12 +929,26 @@ impl Session {
                 .map(|id| json!({"id": id, "at": now}))
                 .collect();
             items.extend(fresh);
+            // Added again here: an older remove from a phone no longer takes it out.
+            if let Some(removed) = pl["removed"].as_object_mut() {
+                for id in ids.iter() {
+                    removed.remove(id.as_str());
+                }
+            }
             pl["updated"] = now.into();
             self.state_dirty = true;
             self.models.refresh_lists(&self.state);
             self.generation += 1;
         }
     }
+}
+/// The object at `key` in state.json, made (or put right) when it isn't one.
+pub(crate) fn object<'a>(fields: &'a mut string_core::Fields, key: &str) -> &'a mut serde_json::Map<String, Value> {
+    let v = fields.entry(key).or_insert_with(|| json!({}));
+    if !v.is_object() {
+        *v = json!({});
+    }
+    v.as_object_mut().unwrap()
 }
 /// A missing endpoint follows the corresponding end of the song. Leave room for the end dip
 /// when choosing points, as the original player does.

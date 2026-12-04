@@ -5,9 +5,15 @@
 //! listening.json for listening time. A batch sent again, or a crash between the two files' saves, counts nothing
 //! twice. Likes and playlist songs follow the newest change, wherever it was made (`unliked`, a playlist's
 //! `removed`).
-use crate::playback::Session;
-use chrono::NaiveDateTime;
+use crate::playback::{Session, object};
+use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, Timelike};
 use serde::Deserialize;
+use serde_json::{Value, json};
+use string_core::stats::Track;
+
+const GONE: &str = "That playlist is gone from String.";
+/// The most one play adds to Stats: a day.
+const LONGEST: f64 = 86_400.;
 
 /// One phone install's changes, as `POST /v1/changes` sends them.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -66,14 +72,151 @@ pub struct Outcome {
     pub skipped: Vec<(u64, String)>,
 }
 
-/// Applies `batch` to the session, each change once.
-pub fn apply(_s: &mut Session, _batch: &Batch) -> Outcome {
-    Outcome::default()
+/// Applies `batch` to the session, each change once, in the order the phone made them.
+pub fn apply(s: &mut Session, batch: &Batch) -> Outcome {
+    let device = batch.device.as_str();
+    let state_mark = mark(s.field("phoneApplied"), device);
+    let heard_mark = mark(s.listening.top_field("phoneHeard").unwrap_or(&Value::Null), device);
+    let mut changes: Vec<&Change> = batch.changes.iter().collect();
+    changes.sort_by_key(|c| c.seq);
+    let mut skipped = Vec::new();
+    let mut lists = false;
+    for c in &changes {
+        if c.seq > state_mark {
+            match &c.kind {
+                Kind::Like { song } => lists |= s.put_like(song, true, c.at),
+                Kind::Unlike { song } => lists |= s.put_like(song, false, c.at),
+                Kind::NewPlaylist { playlist, name } => lists |= new_playlist(s, playlist, name, c.at),
+                Kind::Add { playlist, song } | Kind::Remove { playlist, song } => {
+                    let add = matches!(c.kind, Kind::Add { .. });
+                    match edit(s, playlist, song, c.at, add) {
+                        Some(changed) => lists |= changed,
+                        None => skipped.push((c.seq, GONE.to_owned())),
+                    }
+                }
+                Kind::Heard { song, counted, .. } => {
+                    if *counted {
+                        s.count_play(song, c.at);
+                    }
+                }
+            }
+        }
+        if c.seq > heard_mark
+            && let Kind::Heard { song, title, artist, seconds, .. } = &c.kind
+        {
+            // Under String's names when it knows the song, as its own plays are.
+            let track = match s.models.by_id.get(song) {
+                Some(known) => Track(song.clone(), known.title.clone(), known.artist.clone()),
+                None => Track(song.clone(), title.clone(), artist.clone()),
+            };
+            for (when, part) in split_hours(local(c.at), *seconds) {
+                if s.listening.add_phone(&track, part, when) {
+                    s.listening_dirty = true;
+                }
+            }
+        }
+    }
+    let last = changes.last().map_or(0, |c| c.seq);
+    if last > state_mark {
+        object(&mut s.state.fields, "phoneApplied").insert(device.to_owned(), last.into());
+        s.state_dirty = true;
+    }
+    if last > heard_mark {
+        let mut marks = s.listening.top_field("phoneHeard").filter(|v| v.is_object()).cloned();
+        let marks = marks.get_or_insert_with(|| json!({}));
+        marks[device] = last.into();
+        s.listening.set_top_field("phoneHeard", marks.clone());
+        s.listening_dirty = true;
+    }
+    if lists {
+        s.lists_changed();
+    }
+    Outcome { applied: state_mark.max(last), skipped }
+}
+
+/// The last number applied from `device`, from a `{device: number}` mark.
+fn mark(marks: &Value, device: &str) -> u64 {
+    marks.get(device).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// Makes the phone's playlist with the phone's id, unless String has it already.
+fn new_playlist(s: &mut Session, id: &str, name: &str, at: i64) -> bool {
+    let lists = s.state.fields.entry("playlists").or_insert_with(|| json!([]));
+    let Some(lists) = lists.as_array_mut() else {
+        return false;
+    };
+    if lists.iter().any(|p| p["id"] == id) {
+        return false;
+    }
+    lists.push(json!({"id": id, "name": name, "created": at, "updated": at, "items": []}));
+    true
+}
+
+/// Adds `song` to the playlist or takes it out, as of `at`, unless a newer change to that song is kept there.
+/// None when String has no such playlist; otherwise whether anything changed.
+fn edit(s: &mut Session, key: &str, song: &str, at: i64, add: bool) -> Option<bool> {
+    let pl = s
+        .state
+        .fields
+        .get_mut("playlists")?
+        .as_array_mut()?
+        .iter_mut()
+        .find(|p| p["id"] == key && p.is_object())?;
+    if !pl["items"].is_array() {
+        pl["items"] = json!([]);
+    }
+    let removed_at = pl["removed"].get(song).and_then(Value::as_i64);
+    let items = pl["items"].as_array_mut()?;
+    let place = items.iter().position(|v| v.as_str().or(v["id"].as_str()) == Some(song));
+    if add {
+        if place.is_some() || removed_at.is_some_and(|removed| removed > at) {
+            return Some(false);
+        }
+        items.push(json!({"id": song, "at": at}));
+        if let Some(removed) = pl["removed"].as_object_mut() {
+            removed.remove(song);
+        }
+    } else {
+        let Some(i) = place else {
+            return Some(false);
+        };
+        // A song added later than the phone took it out stays.
+        if items[i]["at"].as_f64().is_some_and(|added| added as i64 > at) {
+            return Some(false);
+        }
+        items.remove(i);
+        if !pl["removed"].is_object() {
+            pl["removed"] = json!({});
+        }
+        pl["removed"][song] = at.into();
+    }
+    pl["updated"] = at.into();
+    s.state_dirty = true;
+    Some(true)
+}
+
+/// A phone time in ms as this PC's local time.
+fn local(at: i64) -> NaiveDateTime {
+    DateTime::from_timestamp_millis(at)
+        .map(|t| t.with_timezone(&Local).naive_local())
+        .unwrap_or_default()
 }
 
 /// A play's seconds from `start`, split where the hour turns, so each hour of Stats gets its own part.
-fn split_hours(_start: NaiveDateTime, _seconds: f64) -> Vec<(NaiveDateTime, f64)> {
-    Vec::new()
+fn split_hours(start: NaiveDateTime, seconds: f64) -> Vec<(NaiveDateTime, f64)> {
+    let mut parts = Vec::new();
+    if !seconds.is_finite() {
+        return parts;
+    }
+    let (mut at, mut left) = (start, seconds.min(LONGEST));
+    while left > 0. {
+        let hour = at.date().and_hms_opt(at.hour(), 0, 0).unwrap_or(at) + TimeDelta::hours(1);
+        let part = left.min((hour - at).num_milliseconds() as f64 / 1000.);
+        parts.push((at, part));
+        left -= part;
+        at = hour;
+    }
+    parts
 }
 
 #[cfg(test)]
