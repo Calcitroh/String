@@ -4180,6 +4180,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "fast_image_resize",
+ "flate2",
  "getrandom 0.3.4",
  "image",
  "mimalloc",

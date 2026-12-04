@@ -2,3 +2,4 @@
 //! Off unless `set.phoneLink` is on. See DEVELOPING.md, "Phone link".
 pub mod addr;
 pub mod phones;
+pub mod snapshot;
