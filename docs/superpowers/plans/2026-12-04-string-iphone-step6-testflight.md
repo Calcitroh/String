@@ -64,8 +64,8 @@ Swift 6, SwiftUI, XCTest.
 - [ ] **Step 1: Write the failing tests** (`unittest`, the style of `test_check_dark.py`; made-up name
   `Jane Q Example`, team `AB12CD34EF`):
   - `test_blanks_each_signing_identity`: for `Apple Distribution: Jane Q Example (AB12CD34EF)`, `Apple Development:
-    Created via API (AB12CD34EF)`, `iPhone Distribution: Jane Q Example`, `iPhone Developer: Jane Q Example (AB12CD34EF)`,
-    `Developer ID Application: Jane Q Example (AB12CD34EF)`, each inside `Signing Identity: "…"`: the result has no
+    Created via API (AB12CD34EF)`, `iPhone Distribution: Jane Q Example`,
+    `iPhone Developer: Jane Q Example (AB12CD34EF)`, `Developer ID Application: Jane Q Example (AB12CD34EF)`, each inside `Signing Identity: "…"`: the result has no
     `Jane`, no `Example`, no `AB12CD34EF`, and still starts `Signing Identity:`.
   - `test_blanks_json_escaped`: `{"identity":"\"Apple Distribution: Jane Q Example (AB12CD34EF)\""}` has no `Jane`.
   - `test_blanks_team_id_anywhere`: with `APPLE_TEAM_ID=AB12CD34EF` in the env, `team AB12CD34EF.app.string` loses it.
@@ -75,7 +75,8 @@ Swift 6, SwiftUI, XCTest.
   - `test_report_keeps_only_problem_lines`: of `Build succeeded`, `error: Provisioning profile …`, `warning: x`,
     `** EXPORT FAILED **`, `Error Domain=IDEDistribution …`, keeps the last four, blanked; at most 40 lines.
   - `test_command_failure_prints_blanked_errors`: runs `quiet.py` on `python3 -c` printing the identity to stdout
-    and `error: … Jane Q Example` to stderr, exiting 3: exit code 3, output has no `Jane`, the log file has the raw text.
+    and `error: … Jane Q Example` to stderr, exiting 3: exit code 3, output has no `Jane`, the log file has the raw
+    text.
   - `test_command_success_prints_done_only`: a command printing the identity and exiting 0 → output is exactly the
     done text plus newline.
 - [ ] **Step 2: Run them on the PC:** `python -I ios/ci/test_quiet.py`. Expected: FAIL (`quiet.py` missing).
