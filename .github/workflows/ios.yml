@@ -25,6 +25,8 @@ jobs:
       - run: brew install xcodegen
       - run: xcodegen generate
         working-directory: ios
+      # The stand-in for String on the PC that the pairing shots talk to answers as the hub does.
+      - run: python3 ios/ci/test_fake_hub.py
       - id: sim
         # A failed pick stops here, before the tests ask for a simulator with no id.
         run: |
