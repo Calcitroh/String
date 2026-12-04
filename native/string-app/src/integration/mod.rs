@@ -4,6 +4,7 @@ pub mod helpers;
 pub mod media;
 pub mod own_covers;
 pub mod phone;
+pub mod phone_link;
 pub mod screens;
 pub mod smoke;
 pub mod spotify;
