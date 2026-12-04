@@ -102,6 +102,18 @@ final class PlayerEngineTests: XCTestCase {
         XCTAssertEqual(player.note, "Away isn't on this phone yet, so it was skipped.")
     }
 
+    /// Nothing in the list can play (none of it on the phone): it stops with a note, rather than go round for ever.
+    func test_nothingOnThePhoneStopsQuietly() {
+        let player = PlayerEngine(
+            library: { [library] in library }, file: { _ in nil }, open: { _ in throw Unreadable() },
+            output: .offline)
+        player.play(["s1", "s2"], from: 0, context: .songs)
+        let out = heard(player, 100)
+        XCTAssertEqual(out.filter { $0 != 0 }.count, 0)
+        XCTAssertEqual(player.note, "None of these songs are on this phone yet.")
+        XCTAssertEqual(player.now?.playing, false)
+    }
+
     func test_pausingHoldsThePlace() {
         let player = engine()
         player.play(["s3"], from: 0, context: .album("A"))

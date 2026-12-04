@@ -106,6 +106,10 @@ kept="$(xcrun simctl get_app_container "$udid" "$bundle" data)/Library/Applicati
 python3 -c 'import json,sys; n=len(json.load(open(sys.argv[1]))); print(f"{n} songs kept on the phone"); sys.exit(n != 2)' "$kept" || { echo "the phone didn't keep both songs"; cat "$kept" 2> /dev/null; exit 1; }
 kill "$navidrome"
 wait "$navidrome" 2> /dev/null || true
+# Playing from the songs on the phone: the first songs in the library aren't on it, so they're skipped with a note;
+# then the mini player, and Now Playing.
+shot hub-playing-home.png -play
+shot hub-playing-now.png -play -screen nowplaying
 # String closed: the phone keeps its copy and says so.
 kill "$hub"
 wait "$hub" 2> /dev/null || true

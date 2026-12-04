@@ -5,6 +5,8 @@ struct StringPhoneApp: App {
     private let route: ScreenRoute
     private let source: LibrarySource
     private let opening: PairLink?
+    /// `-play`: the screenshot run starts the library playing, Songs from the top, once songs are on the phone.
+    private let playAtStart: Bool
     @State private var store: LibraryStore
     @State private var songs: SongSync
     @State private var player: PlayerEngine
@@ -14,6 +16,7 @@ struct StringPhoneApp: App {
         route = ScreenRoute.from(arguments: arguments)
         source = LibrarySource.from(arguments: arguments)
         opening = PairLink.from(arguments: arguments)
+        playAtStart = arguments.contains("-play")
         if let login = NavidromeLogin.from(arguments: arguments) {
             try? KeychainNavidromeLoginStore().save(login)
         }
@@ -42,6 +45,17 @@ struct StringPhoneApp: App {
                         songs: songs, opening: opening)
                         .modifier(KeepInStep(store: store, songs: songs))
                         .environment(player)
+                        .task {
+                            guard playAtStart else {
+                                return
+                            }
+                            while !Task.isCancelled, store.library == nil || songs.store.kept.isEmpty {
+                                try? await Task.sleep(for: .milliseconds(200))
+                            }
+                            if let library = store.library {
+                                player.play(library.songs.map(\.id), from: 0, context: .songs)
+                            }
+                        }
                 }
             }
             .preferredColorScheme(.dark)

@@ -10,6 +10,7 @@ struct HomeScreen: View {
     var hub: LibraryStore?
     var songs: SongSync?
     var open: (Place) -> Void = { _ in }
+    @Environment(PlayerEngine.self) private var player: PlayerEngine?
 
     private var coverTint: Tint? {
         library.art == .tinted ? library.tint : nil
@@ -58,6 +59,9 @@ struct HomeScreen: View {
                         }
                         if let line = songs?.line {
                             AwayLine(text: line)
+                        }
+                        if let note = player?.note {
+                            AwayLine(text: note)
                         }
                         if let songs, let question = songs.question {
                             AwayLine(text: question)

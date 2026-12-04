@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import MediaPlayer
 import Observation
 
 /// Something the player reads sound from: a song through String's decoder, or a made-up tone in the tests.
@@ -47,7 +48,14 @@ final class PlayerEngine {
     @ObservationIgnored private var dry = false
     /// Frames heard since the node last started (offline output only; the device reads the node's clock).
     @ObservationIgnored private var heard: Int64 = 0
+    /// The device's last reading of the node's clock.
+    @ObservationIgnored private var lastPlayed: Int64 = 0
     @ObservationIgnored private var timer: Timer?
+    /// A call paused the song: it plays on after the call only then.
+    @ObservationIgnored private var pausedByCall = false
+    /// What the lock screen was last told: the song and whether it played.
+    @ObservationIgnored private var shown: (id: String, playing: Bool)?
+    @ObservationIgnored private var watchers: [any NSObjectProtocol] = []
 
     static let rate = SongDecoder.rate
     /// How far ahead the player is kept, and the size of each buffer.
@@ -68,6 +76,111 @@ final class PlayerEngine {
         if output == .offline {
             try? engine.enableManualRenderingMode(.offline, format: SongDecoder.format, maximumFrameCount: 4_096)
             try? engine.start()
+        } else {
+            listen()
+        }
+    }
+
+    /// Hears iOS's calls, route changes and the engine's own restarts, and answers the lock screen, Control Center
+    /// and headphone buttons.
+    private func listen() {
+        let center = NotificationCenter.default
+        let session = AVAudioSession.sharedInstance()
+        watchers.append(
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: .main) {
+                [weak self] note in
+                guard let event = SessionEvents.interruption(from: note) else {
+                    return
+                }
+                MainActor.assumeIsolated {
+                    self?.interrupted(event)
+                }
+            })
+        watchers.append(
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: .main) {
+                [weak self] note in
+                let reason = SessionEvents.routeChange(from: note)
+                MainActor.assumeIsolated {
+                    if SessionEvents.routeChange(reason) == .pause {
+                        self?.pause()
+                    }
+                }
+            })
+        // A new output (headphones in, a speaker gone) stops the engine: start again where the song was.
+        watchers.append(
+            center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.resumeAfterChange()
+                }
+            })
+        let remote = MPRemoteCommandCenter.shared()
+        // A drag on the lock screen's time bar sends a place: only that number goes on to the player, not iOS's event.
+        let commands: [(MPRemoteCommand, @MainActor (PlayerEngine, Double?) -> Void)] = [
+            (remote.playCommand, { player, _ in player.resume() }),
+            (remote.pauseCommand, { player, _ in player.pause() }),
+            (remote.togglePlayPauseCommand, { player, _ in player.toggle() }),
+            (remote.nextTrackCommand, { player, _ in player.next() }),
+            (remote.previousTrackCommand, { player, _ in player.previous() }),
+            (remote.changePlaybackPositionCommand, { player, at in
+                if let at {
+                    player.seek(to: at)
+                }
+            }),
+        ]
+        for (command, action) in commands {
+            command.isEnabled = true
+            command.addTarget { [weak self] event in
+                let at = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime
+                MainActor.assumeIsolated {
+                    if let self {
+                        action(self, at)
+                    }
+                }
+                return .success
+            }
+        }
+    }
+
+    private func interrupted(_ event: SessionEvents.Interruption) {
+        switch SessionEvents.interruption(event, playing: playing, pausedByIt: pausedByCall) {
+        case .pause:
+            pause()
+            pausedByCall = true
+        case .resume:
+            pausedByCall = false
+            resume()
+        case .nothing:
+            if case .ended = event {
+                pausedByCall = false
+            }
+        }
+    }
+
+    private func resumeAfterChange() {
+        if playing {
+            restartHere()
+        }
+    }
+
+    /// Reads the song again from where it was heard: after iOS stopped the engine, nothing scheduled survives.
+    private func restartHere() {
+        follow()
+        guard let queue else {
+            return
+        }
+        restart(place: queue.index, frame: Int64((now?.position ?? 0) * Self.rate))
+    }
+
+    func pause() {
+        if playing {
+            toggle()
+        }
+    }
+
+    func resume() {
+        if !playing {
+            toggle()
         }
     }
 
@@ -89,8 +202,11 @@ final class PlayerEngine {
                 restart(place: queue!.index, frame: 0)
                 return
             }
-            startOutput()
-            node.play()
+            if output == .device && !engine.isRunning {
+                restartHere()
+                return
+            }
+            play()
         } else {
             node.pause()
         }
@@ -157,12 +273,23 @@ final class PlayerEngine {
         feedFrom = frame
         dry = false
         heard = 0
+        lastPlayed = 0
         topUp()
-        follow()
+        shown = nil
         if playing {
-            startOutput()
-            node.play()
+            play()
         }
+        follow()
+    }
+
+    /// Starts the node, once the sound can start; when it can't, the player stays paused and says so.
+    private func play() {
+        guard startOutput() else {
+            playing = false
+            note = "The phone couldn't start the sound. Try again in a moment."
+            return
+        }
+        node.play()
     }
 
     /// Keeps the player about two seconds ahead and `now` up to date.
@@ -183,10 +310,11 @@ final class PlayerEngine {
         case .offline:
             return heard
         case .device:
-            guard let time = node.lastRenderTime, let at = node.playerTime(forNodeTime: time) else {
-                return 0
+            // A paused node, or an engine iOS stopped (a call), has no time: the last one heard holds.
+            if let time = node.lastRenderTime, let at = node.playerTime(forNodeTime: time) {
+                lastPlayed = max(0, at.sampleTime)
             }
-            return max(0, at.sampleTime)
+            return lastPlayed
         }
     }
 
@@ -195,7 +323,7 @@ final class PlayerEngine {
             return
         }
         let lib = library()
-        while schedule.end - played < Self.ahead {
+        while !dry, schedule.end - played < Self.ahead {
             if feeding == nil {
                 guard let opened = openNext(&queue, lib) else {
                     dry = true
@@ -222,29 +350,37 @@ final class PlayerEngine {
         self.queue = queue
     }
 
-    /// Opens the song at `feedPlace` (going on past the list's end), skipping those that won't play.
+    /// Opens the song at `feedPlace` (going on past the list's end), skipping those that won't play. When a whole
+    /// library's worth in a row won't, nothing here can play: it stops rather than go round for ever.
     private func openNext(_ queue: inout PlayQueue, _ lib: Library) -> (place: Int, source: SoundSource, at: Int64)? {
+        // The queue grows as it goes on past the end, so the limit is set once: past it, every song was tried.
+        let limit = lib.songs.count + queue.songs.count
+        var skipped = 0
         while true {
+            if skipped > limit {
+                note = "None of these songs are on this phone yet."
+                return nil
+            }
             if feedPlace >= queue.songs.count && !queue.extend(in: lib) {
                 return nil
             }
             let place = feedPlace
+            feedPlace += 1
+            skipped += 1
             guard let song = lib.song(queue.songs[place]) else {
-                feedPlace += 1
                 continue
             }
             guard let url = file(song) else {
                 note = "\(song.title) isn't on this phone yet, so it was skipped."
-                feedPlace += 1
                 feedFrom = 0
                 continue
             }
             guard let source = try? open(url) else {
                 note = "Couldn't play \(song.title), so it was skipped."
-                feedPlace += 1
                 feedFrom = 0
                 continue
             }
+            feedPlace = place
             if feedFrom > 0 {
                 _ = source.seek(to: feedFrom)
             }
@@ -269,14 +405,35 @@ final class PlayerEngine {
         }
         let frame = at.map { $0.place == queue.index ? $0.frame : 0 } ?? feedFrom
         now = NowPlaying(song: song, position: Double(frame) / Self.rate, playing: playing)
+        if shown?.id != song.id || shown?.playing != playing {
+            publish()
+        }
     }
 
-    private func startOutput() {
+    /// Tells the lock screen and Control Center the song, its length and place (it counts on from there itself).
+    private func publish() {
         guard output == .device else {
             return
         }
+        shown = now.map { ($0.song.id, $0.playing) }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = now.map(SessionEvents.nowPlayingInfo)
+    }
+
+    /// Readies the sound on the device: the playback session (it plays with the ring switch off and the screen
+    /// locked) and the engine. False when iOS won't start it.
+    private func startOutput() -> Bool {
+        guard output == .device else {
+            return true
+        }
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default)
+        try? session.setActive(true)
         if !engine.isRunning {
-            try? engine.start()
+            do {
+                try engine.start()
+            } catch {
+                return false
+            }
         }
         if timer == nil {
             timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -285,5 +442,6 @@ final class PlayerEngine {
                 }
             }
         }
+        return true
     }
 }

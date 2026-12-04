@@ -43,6 +43,11 @@ targets:
         # App Transport Security leaves alone; this also allows a PC name without dots.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+          # Navidrome by its Tailscale name (your-pc.something.ts.net): plain HTTP inside Tailscale, which encrypts it.
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
         NSLocalNetworkUsageDescription: String connects to String on your PC to get your library.
         # The bundled font, for numbers (SIL OFL; its licence is in String/Resources/Fonts/licenses).
         UIAppFonts:
@@ -53,6 +58,9 @@ targets:
           - UIInterfaceOrientationPortrait
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+        # Songs play on with the screen locked or another app open.
+        UIBackgroundModes:
+          - audio
   StringPhoneTests:
     type: bundle.unit-test
     platform: iOS
