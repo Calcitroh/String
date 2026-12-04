@@ -38,13 +38,19 @@
 //! [`Spectrum::read`] once per frame, and switch the spectrum off with [`Player::set_spectrum`]
 //! while no visualizer shows.
 
+// Without the player, the decks and mixer it drives go unused.
+#![cfg_attr(not(feature = "output"), allow(dead_code, unused_imports))]
+
 mod deck;
 mod engine;
 mod envelope;
 mod mixer;
 mod mp4;
+#[cfg(feature = "output")]
 mod offline;
+#[cfg(feature = "output")]
 mod output;
+#[cfg(feature = "output")]
 mod player;
 mod resample;
 mod shared;
@@ -52,7 +58,9 @@ mod source;
 mod spectrum;
 mod types;
 
+#[cfg(feature = "output")]
 pub use offline::OfflinePlayer;
+#[cfg(feature = "output")]
 pub use player::Player;
 pub use spectrum::{BANDS, Spectrum};
 pub use types::{Config, Event, Fades, Host, LoopRange, Status, Track};
@@ -108,4 +116,80 @@ pub fn decode_from(path: &std::path::Path, from: u64, frames: usize) -> Result<D
         rate: s.info().rate,
         samples,
     })
+}
+
+/// A song read in pieces at one rate, stereo f32 frames interleaved: gapless (encoder delay and padding trimmed) and
+/// resampled. String for iPhone plays songs through this.
+pub struct Stream {
+    source: source::Source,
+    resampler: resample::Resampler,
+    /// Exact frames at the output rate, when the file says how long it is.
+    frames: Option<u64>,
+    decoded: Vec<f32>,
+    /// Resampled samples not yet handed out, from `taken` on.
+    ready: Vec<f32>,
+    taken: usize,
+    /// Frames of the resampler's lead-in still to drop.
+    drop: usize,
+    done: bool,
+}
+
+impl Stream {
+    /// Opens the song at `path` to be read at `rate` Hz.
+    pub fn open(path: &std::path::Path, rate: u32) -> Result<Stream, Error> {
+        let source = source::Source::open(path)?;
+        let info = source.info();
+        let resampler = resample::Resampler::new(info.rate, rate).map_err(Error::Open)?;
+        Ok(Stream {
+            frames: info.frames.map(|f| resampler.out_frames(f)),
+            drop: resampler.lead_in(),
+            source,
+            resampler,
+            decoded: Vec::new(),
+            ready: Vec::new(),
+            taken: 0,
+            done: false,
+        })
+    }
+
+    /// The song's length in frames at the output rate, when the file says.
+    pub fn frames(&self) -> Option<u64> {
+        self.frames
+    }
+
+    /// Fills `out` (stereo, interleaved) with up to `out.len() / 2` frames; returns how many, 0 at the end.
+    pub fn read(&mut self, out: &mut [f32]) -> Result<usize, Error> {
+        let want = out.len() / 2;
+        while self.ready.len() - self.taken < want * 2 && !self.done {
+            self.ready.drain(..self.taken);
+            self.taken = 0;
+            self.decoded.clear();
+            if self.source.read(&mut self.decoded, 4096)? == 0 {
+                self.resampler.finish(0, &mut self.ready);
+                self.done = true;
+            } else {
+                self.resampler.process(&self.decoded, &mut self.ready);
+            }
+            let drop = self.drop.min(self.ready.len() / 2);
+            self.ready.drain(..drop * 2);
+            self.drop -= drop;
+        }
+        let n = ((self.ready.len() - self.taken) / 2).min(want);
+        out[..n * 2].copy_from_slice(&self.ready[self.taken..self.taken + n * 2]);
+        self.taken += n * 2;
+        Ok(n)
+    }
+
+    /// Moves to `frame` (at the output rate); the next read starts there.
+    pub fn seek(&mut self, frame: u64) -> Result<(), Error> {
+        let (from, to) = self.resampler.rates();
+        let at = ((frame as u128 * from as u128 + to as u128 / 2) / to as u128) as u64;
+        self.source.seek(at)?;
+        self.resampler.reset();
+        self.ready.clear();
+        self.taken = 0;
+        self.drop = self.resampler.lead_in();
+        self.done = false;
+        Ok(())
+    }
 }

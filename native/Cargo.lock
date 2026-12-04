@@ -4304,6 +4304,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "string-phone-audio"
+version = "2.6.0"
+dependencies = [
+ "string-audio",
+]
+
+[[package]]
 name = "string-platform"
 version = "2.6.0"
 dependencies = [

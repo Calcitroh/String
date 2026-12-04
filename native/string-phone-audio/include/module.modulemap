@@ -1,0 +1,4 @@
+module StringPhoneAudio {
+    header "string_phone_audio.h"
+    export *
+}

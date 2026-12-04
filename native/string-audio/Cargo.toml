@@ -6,6 +6,16 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The sound device, the player and the offline player. String for iPhone's decoder leaves them out: the phone plays
+# through its own AVAudioEngine.
+default = ["output"]
+output = ["dep:cpal"]
+
+[[bin]]
+name = "stringplay"
+required-features = ["output"]
+
 [dependencies]
 # Decoding: MP3, FLAC, AAC and ALAC in MP4, Ogg, WebM and WAV.
 symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "mp3", "flac", "aac", "alac", "isomp4", "mkv", "ogg", "vorbis", "pcm", "wav"] }
@@ -18,7 +28,7 @@ realfft = "3.5.1"
 # Lock-free rings between the engine thread and the sound thread.
 rtrb = "0.4.1"
 # WASAPI shared-mode output; `realtime` gives the sound thread MMCSS priority.
-cpal = { version = "0.18.2", features = ["realtime"] }
+cpal = { version = "0.18.2", features = ["realtime"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 libloading = "0.8.9"
