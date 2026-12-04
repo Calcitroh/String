@@ -32,7 +32,8 @@ final class ChangeLogTests: XCTestCase {
         let kept = try FileManager.default.contentsOfDirectory(atPath: folder.path())
             .filter { $0.hasPrefix("changes-unreadable-") }
         XCTAssertEqual(kept.count, 1)
-        XCTAssertEqual(try Data(contentsOf: folder.appending(path: kept[0])), unreadable)
+        let aside = try XCTUnwrap(kept.first, "the unreadable list wasn't set aside")
+        XCTAssertEqual(try Data(contentsOf: folder.appending(path: aside)), unreadable)
         XCTAssertEqual(log().pending.map(\.seq), [1])
     }
 
