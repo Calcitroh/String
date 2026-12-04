@@ -39,17 +39,17 @@ final class PlayerEngine {
         await fetchTask?.value
     }
 
-    @ObservationIgnored private let library: @MainActor () -> Library
-    @ObservationIgnored private let file: @MainActor (Song) -> URL?
-    @ObservationIgnored private let open: @MainActor (URL) throws -> SoundSource
+    private let library: @MainActor () -> Library
+    private let file: @MainActor (Song) -> URL?
+    private let open: @MainActor (URL) throws -> SoundSource
     /// Brings a song not yet on the phone from the PC, whole; nil plays only what's here (the mockups, some tests).
-    @ObservationIgnored private let fetch: (@MainActor (Song) async -> Bool)?
+    private let fetch: (@MainActor (Song) async -> Bool)?
     @ObservationIgnored private var fetchTask: Task<Void, Never>?
     /// Songs the PC didn't send since the last list started: skipped, not asked for again.
     @ObservationIgnored private var unsent: Set<String> = []
-    @ObservationIgnored private let output: Output
-    @ObservationIgnored private let engine = AVAudioEngine()
-    @ObservationIgnored private let node = AVAudioPlayerNode()
+    private let output: Output
+    private let engine = AVAudioEngine()
+    private let node = AVAudioPlayerNode()
     @ObservationIgnored private var schedule = Schedule()
     /// The song being read into buffers: its queue place, its decoder and the next frame to read.
     @ObservationIgnored private var feeding: (place: Int, source: SoundSource, at: Int64)?
