@@ -36,10 +36,7 @@ final class SongDecoderTests: XCTestCase {
         do {
             _ = try SongDecoder(url: fake)
             XCTFail("a text file opened as sound")
-        } catch let error as DecodeError {
-            guard case .unreadable(let why) = error else {
-                return XCTFail("\(error)")
-            }
+        } catch .unreadable(let why) {
             XCTAssertFalse(why.isEmpty)
         }
     }

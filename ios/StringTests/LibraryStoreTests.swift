@@ -3,15 +3,11 @@ import XCTest
 
 @MainActor
 final class LibraryStoreTests: XCTestCase {
-    private var folder: URL!
+    /// XCTest makes a new instance for each test, so each has a folder of its own.
+    private let folder = FileManager.default.temporaryDirectory.appending(path: "store-\(UUID().uuidString)")
     private let paired = Pairing(host: "100.101.102.103", port: 47533, token: "tok", phone: "ph1")
     private let first = Date(timeIntervalSince1970: 1_764_900_000)
     private let later = Date(timeIntervalSince1970: 1_764_900_600)
-
-    override func setUp() {
-        super.setUp()
-        folder = FileManager.default.temporaryDirectory.appending(path: "store-\(UUID().uuidString)")
-    }
 
     override func tearDown() {
         StubProtocol.reset()

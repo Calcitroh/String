@@ -73,15 +73,12 @@ final class LibraryStore {
         let fetched: SnapshotFetch
         do {
             fetched = try await client.snapshot(token: pairing.token, etag: library == nil ? nil : etag)
-        } catch let error as HubError {
+        } catch {
             switch error {
             case .unpaired: forget()
             case .cancelled: status = before
             default: status = .away(syncedAt, error)
             }
-            return
-        } catch {
-            status = .away(syncedAt, .unreachable)
             return
         }
         switch fetched {
@@ -94,7 +91,7 @@ final class LibraryStore {
             do {
                 snapshot = try Snapshot.decode(body)
             } catch {
-                status = .away(syncedAt, (error as? SnapshotError) == .newerString ? .newerString : .unexpected(200))
+                status = .away(syncedAt, error == .newerString ? .newerString : .unexpected(200))
                 return
             }
             let at = now()
@@ -112,10 +109,8 @@ final class LibraryStore {
         let paired: Paired
         do {
             paired = try await client.pair(code: link.code, name: name)
-        } catch let error as HubError {
-            return error
         } catch {
-            return .unreachable
+            return error
         }
         let made = Pairing(host: link.host, port: link.port, token: paired.token, phone: paired.phone)
         try? pairings.save(made)
