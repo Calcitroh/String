@@ -28,7 +28,14 @@ final class ChangeLog {
     init(file: URL, now: @escaping () -> Date = Date.init) {
         self.file = file
         self.now = now
-        let saved = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
+        let data = try? Data(contentsOf: file)
+        let saved = data.flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
+        if data != nil, saved == nil {
+            // A list this version can't read (a later version's, a damaged one) is set aside, never written over.
+            let aside = file.deletingLastPathComponent()
+                .appending(path: "changes-unreadable-\(Int64(now().timeIntervalSince1970 * 1000)).json")
+            try? FileManager.default.moveItem(at: file, to: aside)
+        }
         device = saved?.device ?? UUID().uuidString
         // Worked out apart first: the stored ones can't be read until every one is set.
         var pending = saved?.changes ?? []

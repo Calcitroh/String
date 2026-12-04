@@ -220,8 +220,11 @@ final class PlayerEngine {
 
     /// Plays `songs` from the song at `from`.
     func play(_ songs: [String], from: Int, context: PlayQueue.Context) {
-        // A new list ends the play before it, even of the same song.
+        // A new list ends the play before it, even of the same song. The old song's sound stops first, so no frame
+        // of it is counted again against the new list's songs.
         tally()
+        node.stop()
+        tallied = played
         endHearing()
         queue = PlayQueue(songs: songs, from: from, context: context)
         note = nil

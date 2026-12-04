@@ -35,7 +35,8 @@ final class LibraryStore {
 
     /// String's last library, as it sent it.
     private var base: Library?
-    /// Changes String has taken that its copy on the phone doesn't show yet: shown until its next copy comes.
+    /// Changes String has taken that its copy on the phone doesn't show yet: shown until its next copy comes, or
+    /// one sync more when String's copy hasn't changed.
     private var taken: [Change] = []
     /// String's last answer: it isn't taking this phone's changes yet (its switch is off, or it's older).
     private var waiting = false
@@ -112,6 +113,7 @@ final class LibraryStore {
         }
         let client = HubClient(host: pairing.host, port: pairing.port, session: session)
         let fetched: SnapshotFetch
+        let earlier = taken.count
         do {
             try await send(client, token: pairing.token)
             fetched = try await client.snapshot(token: pairing.token, etag: base == nil ? nil : etag)
@@ -126,7 +128,9 @@ final class LibraryStore {
         switch fetched {
         case .unchanged:
             let at = now()
-            taken = []
+            // String answers changes before its own copy has them, so the copy asked for right after can still be
+            // the old one: what it took this time stays shown until the next sync, and only that.
+            taken.removeFirst(min(earlier, taken.count))
             syncedAt = at
             status = .synced(at)
         case .new(let body, let tag):

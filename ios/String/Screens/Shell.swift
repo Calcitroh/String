@@ -10,10 +10,11 @@ enum Place: Hashable {
 }
 
 /// What covers the whole screen, tab bar and all.
-enum Overlay {
+enum Overlay: Equatable {
     case nowPlaying, queue
-    /// Now Playing with Add to playlist open over it.
-    case addToPlaylist
+    /// Now Playing with Add to playlist open over it, for the song playing when it opened (it stays that song if the
+    /// next one starts meanwhile).
+    case addToPlaylist(Song)
 }
 
 /// The app around the pages: the current tab or page, the mini player (when something plays) and String's tab bar,
@@ -70,7 +71,7 @@ struct Shell: View {
             stack = library.albums.first.map { [.album($0.key)] } ?? []
         case .nowplaying: overlay = .nowPlaying
         case .queue: overlay = .queue
-        case .addtoplaylist: overlay = .addToPlaylist
+        case .addtoplaylist: overlay = now.map { Overlay.addToPlaylist($0.song) }
         case .newplaylist: naming = true
         case .search: tab = .search
         case .settings: stack = [.settings]
@@ -109,9 +110,9 @@ struct Shell: View {
                     NowPlayingScreen(
                         library: library, now: now, liked: liked.contains(now.song.id),
                         close: { overlay = nil }, queue: { overlay = .queue },
-                        addToPlaylist: { overlay = .addToPlaylist })
-                    if overlay == .addToPlaylist {
-                        PlaylistPicker(library: library, song: now.song, close: { overlay = .nowPlaying })
+                        addToPlaylist: { overlay = .addToPlaylist(now.song) })
+                    if case .addToPlaylist(let song)? = overlay {
+                        PlaylistPicker(library: library, song: song, close: { overlay = .nowPlaying })
                     }
                 case .queue?:
                     QueueScreen(library: library, now: now, liked: liked, close: { overlay = nil })
