@@ -44,4 +44,10 @@ jobs:
             ~/.cargo/git
             native/target
           key: native-${{ runner.os }}-${{ hashFiles('native/Cargo.lock') }}-${{ github.run_id }}
-      - run: cargo test --release -p string-core -p string-app
+      # The runner's own TEMP is a short (8.3) name, C:\Users\RUNNER~1\...; String's file checks see each file's full
+      # name, so tests that make files there wouldn't match. runner.temp is a full name. Every test binary runs, also
+      # after one fails.
+      - run: cargo test --release --no-fail-fast -p string-core -p string-app
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
