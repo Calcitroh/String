@@ -326,20 +326,21 @@ at a time.
   runs or after one that hit problems. Each request gets a thread of its own. The self-test's `42e-settings-phone`
   and `42f-phone-link-snapshot` listen on 127.0.0.1 only, pair a made-up phone over loopback and fetch the snapshot
   twice: 200, then 304.
-  - **Changes from the phone** (`changes.rs`): `POST /v1/changes` takes `{"device", "changes": [...]}` (at most
-    1 MiB; likes, unlikes, new playlists, songs added to or taken out of a playlist, and plays heard), numbered by
-    the phone install that made them. Off unless `set.phoneChanges` (Settings → Phone, "Take likes, playlists and
-    listening from the phone"): until then the answer is `{"applied": 0, "waiting": true, "skipped": []}` and the
-    phone keeps its changes. When on, the request thread hands the batch to String's main loop (`serve::drain`,
-    from `PhoneLink::tick`) and waits up to 5 s for `{"applied", "waiting": false, "skipped": [{"seq", "why"}]}`
-    (503 after that; the batch is still applied). Each change applies once: state.json's `phoneApplied`
-    (`{device: last number}`) guards likes, playlists and plays, listening.json's `phoneHeard` guards listening
-    time, each saved with what it guards, so a batch sent again or a crash between the two saves counts nothing
-    twice. The newest change wins wherever it was made: an unlike is kept in `unliked` (`{song: ms}`), a song taken
-    out of a playlist in the playlist's `removed`, a click on this PC always counts as newest. A change naming a
-    playlist String no longer has is skipped, written to errors.log and told to the phone. A play counts when the
-    phone passed min(30 s, half the song); its seconds go to Stats as phone listening, split where the hour turns,
-    under String's names when it knows the song.
+  - **Changes from the phone** (`changes.rs`): `POST /v1/changes` takes `{"device", "changes": [...]}` (at most 1 MiB;
+    likes, unlikes, new playlists, songs added to or taken out of a playlist, and plays heard), numbered by the phone
+    install that made them. Off unless `set.phoneChanges` (Settings → Phone, "Take likes, playlists and listening from
+    the phone"): until then the answer is `{"applied": 0, "waiting": true, "skipped": []}` and the phone keeps its
+    changes. When on, the request thread hands the batch to String's main loop (`serve::drain`, from
+    `PhoneLink::tick`) and waits up to 5 s for `{"applied", "waiting": false, "skipped": [{"seq", "why"}]}` (503 after
+    that; the batch is still applied). The answer goes out only once the phone's copy of the library has been made
+    again with the changes, since the phone asks for it next. String saves right after. Each change applies once:
+    state.json's `phoneApplied` (`{device: last number}`) guards likes, playlists and plays, listening.json's
+    `phoneHeard` guards listening time, each saved with what it guards, so a batch sent again or a crash between the
+    two saves counts nothing twice. The newest change wins wherever it was made: an unlike is kept in `unliked`
+    (`{song: ms}`), a song taken out of a playlist in the playlist's `removed`, a click on this PC always counts as
+    newest. A change naming a playlist String no longer has is skipped, written to errors.log and told to the phone. A
+    play counts when the phone passed min(30 s, half the song); its seconds go to Stats as phone listening, split
+    where the hour turns, under String's names when it knows the song.
   - **Trying it on a copy**: close the String you use (the two share the single-instance names), copy its data
     folder, and open String on the copy with `--data <copy>`. The copy has the same pairings, so the phone syncs
     with it. Turn the switch on in the copy only and make changes on the phone: the copy takes them and the phone
