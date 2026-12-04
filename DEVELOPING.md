@@ -313,6 +313,19 @@ at a time.
   Apple/Deezer lookup. With a server set, a song with a picture never asks Apple; one without falls back to the
   Apple switch. A refusal (wrong key) or a server out of reach pauses uploads for 30 s. Self-tests never upload: the
   transport doesn't run with `--smoke-test`.
+- **Phone link** (`integration/phone_link/`, Settings → Phone): lets String on a phone read the library from this
+  PC. Off unless `set.phoneLink` is true. It listens on port 47533 on this PC's Tailscale address only (the local end
+  of the route to Tailscale's 100.100.100.100; no Tailscale, no listening) and answers only Tailscale addresses
+  (100.64.0.0/10, fd7a:115c:a1e0::/48) and loopback: anyone else gets a bare 403. A phone pairs with the code Settings
+  shows, also as a QR code: eight letters and digits, good for 10 minutes, used once, void after five wrong tries.
+  Pairing gives the phone a token of 32 random bytes; `<data>\phone-link.json` keeps only its SHA-256, with the
+  phone's name and when it was paired and last seen, and Remove forgets it. `GET /v1/snapshot` (wire format 1, in
+  `snapshot.rs`) is the library as the phone shows it: songs, albums, artists, likes, playlists, the tint, the cover
+  setting, lyrics timing shifts and each song's Navidrome id (read-only, matched by path, read again after a minute).
+  Its version is a hash of the body: the same version answers 304, gzip when asked. `complete` is false while a scan
+  runs or after one that hit problems. Each request gets a thread of its own. The self-test's `42e-settings-phone`
+  and `42f-phone-link-snapshot` listen on 127.0.0.1 only, pair a made-up phone over loopback and fetch the snapshot
+  twice: 200, then 304.
 - **Genres** (Home's Genres row, Settings → Genres, Edit info's Genre box): a song's genres are, in order, Edit info's
   (`edits[id].genre`, saved in String), its own genre tag when that is a real genre (`string-extras/src/genres/clean.rs`
   leaves out catch-all words like "Music" or "People & Blogs", piles of more than four keywords, and merges spellings),

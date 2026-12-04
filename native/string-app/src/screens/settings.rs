@@ -63,6 +63,11 @@ pub struct State {
     /// Scroll the Look part of Playback to the top for this many frames (the rows settle their heights meanwhile).
     pub reveal_look: u8,
     numbers: Option<(u64, Numbers)>,
+    /// Settings → Phone drew its pairing QR code (for the self-test).
+    phone_qr_drawn: bool,
+    /// The phone the person pressed Remove on, as (id, name), until they answer.
+    phone_remove: Option<(String, String)>,
+    phone_note: Option<String>,
 }
 #[derive(Default)]
 struct Numbers {
@@ -388,8 +393,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             }
         }
     }
-    let panels: [fn(&mut Ui, &mut View<'_>, &mut State); 7] =
-        [folders, playback, themes, discord, genres, updates, numbers];
+    let panels: [fn(&mut Ui, &mut View<'_>, &mut State); 8] =
+        [folders, playback, themes, discord, phone, genres, updates, numbers];
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
@@ -890,6 +895,152 @@ pub fn pick_theme(v: &mut View<'_>, id: &str) {
 fn valid_id(id: &str) -> bool {
     (15..=22).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
 }
+/// Settings → Phone: lets the person's phone reach String over Tailscale, pairs it, and lists paired phones.
+fn phone(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
+    use crate::integration::phone_link::{LinkStatus, PORT};
+    let tint = v.tint;
+    panel::panel_h(ui, "Phone", "String on your iPhone", tint);
+    let mut on = v.s.setting("phoneLink").as_bool().unwrap_or(false);
+    if panel::switch(ui, "Let my phone connect", &mut on, tint) {
+        set(v, "phoneLink", on.into());
+    }
+    let link = &v.platform.phone_link;
+    let status = link.status().clone();
+    let line = match &status {
+        _ if !on => "Off. Your phone keeps playing what it already has.".to_string(),
+        LinkStatus::Off => "Starting…".into(),
+        LinkStatus::Listening(a) => {
+            format!("On at {a}. Only your own devices on Tailscale can reach it.")
+        }
+        LinkStatus::NoTailscale => {
+            "Tailscale isn't running on this PC, so your phone can't reach String.".into()
+        }
+        LinkStatus::Failed(e) => format!("Couldn't start: {e}"),
+    };
+    panel::note(ui, &line);
+    if let (true, LinkStatus::Listening(addr)) = (on, &status) {
+        Frame::new()
+            .inner_margin(Margin::symmetric(10, 0))
+            .show(ui, |ui| match link.pairing() {
+                None => {
+                    if panel::Btn::new("Pair a phone", tint).sm().show(ui).clicked() {
+                        link.start_pairing();
+                    }
+                }
+                Some((code, expires, text)) => {
+                    ui.horizontal_top(|ui| {
+                        ui::qr::qr(ui, &text, 220.);
+                        st.phone_qr_drawn = true;
+                        ui.add_space(16.);
+                        ui.vertical(|ui| {
+                            panel::lbl(ui, "Pairing code");
+                            ui.add_space(6.);
+                            ui.label(RichText::new(&code).font(font("Mono", 26.)).color(pal().text));
+                            ui.add_space(8.);
+                            ui.add(
+                                Label::new(panel::body(&format!(
+                                    "Scan it with String on your phone, or type {} and port {} with the code.",
+                                    addr.ip(),
+                                    addr.port()
+                                )))
+                                .wrap(),
+                            );
+                            ui.add_space(6.);
+                            let left = expires - chrono::Utc::now().timestamp_millis();
+                            let minutes = (left + 59_999) / 60_000;
+                            ui.label(
+                                RichText::new(if minutes > 1 {
+                                    format!("Good for {minutes} more minutes")
+                                } else {
+                                    "Good for less than a minute more".to_string()
+                                })
+                                .font(font("Mono", 11.))
+                                .color(pal().faint),
+                            );
+                            ui.add_space(10.);
+                            if panel::Btn::new("Cancel", tint).sm().show(ui).clicked() {
+                                link.cancel_pairing();
+                            }
+                        });
+                    });
+                    // the countdown, and the code going away when it runs out
+                    ui.ctx().request_repaint_after(Duration::from_secs(1));
+                }
+            });
+        ui.add_space(12.);
+    }
+    let phones = link.phones();
+    if !phones.is_empty() {
+        Frame::new()
+            .inner_margin(Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                panel::lbl(ui, "Paired phones");
+                ui.add_space(6.);
+                let when = |ms: i64, pattern: &str| {
+                    chrono::Local
+                        .timestamp_millis_opt(ms)
+                        .single()
+                        .map_or_else(String::new, |t| t.format(pattern).to_string())
+                };
+                for p in &phones {
+                    // The button first, from the right, so a long name or date wraps beside it instead of pushing
+                    // it out of the panel (as Folders does).
+                    ui.horizontal(|ui| {
+                        ui.set_width(ui.available_width());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if panel::Btn::new("Remove", tint).sm().show(ui).clicked() {
+                                st.phone_remove = Some((p.id.clone(), p.name.clone()));
+                            }
+                            ui.add_space(8.);
+                            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                ui.add(Label::new(panel::body(&p.name).color(pal().text)).wrap());
+                                let seen = if p.seen > 0 {
+                                    format!("Last seen {}", when(p.seen, "%-d %b, %H:%M"))
+                                } else {
+                                    "Not seen yet".into()
+                                };
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(format!("Paired {} · {seen}", when(p.paired, "%-d %b %Y")))
+                                            .font(font("Mono", 11.))
+                                            .color(pal().faint),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                        });
+                    });
+                    ui.add_space(6.);
+                }
+            });
+    }
+    if let Some(note) = &st.phone_note {
+        panel::note(ui, note);
+    }
+    if on {
+        panel::note(
+            ui,
+            &format!("Windows Firewall has to let Tailscale devices reach port {PORT}, as it does for Navidrome."),
+        );
+    }
+    if let Some((id, name)) = st.phone_remove.clone()
+        && let Some(yes) = panel::ask(
+            ui.ctx(),
+            &format!("Remove {name}?"),
+            "It can't sync until you pair it again.",
+            "Remove",
+            true,
+            tint,
+        )
+    {
+        st.phone_remove = None;
+        st.phone_note = match (yes, yes.then(|| link.remove(&id))) {
+            (true, Some(Err(e))) => Some(format!("Couldn't remove it: {e}")),
+            _ => None,
+        };
+    }
+}
+
 fn discord(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     let tint = v.tint;
     panel::panel_h(ui, "Discord", "“Listening to” on your profile", tint);
@@ -1683,7 +1834,7 @@ pub mod smoke {
         });
         st.how_open = Some(false);
         st.smoke_language_menu = Some(false);
-        st.reveal_panel = Some(5);
+        st.reveal_panel = Some(6);
     }
     pub fn updates_ready(_: &mut View<'_>) -> bool {
         state().reveal_panel.is_none()
@@ -1711,6 +1862,131 @@ pub mod smoke {
             crate::smoke::fail(format!("cover-server.json holds {saved:?}"));
         }
         st.reveal_panel.is_none()
+    }
+    /// Settings → Phone switched on. In a self-test the link listens on 127.0.0.1 only; pairing starts once it does.
+    pub fn phone(v: &mut View<'_>) {
+        tidy();
+        v.go(Route::Settings);
+        set(v, "phoneLink", true.into());
+        let mut st = state();
+        st.phone_qr_drawn = false;
+        st.how_open = Some(false);
+        st.reveal_panel = Some(4);
+    }
+    pub fn phone_ready(v: &mut View<'_>) -> bool {
+        use crate::integration::phone_link::LinkStatus;
+        let link = &v.platform.phone_link;
+        match link.status() {
+            LinkStatus::Listening(a) if a.ip().is_loopback() => {}
+            LinkStatus::Listening(a) => {
+                crate::smoke::fail(format!("the phone link listens on {a}, not on this PC only"));
+                return false;
+            }
+            LinkStatus::Failed(e) => {
+                crate::smoke::fail(format!("the phone link didn't start: {e}"));
+                return false;
+            }
+            _ => return false,
+        }
+        if link.pairing().is_none() {
+            link.start_pairing();
+            return false;
+        }
+        let st = state();
+        st.reveal_panel.is_none() && st.phone_qr_drawn
+    }
+    struct PhoneCheck {
+        first: u16,
+        second: u16,
+        songs: usize,
+    }
+    static PHONE_CHECK: Mutex<Option<Result<PhoneCheck, String>>> = Mutex::new(None);
+    /// Where the self-test phone is, and since when, so a stall names its step instead of timing out unexplained.
+    static PHONE_STAGE: Mutex<Option<(&'static str, Instant)>> = Mutex::new(None);
+    fn stage(what: &'static str) {
+        *PHONE_STAGE.lock().unwrap() = Some((what, Instant::now()));
+    }
+    /// A phone pairs over loopback with the code on screen, then fetches the snapshot twice: unchanged the second time.
+    pub fn phone_snapshot(v: &mut View<'_>) {
+        *PHONE_CHECK.lock().unwrap() = None;
+        stage("starting");
+        use crate::integration::phone_link::LinkStatus;
+        let (Some((code, _, _)), LinkStatus::Listening(addr)) =
+            (v.platform.phone_link.pairing(), v.platform.phone_link.status().clone())
+        else {
+            crate::smoke::fail("there's no pairing code to use".into());
+            return;
+        };
+        std::thread::spawn(move || {
+            let result = phone_check(&format!("http://{addr}"), &code);
+            *PHONE_CHECK.lock().unwrap() = Some(result);
+        });
+    }
+    fn phone_check(base: &str, code: &str) -> Result<PhoneCheck, String> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .into();
+        let e = |what: &'static str| move |e: ureq::Error| format!("{what}: {e}");
+        stage("pairing");
+        let mut paired = agent
+            .post(format!("{base}/v1/pair"))
+            .send_json(serde_json::json!({"code": code, "name": "Self-test phone"}))
+            .map_err(e("pairing"))?;
+        let answer: Value = paired.body_mut().read_json().map_err(e("pairing's answer"))?;
+        let token = answer["token"].as_str().ok_or("no token came back")?.to_string();
+        stage("the first snapshot");
+        let mut first = agent
+            .get(format!("{base}/v1/snapshot"))
+            .header("Authorization", format!("Bearer {token}"))
+            .call()
+            .map_err(e("the first snapshot"))?;
+        let etag = first
+            .headers()
+            .get("ETag")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        stage("the first snapshot's body");
+        let doc: Value = first.body_mut().read_json().map_err(e("the first snapshot's body"))?;
+        stage("the second snapshot");
+        let second = agent
+            .get(format!("{base}/v1/snapshot"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("If-None-Match", &etag)
+            .call()
+            .map_err(e("the second snapshot"))?;
+        Ok(PhoneCheck {
+            first: first.status().as_u16(),
+            second: second.status().as_u16(),
+            songs: doc["songs"].as_array().map_or(0, Vec::len),
+        })
+    }
+    pub fn phone_snapshot_ready(v: &mut View<'_>) -> bool {
+        // Looked at, never taken: the case asks again each frame until its screenshot, and that can be well after
+        // the phone has finished.
+        let check = PHONE_CHECK.lock().unwrap();
+        let Some(result) = check.as_ref() else {
+            if let Some((what, since)) = *PHONE_STAGE.lock().unwrap()
+                && since.elapsed() > Duration::from_secs(10)
+            {
+                crate::smoke::fail(format!("the phone is stuck at {what}"));
+            }
+            return false;
+        };
+        let want = v.s.models.songs.len();
+        match result {
+            Err(e) => crate::smoke::fail(format!("the phone's requests failed: {e}")),
+            Ok(c) if (c.first, c.second, c.songs) != (200, 304, want) => crate::smoke::fail(format!(
+                "the phone got {} then {} with {} songs; wanted 200, then 304, with {want}",
+                c.first, c.second, c.songs
+            )),
+            Ok(_) if !v.platform.phone_link.phones().iter().any(|p| p.name == "Self-test phone") => {
+                crate::smoke::fail("the paired phone isn't in Settings' list".into())
+            }
+            Ok(_) => {}
+        }
+        true
     }
     pub fn tidy() {
         let mut st = state();

@@ -6,6 +6,7 @@ pub mod glyph;
 pub mod logo_disc;
 pub mod menus;
 pub mod panel;
+pub mod qr;
 pub mod queue_drawer;
 pub mod record;
 pub mod side_playlists;

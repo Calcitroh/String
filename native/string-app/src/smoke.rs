@@ -155,6 +155,16 @@ pub const CASES: &[Case] = &[
         ready: crate::screens::settings::smoke::cover_server_ready,
     },
     Case {
+        name: "42e-settings-phone",
+        prepare: crate::screens::settings::smoke::phone,
+        ready: crate::screens::settings::smoke::phone_ready,
+    },
+    Case {
+        name: "42f-phone-link-snapshot",
+        prepare: crate::screens::settings::smoke::phone_snapshot,
+        ready: crate::screens::settings::smoke::phone_snapshot_ready,
+    },
+    Case {
         name: "42c-home-genres",
         prepare: crate::ui::genre_row::smoke::seed,
         ready: crate::ui::genre_row::smoke::drawn,
