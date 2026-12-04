@@ -4,7 +4,9 @@ name: iPhone
 on:
   push:
     branches: [iphone]
-    paths: ['ios/**', '.github/workflows/ios.yml']
+    # The phone's decoder is String's own (native/string-audio, wrapped by native/string-phone-audio).
+    paths: ['ios/**', '.github/workflows/ios.yml', 'native/string-audio/**', 'native/string-phone-audio/**',
+      'native/Cargo.lock']
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,6 +25,8 @@ jobs:
       - uses: actions/checkout@v5
       - run: xcodebuild -version
       - run: brew install xcodegen
+      # String's own decoder for the phone, from native/string-phone-audio.
+      - run: ios/ci/build-decoder.sh
       - run: xcodegen generate
         working-directory: ios
       # The stand-in for String on the PC that the pairing shots talk to answers as the hub does.
