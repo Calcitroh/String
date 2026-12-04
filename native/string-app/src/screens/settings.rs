@@ -939,7 +939,7 @@ fn phone(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                             ui.add_space(8.);
                             ui.add(
                                 Label::new(panel::body(&format!(
-                                    "Scan it with String on your phone, or type {} and port {} with the code.",
+                                    "Scan it with your iPhone's Camera, or type {} and port {} with the code in String on the phone.",
                                     addr.ip(),
                                     addr.port()
                                 )))
@@ -1662,6 +1662,21 @@ fn own_cover_server(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
 mod tests {
     use super::*;
     use string_extras::cover_server;
+    /// The self-test's phone leaves the snapshot's size and how long it took, to compare libraries by.
+    #[test]
+    fn the_phone_check_writes_the_snapshot_size() {
+        let dir = std::env::temp_dir().join(format!("string-phone-numbers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = serde_json::to_vec(&vec![serde_json::json!({"title": "Tidewater"}); 50]).unwrap();
+        smoke::phone_numbers(&dir, 50, &body, 12);
+        let n: Value = serde_json::from_slice(&std::fs::read(dir.join("phone-snapshot.json")).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(n["songs"], 50);
+        assert_eq!(n["bytes"], body.len());
+        let gzip = n["gzipBytes"].as_u64().unwrap();
+        assert!(gzip > 0 && gzip < body.len() as u64, "{gzip} of {}", body.len());
+        assert_eq!(n["fetchMs"], 12);
+    }
     /// The cover-server tests watch one process-wide counter: one at a time.
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     #[test]
@@ -1936,6 +1951,7 @@ pub mod smoke {
         let answer: Value = paired.body_mut().read_json().map_err(e("pairing's answer"))?;
         let token = answer["token"].as_str().ok_or("no token came back")?.to_string();
         stage("the first snapshot");
+        let asked = Instant::now();
         let mut first = agent
             .get(format!("{base}/v1/snapshot"))
             .header("Authorization", format!("Bearer {token}"))
@@ -1948,7 +1964,18 @@ pub mod smoke {
             .unwrap_or_default()
             .to_string();
         stage("the first snapshot's body");
-        let doc: Value = first.body_mut().read_json().map_err(e("the first snapshot's body"))?;
+        let body = first
+            .body_mut()
+            .with_config()
+            .limit(256 << 20)
+            .read_to_vec()
+            .map_err(e("the first snapshot's body"))?;
+        let ms = asked.elapsed().as_millis() as u64;
+        let doc: Value = serde_json::from_slice(&body).map_err(|e| format!("the first snapshot's body: {e}"))?;
+        let songs = doc["songs"].as_array().map_or(0, Vec::len);
+        if let Some(out) = crate::smoke::out() {
+            phone_numbers(out, songs, &body, ms);
+        }
         stage("the second snapshot");
         let second = agent
             .get(format!("{base}/v1/snapshot"))
@@ -1959,8 +1986,20 @@ pub mod smoke {
         Ok(PhoneCheck {
             first: first.status().as_u16(),
             second: second.status().as_u16(),
-            songs: doc["songs"].as_array().map_or(0, Vec::len),
+            songs,
         })
+    }
+    /// `phone-snapshot.json` in the self-test's output: the library's size as the phone gets it (as sent, and
+    /// gzipped as the hub sends it to a phone that asks), and how long the first fetch took over loopback.
+    pub(super) fn phone_numbers(out: &std::path::Path, songs: usize, body: &[u8], ms: u64) {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let gzip = gz.write_all(body).and_then(|()| gz.finish()).map_or(0, |z| z.len());
+        let numbers = serde_json::json!({"songs": songs, "bytes": body.len(), "gzipBytes": gzip, "fetchMs": ms});
+        let _ = std::fs::write(
+            out.join("phone-snapshot.json"),
+            serde_json::to_vec_pretty(&numbers).unwrap_or_default(),
+        );
     }
     pub fn phone_snapshot_ready(v: &mut View<'_>) -> bool {
         // Looked at, never taken: the case asks again each frame until its screenshot, and that can be well after
