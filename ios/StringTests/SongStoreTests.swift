@@ -1,0 +1,72 @@
+@testable import StringPhone
+import XCTest
+
+/// The phone's own copy of the songs: Navidrome's original files in Application Support, out of the iCloud backup,
+/// with a list of what's there that survives a restart and drops a file that has gone.
+@MainActor
+final class SongStoreTests: XCTestCase {
+    private let folder = FileManager.default.temporaryDirectory.appending(path: "songs-\(UUID().uuidString)")
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: folder)
+        super.tearDown()
+    }
+
+    /// A downloaded file, as the client leaves it where the store said.
+    private func arrive(_ store: SongStore, _ navidrome: String, _ bytes: String = "fLaC made-up sound") throws {
+        let file = store.incoming(navidrome: navidrome)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(bytes.utf8).write(to: file)
+        try store.keep(navidrome: navidrome, from: file)
+    }
+
+    func test_whatIsKeptSurvivesARestart() throws {
+        let store = SongStore(folder: folder)
+        try arrive(store, "nd0001")
+        let again = SongStore(folder: folder)
+        XCTAssertEqual(again.kept, ["nd0001"])
+        let file = try XCTUnwrap(again.file(navidrome: "nd0001"))
+        XCTAssertEqual(file.pathExtension, "flac")
+        XCTAssertEqual(try Data(contentsOf: file), Data("fLaC made-up sound".utf8))
+        XCTAssertEqual(again.bytes, 18)
+    }
+
+    func test_aFileGoneFromThePhoneIsFetchedAgain() throws {
+        let store = SongStore(folder: folder)
+        try arrive(store, "nd0001")
+        try arrive(store, "nd0007", "ID3 made-up sound")
+        try FileManager.default.removeItem(at: try XCTUnwrap(store.file(navidrome: "nd0001")))
+        let again = SongStore(folder: folder)
+        XCTAssertEqual(again.kept, ["nd0007"])
+        XCTAssertNil(again.file(navidrome: "nd0001"))
+        let plan = DownloadPlan(songs: [("a", "nd0001"), ("b", "nd0007")], complete: true, kept: again.kept)
+        XCTAssertEqual(plan.fetch.map(\.navidrome), ["nd0001"])
+    }
+
+    func test_theSongsStayOutOfTheBackup() throws {
+        let store = SongStore(folder: folder)
+        try arrive(store, "nd0001")
+        XCTAssertEqual(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+    }
+
+    func test_removedSongsLeaveThePhone() throws {
+        let store = SongStore(folder: folder)
+        try arrive(store, "nd0001")
+        try arrive(store, "nd0007")
+        let gone = try XCTUnwrap(store.file(navidrome: "nd0001"))
+        store.remove(["nd0001"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: gone.path))
+        XCTAssertEqual(store.kept, ["nd0007"])
+        XCTAssertEqual(SongStore(folder: folder).kept, ["nd0007"])
+    }
+
+    /// Files are named by what they hold (Navidrome's headers don't always say), so the decoder gets the right hint.
+    func test_eachFileIsNamedByWhatItHolds() throws {
+        for (tone, kind) in [("tone.opus", "opus"), ("tone.m4a", "m4a"), ("tone.flac", "flac"), ("tone.mp3", "mp3")] {
+            let url = try XCTUnwrap(Bundle(for: SongStoreTests.self).url(forResource: tone, withExtension: nil), tone)
+            XCTAssertEqual(SongStore.kind(of: try Data(contentsOf: url).prefix(64)), kind, tone)
+        }
+        XCTAssertEqual(SongStore.kind(of: Data("RIFF\u{0}\u{0}\u{0}\u{0}WAVEfmt ".utf8)), "wav")
+        XCTAssertEqual(SongStore.kind(of: Data("something else".utf8)), "audio")
+    }
+}

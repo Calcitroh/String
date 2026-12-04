@@ -24,4 +24,13 @@ final class FormatTests: XCTestCase {
         XCTAssertEqual(length(30, short: true), "<1m")
         XCTAssertEqual(length(4320, short: true), "1h 12m")
     }
+
+    /// Sizes as iPhone Storage writes them: decimal megabytes and gigabytes.
+    func test_sizeOnThePhone() {
+        XCTAssertEqual(size(0), "0 MB")
+        XCTAssertEqual(size(400_000), "< 1 MB")
+        XCTAssertEqual(size(820_400_000), "820 MB")
+        XCTAssertEqual(size(4_249_000_000), "4.2 GB")
+        XCTAssertEqual(size(12_000_000_000), "12 GB")
+    }
 }

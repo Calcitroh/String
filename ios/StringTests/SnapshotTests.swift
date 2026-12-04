@@ -30,6 +30,13 @@ final class SnapshotTests: XCTestCase {
         XCTAssertEqual(s.lyricsShift, [#"d:\music\morrow lane\glass harbour\03 glass harbour.flac"#: 0.4])
     }
 
+    /// Each song keeps Navidrome's id for its file, which is how the phone finds its own copy.
+    func test_songsKnowTheirFileInNavidrome() throws {
+        let library = Library(snapshot: try Snapshot.decode(Self.fixture()))
+        XCTAssertEqual(library.songs.first { $0.title == "Tidewater" }?.navidrome, "nd0001")
+        XCTAssertNil(try XCTUnwrap(library.songs.first { $0.title == "Mile Marker" }).navidrome)
+    }
+
     func test_libraryFromSnapshot() throws {
         let library = Library(snapshot: try Snapshot.decode(Self.fixture()))
         XCTAssertEqual(library.tint, .arc)

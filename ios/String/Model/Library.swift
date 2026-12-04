@@ -7,6 +7,8 @@ struct Song: Identifiable, Hashable, Sendable {
     let title, artist, album, albumKey, artistKey: String
     let duration: Double
     let number, disc, year: Int
+    /// Navidrome's id for the song's file, where the phone gets its copy; nil when Navidrome doesn't have it.
+    var navidrome: String? = nil
 }
 
 struct Album: Identifiable, Sendable {

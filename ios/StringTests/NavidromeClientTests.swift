@@ -77,6 +77,18 @@ final class NavidromeClientTests: XCTestCase {
         XCTAssertEqual(e?.words, "Navidrome isn't answering on your PC.")
     }
 
+    /// The first fill asks for Wi-Fi only: on mobile data iOS refuses the call, and the phone says it's waiting.
+    func test_mobileDataWaitsForWiFi() async {
+        StubProtocol.answer { _ in
+            throw URLError(
+                .notConnectedToInternet,
+                userInfo: [NSURLErrorNetworkUnavailableReasonKey: URLError.NetworkUnavailableReason.expensive.rawValue])
+        }
+        let e = await error { try await self.client().ping() }
+        XCTAssertEqual(e, .needsWiFi)
+        XCTAssertEqual(e?.words, "Waiting for Wi-Fi to bring your songs over.")
+    }
+
     func test_aSongIsMovedIntoPlaceWhole() async throws {
         StubProtocol.answer(200, "OggS made-up sound", headers: ["Content-Type": "audio/ogg"])
         let file = folder.appending(path: "songs/one.opus")

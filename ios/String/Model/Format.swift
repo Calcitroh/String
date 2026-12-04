@@ -34,6 +34,11 @@ func songCount(_ n: Int) -> String {
     n == 1 ? "1 song" : "\(n) songs"
 }
 
+/// A size as iPhone Storage writes it: "820 MB", "4.2 GB".
+func size(_ bytes: Int64) -> String {
+    ""
+}
+
 /// Whole seconds, never below zero: a negative or unreadable time counts as none.
 private func whole(_ seconds: Double) -> Int {
     guard seconds.isFinite, seconds > 0 else { return 0 }

@@ -19,6 +19,8 @@ enum NavidromeError: Error, Equatable {
     case couldNotSave
     /// The app cut the call short.
     case cancelled
+    /// On mobile data while the songs may only come over Wi-Fi.
+    case needsWiFi
 
     /// What to tell the person; nil for a call the app cut short.
     var words: String? {
@@ -32,6 +34,7 @@ enum NavidromeError: Error, Equatable {
         case .unexpected: "Navidrome answered in a way String doesn't understand."
         case .couldNotSave: "The phone couldn't keep the song. Is it full?"
         case .cancelled: nil
+        case .needsWiFi: nil
         }
     }
 }
