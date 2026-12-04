@@ -41,4 +41,19 @@ final class PairLinkTests: XCTestCase {
     func test_shownAsTheStringShowsIt() {
         XCTAssertEqual(PairLink(host: "h", port: 1, code: "ABCD2345").shownCode, "ABCD-2345")
     }
+
+    /// A link from the QR code fills the Pair screen's boxes the way a person would type them, and reads back the same.
+    func test_theAddressAsAPersonTypesIt() {
+        let links = [
+            PairLink(host: "100.64.0.1", port: 47533, code: "ABCD2345"),
+            PairLink(host: "100.64.0.1", port: 5000, code: "ABCD2345"),
+            PairLink(host: "fd7a:115c:a1e0::1", port: 5000, code: "ABCD2345"),
+            PairLink(host: "fd7a:115c:a1e0::1", port: 47533, code: "ABCD2345"),
+        ]
+        XCTAssertEqual(links.map(\.shownAddress),
+                       ["100.64.0.1", "100.64.0.1:5000", "[fd7a:115c:a1e0::1]:5000", "fd7a:115c:a1e0::1"])
+        for link in links {
+            XCTAssertEqual(PairLink.typed(address: link.shownAddress, code: link.shownCode), link)
+        }
+    }
 }

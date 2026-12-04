@@ -16,6 +16,12 @@ final class SampleLibraryTests: XCTestCase {
         }
     }
 
+    /// Likes come newest first, as String on the PC sends them.
+    func test_likesAreNewestFirst() {
+        let times = library.liked.map(\.at)
+        XCTAssertEqual(times, times.sorted(by: >))
+    }
+
     func test_songsSitOnTheirAlbum() {
         for song in library.songs {
             let album = library.album(song.albumKey)

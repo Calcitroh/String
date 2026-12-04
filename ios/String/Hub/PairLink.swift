@@ -3,7 +3,7 @@ import Foundation
 /// Where String on the PC listens and the pairing code it shows. It comes from the link in String's QR code
 /// (`string-phone://pair?h=<address>&p=<port>&c=<code>`, which the iPhone's Camera opens in this app) or from what the
 /// person types.
-struct PairLink: Equatable, Sendable {
+struct PairLink: Hashable, Sendable {
     let host: String
     let port: Int
     /// Eight letters, without the dash.
@@ -12,6 +12,11 @@ struct PairLink: Equatable, Sendable {
     static let defaultPort = 47533
     /// The letters String's codes are made of (`phones.rs`): no I, L, O, 0 or 1.
     static let alphabet = Set("ABCDEFGHJKMNPQRSTUVWXYZ23456789")
+
+    /// The address as a person would type it: the port only when it isn't String's own.
+    var shownAddress: String {
+        ""
+    }
 
     /// The code as String shows it: `ABCD-2345`.
     var shownCode: String {

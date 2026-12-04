@@ -9,3 +9,12 @@ enum ScreenRoute: String, CaseIterable {
         return ScreenRoute(rawValue: arguments[flag + 1]) ?? .home
     }
 }
+
+/// Where the library comes from: String on the PC, or the made-up one the screenshot run shows (`-library sample`).
+enum LibrarySource: Equatable {
+    case hub, sample
+
+    static func from(arguments: [String]) -> LibrarySource {
+        .hub
+    }
+}

@@ -26,6 +26,8 @@ enum HubError: Error, Equatable, Sendable {
     case unreachable
     /// String on the PC sends a newer wire format than this app reads.
     case newerString
+    /// The app cut the call short (it went to the background): nothing to tell the person.
+    case cancelled
     case unexpected(Int)
 }
 

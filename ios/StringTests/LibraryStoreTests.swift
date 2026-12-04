@@ -118,6 +118,48 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertNil(s.library)
     }
 
+    /// Library and Search have nothing to show until the first copy arrives; this line says why, in plain words.
+    func test_emptyLineSaysWhatToDo() async throws {
+        XCTAssertEqual(store(nil) { self.first }.emptyLine, "Pair with String on your PC to see your library here.")
+        let waiting = store(paired) { self.first }
+        XCTAssertEqual(waiting.emptyLine, "Getting your library from String on your PC…")
+        StubProtocol.fail(.cannotConnectToHost)
+        await waiting.sync()
+        XCTAssertEqual(waiting.emptyLine, "String isn't open on your PC.")
+        let none = #"{"api":1,"complete":true,"tint":"mono","art":"tinted","songs":[],"albums":[],"artists":[],"liked":[],"playlists":[],"lyricsShift":{}}"#
+        StubProtocol.answer(200, none, headers: ["ETag": #""v0""#])
+        await waiting.sync()
+        XCTAssertEqual(waiting.emptyLine, "Your library in String on your PC has no songs yet.")
+        try answerWithTheFixture()
+        await waiting.sync()
+        XCTAssertNil(waiting.emptyLine)
+    }
+
+    /// A sync cut short (the app going to the background) is not trouble: nothing changes.
+    func test_aCancelledSyncChangesNothing() async throws {
+        try answerWithTheFixture()
+        let s = store(paired) { self.first }
+        await s.sync()
+        StubProtocol.fail(.cancelled)
+        await s.sync()
+        XCTAssertEqual(s.status, .synced(first))
+        XCTAssertNil(s.awayLine)
+    }
+
+    func test_pairingProblemsInPlainWords() {
+        XCTAssertEqual(LibraryStore.pairingProblem(.refused("That code has run out.")), "That code has run out.")
+        XCTAssertEqual(
+            LibraryStore.pairingProblem(.stringClosed),
+            "Nothing answered there. Is String open on your PC, with Let my phone connect on in Settings → Phone?")
+        XCTAssertEqual(
+            LibraryStore.pairingProblem(.unreachable),
+            "Can't reach your PC. Check the address, and that Tailscale is on here and on the PC.")
+        XCTAssertNil(LibraryStore.pairingProblem(.cancelled))
+        for error: HubError in [.unpaired, .notReady, .newerString, .unexpected(500)] {
+            XCTAssertFalse(LibraryStore.pairingProblem(error)?.isEmpty ?? true, "\(error)")
+        }
+    }
+
     func test_unpairForgetsThePairingOnly() async throws {
         try answerWithTheFixture()
         let s = store(paired) { self.first }

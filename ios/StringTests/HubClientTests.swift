@@ -78,6 +78,13 @@ final class HubClientTests: XCTestCase {
         }
     }
 
+    /// A call the app cut short isn't a connection problem to tell the person about.
+    func test_aCancelledCallIsNotTrouble() async {
+        StubProtocol.fail(.cancelled)
+        let e = await error { _ = try await self.client().snapshot(token: "tok", etag: nil) }
+        XCTAssertEqual(e, .cancelled)
+    }
+
     func test_ipv6AddressInBrackets() async throws {
         StubProtocol.answer(304)
         _ = try await client(host: "fd7a:115c:a1e0::1").snapshot(token: "tok", etag: nil)

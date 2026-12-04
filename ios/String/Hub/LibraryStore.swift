@@ -160,10 +160,22 @@ final class LibraryStore {
                 return words + copy
             case .unexpected:
                 return "Couldn't sync with String on your PC." + copy
+            case .cancelled:
+                return nil
             }
         default:
             return nil
         }
+    }
+
+    /// What Library and Search say while there's no library to show, or nil when there is one.
+    var emptyLine: String? {
+        nil
+    }
+
+    /// Why pairing didn't work, in plain words; nil when there's nothing to say.
+    static func pairingProblem(_ error: HubError) -> String? {
+        ""
     }
 
     /// "9:40" for today, "Dec 3" for another day.
