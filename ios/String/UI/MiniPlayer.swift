@@ -8,6 +8,7 @@ struct MiniPlayer: View {
     var tint: Tint = .mono
     var coverTint: Tint?
     var open: () -> Void = {}
+    @Environment(PlayerEngine.self) private var player: PlayerEngine?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -36,7 +37,7 @@ struct MiniPlayer: View {
                 GlyphButton(
                     symbol: liked ? "heart.fill" : "heart", size: 16,
                     color: liked ? Palette.secondary : Palette.faint, label: liked ? "Liked" : "Like")
-                PlayButton(playing: now.playing, size: 40, tint: tint)
+                PlayButton(playing: now.playing, size: 40, tint: tint) { player?.toggle() }
             }
             .padding(.leading, 14)
             .padding(.trailing, 12)

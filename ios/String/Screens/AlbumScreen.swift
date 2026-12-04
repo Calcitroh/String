@@ -18,6 +18,7 @@ struct CollectionHeader<Picture: View>: View {
     let facts: String
     var tint: Tint = .mono
     var canPlay = true
+    var play: () -> Void = {}
     @ViewBuilder var picture: () -> Picture
 
     var body: some View {
@@ -41,7 +42,7 @@ struct CollectionHeader<Picture: View>: View {
                 .lineLimit(2)
             if canPlay {
                 HStack(spacing: 14) {
-                    PlayButton(playing: false, size: 56, tint: tint)
+                    PlayButton(playing: false, size: 56, tint: tint, action: play)
                     GlyphButton(symbol: "shuffle", size: 17, color: Palette.secondary, label: "Shuffle")
                     GlyphButton(symbol: "ellipsis", size: 17, color: Palette.muted, label: "More")
                 }
@@ -59,6 +60,7 @@ struct AlbumScreen: View {
     let now: NowPlaying?
     let liked: Set<String>
     var back: () -> Void = {}
+    @Environment(PlayerEngine.self) private var player: PlayerEngine?
 
     var body: some View {
         let songs = album.songs.compactMap { library.song($0) }
@@ -70,7 +72,7 @@ struct AlbumScreen: View {
                 CollectionHeader(
                     kind: songs.count == 1 ? "Single" : "Album", name: album.name,
                     facts: "\(album.artist) · \(album.year) · \(songCount(songs.count)), \(length(total, short: false))",
-                    tint: library.tint
+                    tint: library.tint, play: { player?.play(songs.map(\.id), from: 0, context: .album(album.key)) }
                 ) {
                     CoverView(seed: album.key, tint: coverTint)
                 }
@@ -90,6 +92,7 @@ struct AlbumScreen: View {
                         SongRow(
                             song: song, lead: .number, liked: liked.contains(song.id), current: song == now?.song,
                             showArtist: song.artist != album.artist, tint: library.tint)
+                        .plays(songs.map(\.id), from: songs.firstIndex(of: song) ?? 0, context: .album(album.key))
                     }
                 }
                 .padding(.top, 4)

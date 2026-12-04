@@ -136,9 +136,10 @@ struct HomeScreen: View {
                 if !library.liked.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         SectionHeading("Liked lately")
-                        ForEach(library.liked.prefix(4), id: \.song) { like in
+                        ForEach(Array(library.liked.prefix(4).enumerated()), id: \.element.song) { i, like in
                             if let song = library.song(like.song) {
                                 SongRow(song: song, lead: .cover, liked: true, tint: library.tint, coverTint: coverTint)
+                                    .plays(library.liked.map(\.song), from: i, context: .liked)
                             }
                         }
                     }

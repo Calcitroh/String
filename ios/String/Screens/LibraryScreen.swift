@@ -136,17 +136,22 @@ struct LibraryScreen: View {
             }
         case .songs:
             LazyVStack(spacing: 0) {
-                ForEach(library.songs.sorted { $0.title.localizedCompare($1.title) == .orderedAscending }) { song in
+                let sorted = library.songs.sorted { $0.title.localizedCompare($1.title) == .orderedAscending }
+                let ids = sorted.map(\.id)
+                ForEach(Array(sorted.enumerated()), id: \.element.id) { i, song in
                     SongRow(
                         song: song, lead: .cover, liked: liked.contains(song.id), tint: library.tint,
                         coverTint: coverTint)
+                    .plays(ids, from: i, context: .songs)
                 }
             }
         case .liked:
             LazyVStack(spacing: 0) {
-                ForEach(library.liked, id: \.song) { like in
+                let ids = library.liked.map(\.song)
+                ForEach(Array(library.liked.enumerated()), id: \.element.song) { i, like in
                     if let song = library.song(like.song) {
                         SongRow(song: song, lead: .cover, liked: true, tint: library.tint, coverTint: coverTint)
+                            .plays(ids, from: i, context: .liked)
                     }
                 }
             }

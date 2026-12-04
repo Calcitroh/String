@@ -6,7 +6,8 @@ struct StringPhoneApp: App {
     private let source: LibrarySource
     private let opening: PairLink?
     @State private var store: LibraryStore
-    @State private var songs = SongSync.standard()
+    @State private var songs: SongSync
+    @State private var player: PlayerEngine
 
     init() {
         let arguments = ProcessInfo.processInfo.arguments
@@ -16,9 +17,15 @@ struct StringPhoneApp: App {
         if let login = NavidromeLogin.from(arguments: arguments) {
             try? KeychainNavidromeLoginStore().save(login)
         }
-        _store = State(
-            initialValue: LibraryStore(
-                pairings: KeychainPairingStore(), cache: SnapshotCache.standard(), session: HubClient.session()))
+        let store = LibraryStore(
+            pairings: KeychainPairingStore(), cache: SnapshotCache.standard(), session: HubClient.session())
+        let songs = SongSync.standard()
+        _store = State(initialValue: store)
+        _songs = State(initialValue: songs)
+        _player = State(
+            initialValue: PlayerEngine(
+                library: { store.library ?? .empty },
+                file: { song in song.navidrome.flatMap { songs.store.file(navidrome: $0) } }))
     }
 
     var body: some Scene {
@@ -34,6 +41,7 @@ struct StringPhoneApp: App {
                         route: route, library: store.library ?? .empty, now: nil, recent: [], hub: store,
                         songs: songs, opening: opening)
                         .modifier(KeepInStep(store: store, songs: songs))
+                        .environment(player)
                 }
             }
             .preferredColorScheme(.dark)

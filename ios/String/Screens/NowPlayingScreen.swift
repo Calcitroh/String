@@ -7,6 +7,7 @@ struct NowPlayingScreen: View {
     let now: NowPlaying
     var liked = false
     var close: () -> Void = {}
+    @Environment(PlayerEngine.self) private var player: PlayerEngine?
     var queue: () -> Void = {}
 
     var body: some View {
@@ -89,11 +90,15 @@ struct NowPlayingScreen: View {
                 HStack(spacing: 0) {
                     GlyphButton(symbol: "shuffle", size: 17, color: Palette.muted, label: "Shuffle")
                     Spacer()
-                    GlyphButton(symbol: "backward.end.fill", size: 21, color: Palette.text, label: "Previous")
+                    GlyphButton(symbol: "backward.end.fill", size: 21, color: Palette.text, label: "Previous") {
+                        player?.previous()
+                    }
                     Spacer()
-                    PlayButton(playing: now.playing, size: 72, tint: library.tint)
+                    PlayButton(playing: now.playing, size: 72, tint: library.tint) { player?.toggle() }
                     Spacer()
-                    GlyphButton(symbol: "forward.end.fill", size: 21, color: Palette.text, label: "Next")
+                    GlyphButton(symbol: "forward.end.fill", size: 21, color: Palette.text, label: "Next") {
+                        player?.next()
+                    }
                     Spacer()
                     GlyphButton(symbol: "repeat", size: 17, color: Palette.muted, label: "Repeat")
                 }

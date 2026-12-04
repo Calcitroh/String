@@ -116,10 +116,11 @@ struct SearchScreen: View {
                     if !songs.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
                             SectionHeading("Songs", count: "\(songs.count)")
-                            ForEach(songs) { song in
+                            ForEach(Array(songs.enumerated()), id: \.element.id) { i, song in
                                 SongRow(
                                     song: song, lead: .cover, liked: liked.contains(song.id), tint: library.tint,
                                     coverTint: coverTint)
+                                .plays(songs.map(\.id), from: i, context: .search)
                             }
                         }
                     }

@@ -18,7 +18,10 @@ enum Overlay {
 /// with Now Playing and the queue over everything when open.
 struct Shell: View {
     let library: Library
-    let now: NowPlaying?
+    /// What the mockups show playing; with a player, what it plays.
+    private let given: NowPlaying?
+    @Environment(PlayerEngine.self) private var player: PlayerEngine?
+    private var now: NowPlaying? { player?.now ?? given }
     let recent: [String]
     /// String on the PC, when the library comes from it; nil for the made-up sample.
     let hub: LibraryStore?
@@ -36,7 +39,7 @@ struct Shell: View {
         songs: SongSync? = nil, opening: PairLink? = nil, searchStart: String = ""
     ) {
         self.library = library
-        self.now = now
+        given = now
         self.recent = recent
         self.hub = hub
         self.songs = songs

@@ -9,6 +9,8 @@ struct PlaylistScreen: View {
     let liked: Set<String>
     var back: () -> Void = {}
 
+    @Environment(PlayerEngine.self) private var player: PlayerEngine?
+
     var body: some View {
         let songs = playlist.songs.compactMap { library.song($0) }
         let total = songs.reduce(0) { $0 + $1.duration }
@@ -21,7 +23,8 @@ struct PlaylistScreen: View {
                     facts: songs.isEmpty
                         ? "No songs yet"
                         : "\(songCount(songs.count)) · \(length(total, short: false))",
-                    tint: library.tint, canPlay: !songs.isEmpty
+                    tint: library.tint, canPlay: !songs.isEmpty,
+                    play: { player?.play(songs.map(\.id), from: 0, context: .playlist(playlist.id)) }
                 ) {
                     PlaylistCover(playlist: playlist, library: library)
                 }
@@ -34,10 +37,11 @@ struct PlaylistScreen: View {
                     Rule(color: Palette.hair)
                         .padding(.top, 22)
                     LazyVStack(spacing: 0) {
-                        ForEach(Array(songs.enumerated()), id: \.offset) { _, song in
+                        ForEach(Array(songs.enumerated()), id: \.offset) { i, song in
                             SongRow(
                                 song: song, lead: .cover, liked: liked.contains(song.id), current: song == now?.song,
                                 tint: library.tint, coverTint: coverTint)
+                            .plays(songs.map(\.id), from: i, context: .playlist(playlist.id))
                         }
                     }
                     .padding(.top, 6)
