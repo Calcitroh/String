@@ -43,6 +43,12 @@ struct PairLink: Hashable, Sendable {
         return PairLink(host: host, port: port, code: code)
     }
 
+    /// A link handed over at launch (`-open <link>`), as the screenshot run pairs: iOS asks before it passes a link
+    /// from the simulator's tools to the app, and no script can answer.
+    static func from(arguments: [String]) -> PairLink? {
+        nil
+    }
+
     /// What the person typed: an address with or without `:port` (IPv6 in brackets when it has a port), and the code
     /// in any case, with or without the dash or spaces.
     static func typed(address: String, code: String) -> PairLink? {

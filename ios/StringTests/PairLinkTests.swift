@@ -24,6 +24,16 @@ final class PairLinkTests: XCTestCase {
         }
     }
 
+    func test_aLinkHandedOverAtLaunch() {
+        let link = "string-phone://pair?h=127.0.0.1&p=47533&c=ABCD2345"
+        XCTAssertEqual(
+            PairLink.from(arguments: ["StringPhone", "-open", link]),
+            PairLink(host: "127.0.0.1", port: 47533, code: "ABCD2345"))
+        XCTAssertNil(PairLink.from(arguments: ["StringPhone"]))
+        XCTAssertNil(PairLink.from(arguments: ["StringPhone", "-open"]))
+        XCTAssertNil(PairLink.from(arguments: ["StringPhone", "-open", "https://example.com/pair"]))
+    }
+
     func test_readsTheCodeAsPeopleTypeIt() {
         XCTAssertEqual(
             PairLink.typed(address: "100.101.102.103", code: "abcd 2345"),
