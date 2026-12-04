@@ -250,6 +250,24 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertNotEqual(s.library?.liked.first?.song, lamps)
     }
 
+    /// String answers the changes before its own copy has them: the copy asked for right after is the old one (304).
+    /// The like stays shown until a new copy comes.
+    func test_takenChangesStayThroughAnUnchangedCopy() async throws {
+        try answerWithTheFixture()
+        let s = store(paired) { self.first }
+        await s.sync()
+        StubProtocol.answer { request in
+            request.url?.path == "/v1/changes"
+                ? (200, [:], Data(#"{"applied":1,"waiting":false,"skipped":[]}"#.utf8))
+                : (304, ["ETag": #""v1""#], Data())
+        }
+        s.like(lamps)
+        await s.changeSync?.value
+        XCTAssertEqual(calls, ["POST /v1/changes", "GET /v1/snapshot"])
+        XCTAssertEqual(s.changes.pending, [])
+        XCTAssertEqual(s.library?.liked.first?.song, lamps)
+    }
+
     func test_waitingChangesStayAndSaySo() async throws {
         try answer(changes: #"{"applied":0,"waiting":true,"skipped":[]}"#)
         let s = store(paired) { self.first }
