@@ -39,7 +39,7 @@ struct TabBar: View {
                             Image(systemName: t.symbol)
                                 .font(.system(size: 18, weight: lit ? .semibold : .regular))
                             Text(t.title.uppercased())
-                                .font(Typeface.heading.font(10.5))
+                                .font(Typeface.heading(10.5))
                                 .tracking(2)
                         }
                         .foregroundStyle((lit ? tint.rgba : Palette.faint).color)

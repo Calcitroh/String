@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # screenshots.sh <app> <out-dir> <udid>: every screen in dark appearance, Home and Now Playing in light appearance,
-# the heading faces on three screens, Home at the largest text size, the fonts page, and the launch screen caught in
-# light appearance, all on the made-up library; then pairing with a stand-in for String on the PC (fake-hub.py) from a
+# Home at the largest text size, and the launch screen caught in light appearance, all on the made-up library; then pairing with a stand-in for String on the PC (fake-hub.py) from a
 # fresh install, the library it sends, and the phone with String gone. Every picture must be dark (check-dark.py runs
 # on them next).
 set -euo pipefail
@@ -9,8 +8,6 @@ app=$1
 out=$2
 udid=$3
 routes="home albums artists songs liked playlist album nowplaying queue search settings pair"
-# The heading candidates (Typeface.swift's Heading).
-faces="sf barlow ddin"
 
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$out"
@@ -43,12 +40,6 @@ xcrun simctl ui "$udid" appearance dark
 xcrun simctl ui "$udid" content_size large
 for route in $routes; do
   shot "dark-$route.png" -screen "$route" -library sample
-done
-shot fonts.png -screen fonts -library sample
-for face in $faces; do
-  for route in home album nowplaying; do
-    shot "font-$face-$route.png" -screen "$route" -heading "$face" -library sample
-  done
 done
 xcrun simctl ui "$udid" content_size extra-extra-extra-large
 shot dark-home-xxxl.png -screen home -library sample

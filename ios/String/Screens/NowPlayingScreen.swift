@@ -42,7 +42,7 @@ struct NowPlayingScreen: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         Text(song.title)
-                            .font(Typeface.heading.font(30))
+                            .font(Typeface.heading(30))
                             .foregroundStyle(Palette.text.color)
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)

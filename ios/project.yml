@@ -44,10 +44,8 @@ targets:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         NSLocalNetworkUsageDescription: String connects to String on your PC to get your library.
-        # Bundled fonts (SIL OFL; licences in String/Resources/Fonts/licenses).
+        # The bundled font, for numbers (SIL OFL; its licence is in String/Resources/Fonts/licenses).
         UIAppFonts:
-          - BarlowSemiCondensed-SemiBold.ttf
-          - D-DIN-Bold.otf
           - CascadiaMono-Regular.ttf
         UILaunchScreen:
           UIColorName: LaunchBackground

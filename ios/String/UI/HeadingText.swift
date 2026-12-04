@@ -14,7 +14,7 @@ struct HeadingText: View {
 
     var body: some View {
         Text(text.uppercased())
-            .font(Typeface.heading.font(size))
+            .font(Typeface.heading(size))
             .tracking(size * 0.22)
             .foregroundStyle(color.color)
             .lineLimit(1)

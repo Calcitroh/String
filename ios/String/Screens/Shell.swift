@@ -43,7 +43,7 @@ struct Shell: View {
         var stack: [Place] = []
         var overlay: Overlay?
         switch route {
-        case .home, .fonts: break
+        case .home: break
         case .albums: (tab, section) = (.library, .albums)
         case .artists: (tab, section) = (.library, .artists)
         case .songs: (tab, section) = (.library, .songs)

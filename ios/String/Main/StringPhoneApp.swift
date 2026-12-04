@@ -20,14 +20,12 @@ struct StringPhoneApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                switch (route, source) {
-                case (.fonts, _):
-                    FontsScreen()
-                case (_, .sample):
+                switch source {
+                case .sample:
                     Shell(
                         route: route, library: SampleLibrary.library, now: SampleLibrary.nowPlaying,
                         recent: SampleLibrary.recent, searchStart: "harbour")
-                case (_, .hub):
+                case .hub:
                     Shell(
                         route: route, library: store.library ?? .empty, now: nil, recent: [], hub: store,
                         opening: opening)

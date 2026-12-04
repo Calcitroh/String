@@ -30,7 +30,7 @@ struct CollectionHeader<Picture: View>: View {
             HeadingText(kind, size: 11, color: Palette.muted)
                 .padding(.bottom, 6)
             Text(name)
-                .font(Typeface.heading.font(30))
+                .font(Typeface.heading(30))
                 .foregroundStyle(Palette.text.color)
                 .lineLimit(3)
                 .minimumScaleFactor(0.8)
