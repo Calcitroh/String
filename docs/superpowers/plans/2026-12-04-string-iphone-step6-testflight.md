@@ -65,8 +65,9 @@ Swift 6, SwiftUI, XCTest.
   `Jane Q Example`, team `AB12CD34EF`):
   - `test_blanks_each_signing_identity`: for `Apple Distribution: Jane Q Example (AB12CD34EF)`, `Apple Development:
     Created via API (AB12CD34EF)`, `iPhone Distribution: Jane Q Example`,
-    `iPhone Developer: Jane Q Example (AB12CD34EF)`, `Developer ID Application: Jane Q Example (AB12CD34EF)`, each inside `Signing Identity: "…"`: the result has no
-    `Jane`, no `Example`, no `AB12CD34EF`, and still starts `Signing Identity:`.
+    `iPhone Developer: Jane Q Example (AB12CD34EF)`, `Developer ID Application: Jane Q Example (AB12CD34EF)`, each
+    inside `Signing Identity: "…"`: the result has no `Jane`, no `Example`, no `AB12CD34EF`, and still starts
+    `Signing Identity:`.
   - `test_blanks_json_escaped`: `{"identity":"\"Apple Distribution: Jane Q Example (AB12CD34EF)\""}` has no `Jane`.
   - `test_blanks_team_id_anywhere`: with `APPLE_TEAM_ID=AB12CD34EF` in the env, `team AB12CD34EF.app.string` loses it.
   - `test_blanks_email`: `jane.example@icloud.com` → no `@icloud`.
