@@ -84,6 +84,9 @@ struct HomeScreen: View {
                         if let line = hub?.awayLine {
                             AwayLine(text: line)
                         }
+                        if let line = hub?.changesLine {
+                            AwayLine(text: line)
+                        }
                         if let line = songs?.line {
                             AwayLine(text: line)
                         }

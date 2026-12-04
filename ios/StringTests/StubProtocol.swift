@@ -67,17 +67,18 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        let handler = Self.lock.withLock {
+        // The handler gets the request with its body read, as the test saw it sent.
+        let (kept, handler) = Self.lock.withLock {
             var kept = request
             kept.httpBody = Self.body(of: request)
             Self.seen.append(kept)
-            return Self.handler
+            return (kept, Self.handler)
         }
         do {
             guard let handler else {
                 throw URLError(.cannotConnectToHost)
             }
-            let (status, headers, body) = try handler(request)
+            let (status, headers, body) = try handler(kept)
             let response = HTTPURLResponse(
                 url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

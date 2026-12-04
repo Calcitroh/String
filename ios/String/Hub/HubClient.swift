@@ -100,7 +100,23 @@ struct HubClient: Sendable {
 
     /// Hands String the phone's changes, oldest first.
     func send(token: String, device: String, changes: [Change]) async throws(HubError) -> ChangesReply {
-        throw .unexpected(0)
+        struct Batch: Encodable {
+            let device: String
+            let changes: [Change]
+        }
+        var request = URLRequest(url: url("/v1/changes"), timeoutInterval: 30)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(Batch(device: device, changes: changes))
+        let (data, response) = try await send(request)
+        guard response.statusCode == 200 else {
+            throw Self.error(response.statusCode, data)
+        }
+        guard let reply = try? JSONDecoder().decode(ChangesReply.self, from: data) else {
+            throw .unexpected(response.statusCode)
+        }
+        return reply
     }
 
     private func url(_ path: String) -> URL {

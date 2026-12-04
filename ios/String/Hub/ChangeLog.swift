@@ -96,8 +96,14 @@ final class ChangeLog {
         do {
             let folder = file.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            // Kept in the phone's backup (it's small): a phone restored from it still sends what String hasn't had.
             try JSONEncoder().encode(saved).write(to: file, options: .atomic)
+            // Kept out of the phone's backup: a phone restored from an older one would number new changes as ones
+            // String already counted from this install, and String would pass them over. A restored phone starts
+            // afresh, with a new name.
+            var marked = file
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try marked.setResourceValues(values)
         } catch {
             // A full phone: the change stays in memory and is tried again with the next save.
         }

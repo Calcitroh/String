@@ -14,11 +14,13 @@ enum SyncStatus: Equatable, Sendable {
 }
 
 /// The library the phone shows and how it keeps it in step with String on the PC: the kept copy loads at start, then
-/// each `sync()` asks String for the library only when it changed (its ETag), and says plainly why it couldn't.
+/// each `sync()` hands String the changes made on the phone and asks for the library only when it changed (its
+/// ETag), and says plainly why it couldn't.
 @MainActor
 @Observable
 final class LibraryStore {
-    private(set) var library: Library?
+    /// What the phone shows: String's last library with the phone's changes on top.
+    var library: Library? { base?.applying(taken + changes.pending) }
     private(set) var status: SyncStatus
     private(set) var pairing: Pairing?
     /// When the phone's copy was last known to match String's.
@@ -31,12 +33,25 @@ final class LibraryStore {
     /// The sync a change started, for the tests to wait on.
     @ObservationIgnored private(set) var changeSync: Task<Void, Never>?
 
+    /// String's last library, as it sent it.
+    private var base: Library?
+    /// Changes String has taken that its copy on the phone doesn't show yet: shown until its next copy comes.
+    private var taken: [Change] = []
+    /// String's last answer: it isn't taking this phone's changes yet (its switch is off, or it's older).
+    private var waiting = false
+    /// The changes String passed over in the last sync, with why.
+    private var skipped: [ChangesReply.Skipped] = []
+    /// How many changes go in one call: well under the 1 MiB String takes, even with long names.
+    static let part = 500
+
     private let pairings: PairingStore
     private let cache: SnapshotCache
     private let session: URLSession
     private let now: () -> Date
     @ObservationIgnored private var etag: String?
     @ObservationIgnored private var running = false
+    /// A change came in while a sync ran: it goes round once more.
+    @ObservationIgnored private var again = false
 
     init(
         pairings: PairingStore, cache: SnapshotCache, session: URLSession, changes: ChangeLog,
@@ -60,33 +75,46 @@ final class LibraryStore {
         }
         self.complete = complete
         self.pairing = pairing
-        self.library = library
+        base = library
         self.etag = etag
         self.syncedAt = syncedAt
         status = pairing == nil ? .notPaired : syncedAt.map { .synced($0) } ?? .syncing
     }
 
-    /// Brings the copy up to date with String, if the phone is paired and String answers.
+    /// Hands String the phone's changes, then brings the copy up to date, if the phone is paired and String answers.
     func sync() async {
-        guard let pairing else {
+        guard pairing != nil else {
             if status != .forgotten {
                 status = .notPaired
             }
             return
         }
         guard !running else {
+            again = true
             return
         }
         running = true
         defer { running = false }
+        skipped = []
+        repeat {
+            again = false
+            await syncOnce()
+        } while again && pairing != nil
+    }
+
+    private func syncOnce() async {
+        guard let pairing else {
+            return
+        }
         let before = status
-        if library == nil {
+        if base == nil {
             status = .syncing
         }
         let client = HubClient(host: pairing.host, port: pairing.port, session: session)
         let fetched: SnapshotFetch
         do {
-            fetched = try await client.snapshot(token: pairing.token, etag: library == nil ? nil : etag)
+            try await send(client, token: pairing.token)
+            fetched = try await client.snapshot(token: pairing.token, etag: base == nil ? nil : etag)
         } catch {
             switch error {
             case .unpaired: forget()
@@ -98,6 +126,7 @@ final class LibraryStore {
         switch fetched {
         case .unchanged:
             let at = now()
+            taken = []
             syncedAt = at
             status = .synced(at)
         case .new(let body, let tag):
@@ -109,12 +138,60 @@ final class LibraryStore {
                 return
             }
             let at = now()
-            library = Library(snapshot: snapshot)
+            base = Library(snapshot: snapshot)
+            taken = []
             complete = snapshot.complete
             etag = tag
             syncedAt = at
             status = .synced(at)
             try? cache.save(body: body, etag: tag, at: at)
+        }
+    }
+
+    /// Hands String the waiting changes, oldest first, in parts. Throws only when String can't be reached or forgot
+    /// this phone: a String that isn't taking changes (switch off, older, or troubled) never holds the library up.
+    private func send(_ client: HubClient, token: String) async throws(HubError) {
+        while !changes.pending.isEmpty {
+            let part = Array(changes.pending.prefix(Self.part))
+            let reply: ChangesReply
+            do {
+                reply = try await client.send(token: token, device: changes.device, changes: part)
+            } catch {
+                switch error {
+                case .unexpected, .newerString:
+                    waiting = true
+                    return
+                case .notReady:
+                    return
+                case .unpaired, .refused, .stringClosed, .unreachable, .cancelled:
+                    throw error
+                }
+            }
+            waiting = reply.waiting
+            skipped += reply.skipped
+            let passed = Set(reply.skipped.map(\.seq))
+            taken += part.filter { $0.seq <= reply.applied && !passed.contains($0.seq) }
+            let left = changes.pending.count
+            changes.drop(through: reply.applied)
+            if reply.waiting || changes.pending.count == left {
+                return
+            }
+        }
+    }
+
+    /// Notes a change made on the phone; String gets it at once when it can.
+    private func record(_ kind: Change.Kind) {
+        changes.record(kind)
+        guard pairing != nil else {
+            return
+        }
+        if running {
+            again = true
+        } else if changeSync == nil {
+            changeSync = Task { [weak self] in
+                await self?.sync()
+                self?.changeSync = nil
+            }
         }
     }
 
@@ -149,19 +226,46 @@ final class LibraryStore {
         status = .forgotten
     }
 
-    func like(_ song: String) {}
+    func like(_ song: String) {
+        record(.like(song: song))
+    }
 
-    func unlike(_ song: String) {}
+    func unlike(_ song: String) {
+        record(.unlike(song: song))
+    }
 
-    /// Makes a playlist named `name` and returns its id.
-    func newPlaylist(named name: String) -> String { "" }
+    /// Makes a playlist named `name` and returns its id: 16 hex digits, as String makes them.
+    func newPlaylist(named name: String) -> String {
+        let hex = String(UInt64.random(in: .min ... .max), radix: 16)
+        let id = String(repeating: "0", count: 16 - hex.count) + hex
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        record(.newPlaylist(id: id, name: name.isEmpty ? "New playlist" : name))
+        return id
+    }
 
-    func add(_ song: String, to playlist: String) {}
+    func add(_ song: String, to playlist: String) {
+        record(.add(playlist: playlist, song: song))
+    }
 
-    func remove(_ song: String, from playlist: String) {}
+    func remove(_ song: String, from playlist: String) {
+        record(.remove(playlist: playlist, song: song))
+    }
 
     /// What Home says about the phone's changes, or nil when there's nothing to say.
-    var changesLine: String? { nil }
+    var changesLine: String? {
+        func count(_ n: Int) -> String { n == 1 ? "1 change" : "\(n) changes" }
+        if let first = skipped.first {
+            return "String skipped \(count(skipped.count)): \(first.why)"
+        }
+        let left = changes.pending.count
+        guard left > 0 else {
+            return nil
+        }
+        if case .away = status {
+            return "\(count(left)) will reach String when it's open on your PC."
+        }
+        return waiting ? "String on your PC isn't taking changes from this phone yet." : nil
+    }
 
     /// The quiet sentence Home shows when the phone can't sync, or nil when all is well.
     var awayLine: String? {
