@@ -7,9 +7,9 @@ import XCTest
 final class DownloaderTests: XCTestCase {
     private let folder = FileManager.default.temporaryDirectory.appending(path: "fill-\(UUID().uuidString)")
     private let login = NavidromeLogin(address: "100.64.0.1:4533", user: "ana", password: "sesame")
-    private static let refused =
+    nonisolated private static let refused =
         #"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Wrong username or password"}}}"#
-    private static let notFound =
+    nonisolated private static let notFound =
         #"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":70,"message":"Song not found"}}}"#
 
     override func tearDown() {
