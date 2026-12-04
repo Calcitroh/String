@@ -1,0 +1,47 @@
+# String for iPhone to TestFlight. A push that changes this workflow or its scripts makes a dry run with no secrets
+# (an unsigned archive for real iPhones). Started by hand, it archives, has Apple sign the build with the team's
+# cloud-managed certificate through an App Store Connect API key, and uploads it for internal testers. Once a month it
+# does the same by itself, but GitHub runs schedules only from the default branch, so that starts once this file is on
+# main (and GitHub pauses schedules after 60 days without activity in a public repository; the app warns before its
+# build runs out).
+#
+# This repository is public, and so is this log. The signing certificate carries the membership holder's legal name,
+# so ios/ci/testflight.sh shows nothing an Apple tool prints except through ios/ci/quiet.py, and this workflow keeps
+# no artifacts: a signed build goes only to Apple. Secrets: ASC_KEY (the .p8 file's text), ASC_KEY_ID, ASC_ISSUER_ID,
+# APPLE_TEAM_ID, STRING_BUNDLE_ID, and SIGNER_NAME (optional: the name on the certificate, only to blank it out).
+name: TestFlight
+on:
+  push:
+    branches: [iphone]
+    paths: ['.github/workflows/testflight.yml', 'ios/ci/testflight.sh', 'ios/ci/quiet.py', 'ios/ci/check-privacy.py']
+  workflow_dispatch:
+  schedule:
+    - cron: '17 6 1 * *'
+permissions:
+  contents: read
+concurrency:
+  # One at a time, and an upload is never cut off by the next run.
+  group: testflight
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@v5
+      - run: brew install xcodegen
+      - run: ios/ci/build-decoder.sh
+      - run: python3 ios/ci/test_quiet.py
+      - run: python3 ios/ci/test_check_privacy.py
+      - run: ios/ci/testflight.sh
+        env:
+          SHIP: ${{ github.event_name != 'push' }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          STRING_BUNDLE_ID: ${{ secrets.STRING_BUNDLE_ID }}
+          SIGNER_NAME: ${{ secrets.SIGNER_NAME }}
