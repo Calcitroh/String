@@ -61,6 +61,9 @@ targets:
         # Songs play on with the screen locked or another app open.
         UIBackgroundModes:
           - audio
+        # No encryption of its own: HTTPS is iOS's, and CryptoKit only hashes (Navidrome's sign-in token, file
+        # names), which export rules leave out. Without this, every TestFlight build waits for that answer.
+        ITSAppUsesNonExemptEncryption: false
   StringPhoneTests:
     type: bundle.unit-test
     platform: iOS

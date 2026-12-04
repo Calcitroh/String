@@ -35,6 +35,8 @@ jobs:
       - run: python3 ios/ci/test_fake_navidrome.py
       # The filter that keeps signing output off the public log (testflight.yml).
       - run: python3 ios/ci/test_quiet.py
+      # The check that the privacy manifest declares the APIs Apple asks about (run on the app after the tests).
+      - run: python3 ios/ci/test_check_privacy.py
       - id: sim
         # A failed pick stops here, before the tests ask for a simulator with no id.
         run: |
@@ -43,6 +45,7 @@ jobs:
       - run: >
           xcodebuild test -project ios/StringPhone.xcodeproj -scheme StringPhone
           -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath ios/build
+      - run: python3 ios/ci/check-privacy.py ios/build/Build/Products/Debug-iphonesimulator/StringPhone.app
       - run: >
           ios/ci/screenshots.sh ios/build/Build/Products/Debug-iphonesimulator/StringPhone.app
           ios/build/screenshots "${{ steps.sim.outputs.udid }}"
