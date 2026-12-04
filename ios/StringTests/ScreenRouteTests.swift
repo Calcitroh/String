@@ -2,9 +2,19 @@
 import XCTest
 
 final class ScreenRouteTests: XCTestCase {
-    func test_routeFromLaunchArguments() {
+    func test_everyRouteParsesToItself() {
+        for route in ScreenRoute.allCases {
+            XCTAssertEqual(ScreenRoute.from(arguments: ["app", "-screen", route.rawValue]), route)
+        }
+        XCTAssertEqual(
+            ScreenRoute.allCases.map(\.rawValue),
+            ["home", "albums", "artists", "songs", "liked", "playlist", "album", "nowplaying", "queue", "search",
+             "settings", "fonts"])
+    }
+
+    func test_unknownOrMissingOpensHome() {
         XCTAssertEqual(ScreenRoute.from(arguments: ["app"]), .home)
-        XCTAssertEqual(ScreenRoute.from(arguments: ["app", "-screen", "about"]), .about)
+        XCTAssertEqual(ScreenRoute.from(arguments: ["app", "-screen", "about"]), .home)
         XCTAssertEqual(ScreenRoute.from(arguments: ["app", "-screen", "nope"]), .home)
         XCTAssertEqual(ScreenRoute.from(arguments: ["app", "-screen"]), .home)
     }
