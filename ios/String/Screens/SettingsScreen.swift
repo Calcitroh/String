@@ -9,9 +9,6 @@ struct SettingsScreen: View {
     var back: () -> Void = {}
     var pair: () -> Void = {}
     @State private var unpairAsked = false
-    @State private var address = ""
-    @State private var user = ""
-    @State private var password = ""
 
     private var version: String {
         let info = Bundle.main.infoDictionary ?? [:]
@@ -66,14 +63,7 @@ struct SettingsScreen: View {
                         }
                     }
                 }
-                HairlinePanel {
-                    VStack(alignment: .leading, spacing: 12) {
-                        PanelTitle(title: "Navidrome", note: "Where songs come from")
-                        Field(label: "Address", prompt: "http://your-pc:4533", text: $address)
-                        Field(label: "User", prompt: "Your Navidrome user", text: $user)
-                        Field(label: "Password", prompt: "Your Navidrome password", text: $password, secret: true)
-                    }
-                }
+                NavidromePanel()
                 HairlinePanel {
                     VStack(alignment: .leading, spacing: 12) {
                         PanelTitle(title: "Storage", note: "On this phone")

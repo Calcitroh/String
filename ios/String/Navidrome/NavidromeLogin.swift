@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// The Navidrome login the songs come from, as the person typed it in Settings.
 struct NavidromeLogin: Codable, Equatable, Sendable {
@@ -7,7 +8,8 @@ struct NavidromeLogin: Codable, Equatable, Sendable {
     var password: String
 }
 
-/// The Navidrome login in the iPhone's Keychain. Stub until the tests have failed.
+/// The Navidrome login in the iPhone's Keychain, readable after the first unlock (so downloads can run in the
+/// background) and never carried to another phone by a backup.
 struct KeychainNavidromeLoginStore: Sendable {
     let service: String
 
@@ -15,11 +17,38 @@ struct KeychainNavidromeLoginStore: Sendable {
         self.service = service
     }
 
-    func load() -> NavidromeLogin? {
-        nil
+    private var query: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: "navidrome",
+        ]
     }
 
-    func save(_ login: NavidromeLogin) throws {}
+    func load() -> NavidromeLogin? {
+        var ask = query
+        ask[kSecReturnData as String] = true
+        ask[kSecMatchLimit as String] = kSecMatchLimitOne
+        var found: CFTypeRef?
+        guard SecItemCopyMatching(ask as CFDictionary, &found) == errSecSuccess, let data = found as? Data else {
+            return nil
+        }
+        return try? JSONDecoder().decode(NavidromeLogin.self, from: data)
+    }
 
-    func clear() {}
+    func save(_ login: NavidromeLogin) throws {
+        let data = try JSONEncoder().encode(login)
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(add as CFDictionary, nil)
+        guard status == errSecSuccess else {
+            throw KeychainError(status: status)
+        }
+    }
+
+    func clear() {
+        SecItemDelete(query as CFDictionary)
+    }
 }
