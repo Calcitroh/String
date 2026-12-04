@@ -166,7 +166,9 @@ struct NamePrompt: View {
                         .font(Typeface.ui(15))
                         .foregroundStyle(Palette.text.color)
                         .textInputAutocapitalization(.sentences)
-                        .submitLabel(.done)
+                        // The plain return key: iOS draws Done in bright blue. The cursor is white for the same reason.
+                        .submitLabel(.return)
+                        .tint(Palette.text.color)
                         .focused($typing)
                         .onSubmit(make)
                         .padding(.horizontal, 12)
