@@ -8,10 +8,12 @@ struct StringPhoneApp: App {
         WindowGroup {
             Group {
                 switch route {
-                case .home:
-                    HomePlaceholder()
-                case .about:
-                    AboutScreen()
+                case .fonts:
+                    FontsScreen()
+                default:
+                    Shell(
+                        route: route, library: SampleLibrary.library, now: SampleLibrary.nowPlaying,
+                        recent: SampleLibrary.recent)
                 }
             }
             .preferredColorScheme(.dark)

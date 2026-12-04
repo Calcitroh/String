@@ -33,8 +33,14 @@ jobs:
       - run: >
           ios/ci/screenshots.sh ios/build/Build/Products/Debug-iphonesimulator/StringPhone.app
           ios/build/screenshots "${{ steps.sim.outputs.udid }}"
+      # Every picture must be dark; a bright one fails the run, and the pictures still upload below.
+      - run: |
+          python3 -m venv ios/build/venv
+          ios/build/venv/bin/pip install --quiet pillow
+          ios/build/venv/bin/python ios/ci/check-dark.py ios/build/screenshots
       # Only unsigned simulator pictures are kept: anyone can download a public repository's artifacts.
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: screenshots
           path: ios/build/screenshots

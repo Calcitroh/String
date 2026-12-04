@@ -29,6 +29,11 @@ func length(_ seconds: Double, short: Bool) -> String {
     }
 }
 
+/// "1 song", "12 songs".
+func songCount(_ n: Int) -> String {
+    n == 1 ? "1 song" : "\(n) songs"
+}
+
 /// Whole seconds, never below zero: a negative or unreadable time counts as none.
 private func whole(_ seconds: Double) -> Int {
     guard seconds.isFinite, seconds > 0 else { return 0 }

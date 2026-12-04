@@ -1,0 +1,65 @@
+import SwiftUI
+
+/// One song in a list: its number or cover, title and artist, a heart when liked, and its time in mono. A long title
+/// is cut short before it can reach the time.
+struct SongRow: View {
+    enum Lead {
+        case number, cover
+    }
+
+    let song: Song
+    var lead: Lead = .number
+    var liked = false
+    var current = false
+    var showArtist = true
+    var tint: Tint = .mono
+    var coverTint: Tint?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            switch lead {
+            case .number:
+                Group {
+                    if current {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(tint.rgba.color)
+                    } else {
+                        Text("\(song.number)")
+                            .font(Typeface.mono(12))
+                            .foregroundStyle(Palette.faint.color)
+                    }
+                }
+                .frame(width: 22)
+            case .cover:
+                CoverView(seed: song.albumKey, tint: coverTint)
+                    .frame(width: 42, height: 42)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(song.title)
+                    .font(Typeface.ui(15, .medium))
+                    .foregroundStyle((current ? tint.rgba : Palette.text).color)
+                    .lineLimit(1)
+                if showArtist {
+                    Text(song.artist)
+                        .font(Typeface.ui(12.5))
+                        .foregroundStyle(Palette.muted.color)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            if liked {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.secondary.color)
+                    .accessibilityLabel("Liked")
+            }
+            Text(clock(song.duration))
+                .font(Typeface.mono(12))
+                .foregroundStyle(Palette.faint.color)
+                .fixedSize()
+        }
+        .padding(.vertical, 7)
+        .contentShape(Rectangle())
+    }
+}
