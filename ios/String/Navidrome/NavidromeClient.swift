@@ -34,7 +34,7 @@ enum NavidromeError: Error, Equatable {
         case .unexpected: "Navidrome answered in a way String doesn't understand."
         case .couldNotSave: "The phone couldn't keep the song. Is it full?"
         case .cancelled: nil
-        case .needsWiFi: nil
+        case .needsWiFi: "Waiting for Wi-Fi to bring your songs over."
         }
     }
 }
@@ -59,6 +59,18 @@ final class NavidromeClient: Sendable {
         password = login.password
         self.session = session
         self.salt = salt
+    }
+
+    /// A session for songs and covers: on Wi-Fi only (iOS keeps the calls off mobile data and Low Data Mode) until the
+    /// first fill is done, then on any network.
+    static func session(wifiOnly: Bool) -> URLSession {
+        let config = URLSessionConfiguration.default
+        config.allowsExpensiveNetworkAccess = !wifiOnly
+        config.allowsConstrainedNetworkAccess = !wifiOnly
+        config.httpMaximumConnectionsPerHost = 4
+        config.timeoutIntervalForResource = 3600
+        config.urlCache = nil
+        return URLSession(configuration: config)
     }
 
     /// Twelve random hex digits.
@@ -165,10 +177,13 @@ final class NavidromeClient: Sendable {
     }
 
     /// A refused connection means the PC answered but Navidrome isn't running; no answer at all means the PC or
-    /// Tailscale is off.
+    /// Tailscale is off; a network iOS kept the call off (mobile data, Low Data Mode) means waiting for Wi-Fi.
     private static func connection(_ error: any Error) -> NavidromeError {
         if error is CancellationError {
             return .cancelled
+        }
+        if let reason = (error as? URLError)?.networkUnavailableReason, reason == .expensive || reason == .constrained {
+            return .needsWiFi
         }
         switch (error as? URLError)?.code {
         case .cannotConnectToHost?: return .notAnswering

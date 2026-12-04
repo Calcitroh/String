@@ -81,6 +81,31 @@ shot hub-paired-library.png -screen albums
 shot hub-settings.png -screen settings
 grep -q "POST /v1/pair" "$out/../fake-hub.log" || { echo "the phone never asked to pair"; cat "$out/../fake-hub.log"; exit 1; }
 grep -q '"GET /v1/snapshot HTTP/1.1" 304' "$out/../fake-hub.log" || { echo "the phone never got a 304"; cat "$out/../fake-hub.log"; exit 1; }
+# The songs come over from a stand-in for Navidrome (two made-up tones for the two songs it has), with the login
+# handed over at launch as Settings would keep it. Settings then counts them on the phone.
+nd_port=47534
+python3 "$here/fake-navidrome.py" "$here/../StringTests/Fixtures/tones" "$nd_port" > "$out/../fake-navidrome.log" 2>&1 &
+navidrome=$!
+trap 'kill "$hub" "$navidrome" 2> /dev/null || true' EXIT
+for _ in $(seq 1 150); do
+  grep -q "listening on" "$out/../fake-navidrome.log" 2> /dev/null && break
+  sleep 0.2
+done
+grep -q "listening on" "$out/../fake-navidrome.log" || { echo "the fake Navidrome didn't start"; cat "$out/../fake-navidrome.log"; exit 1; }
+shot hub-songs-home.png -navidrome "127.0.0.1:$nd_port" listener made-up-password
+for _ in $(seq 1 100); do
+  [ "$(grep -c 'GET /rest/download' "$out/../fake-navidrome.log")" -ge 2 ] && break
+  sleep 0.2
+done
+for id in nd0001 nd0007; do
+  grep -q "GET /rest/download?.*id=$id" "$out/../fake-navidrome.log" || { echo "the phone never fetched $id"; cat "$out/../fake-navidrome.log"; exit 1; }
+done
+sleep 2
+shot hub-songs-settings.png -screen settings
+kept="$(xcrun simctl get_app_container "$udid" "$bundle" data)/Library/Application Support/String/songs/songs.json"
+python3 -c 'import json,sys; n=len(json.load(open(sys.argv[1]))); print(f"{n} songs kept on the phone"); sys.exit(n != 2)' "$kept" || { echo "the phone didn't keep both songs"; cat "$kept" 2> /dev/null; exit 1; }
+kill "$navidrome"
+wait "$navidrome" 2> /dev/null || true
 # String closed: the phone keeps its copy and says so.
 kill "$hub"
 wait "$hub" 2> /dev/null || true

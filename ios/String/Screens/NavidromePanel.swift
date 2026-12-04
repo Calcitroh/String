@@ -4,6 +4,8 @@ import SwiftUI
 /// in the Keychain.
 struct NavidromePanel: View {
     var store = KeychainNavidromeLoginStore()
+    /// Called once a login Navidrome took is kept, so the songs can start coming over.
+    var saved: () -> Void = {}
     @State private var address = ""
     @State private var user = ""
     @State private var password = ""
@@ -50,6 +52,7 @@ struct NavidromePanel: View {
             try await NavidromeClient(login: login, session: HubClient.session()).ping()
             try? store.save(login)
             result = "Navidrome said yes. Songs will come from here."
+            saved()
         } catch {
             result = error.words
         }

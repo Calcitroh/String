@@ -23,6 +23,8 @@ final class LibraryStore {
     private(set) var pairing: Pairing?
     /// When the phone's copy was last known to match String's.
     private(set) var syncedAt: Date?
+    /// String had read its whole library when it sent this copy: only then may songs leave the phone.
+    private(set) var complete = false
 
     private let pairings: PairingStore
     private let cache: SnapshotCache
@@ -40,11 +42,14 @@ final class LibraryStore {
         var library: Library?
         var etag: String?
         var syncedAt: Date?
+        var complete = false
         if let kept = cache.load(), let snapshot = try? Snapshot.decode(kept.body) {
             library = Library(snapshot: snapshot)
             etag = kept.etag
             syncedAt = kept.at
+            complete = snapshot.complete
         }
+        self.complete = complete
         self.pairing = pairing
         self.library = library
         self.etag = etag
@@ -96,6 +101,7 @@ final class LibraryStore {
             }
             let at = now()
             library = Library(snapshot: snapshot)
+            complete = snapshot.complete
             etag = tag
             syncedAt = at
             status = .synced(at)

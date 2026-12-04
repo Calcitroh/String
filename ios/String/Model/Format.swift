@@ -36,7 +36,11 @@ func songCount(_ n: Int) -> String {
 
 /// A size as iPhone Storage writes it: "820 MB", "4.2 GB".
 func size(_ bytes: Int64) -> String {
-    ""
+    guard bytes > 0 else { return "0 MB" }
+    guard bytes >= 1_000_000 else { return "< 1 MB" }
+    guard bytes >= 1_000_000_000 else { return "\(Int((Double(bytes) / 1e6).rounded())) MB" }
+    let tenths = Int((Double(bytes) / 1e8).rounded())
+    return tenths % 10 == 0 ? "\(tenths / 10) GB" : "\(tenths / 10).\(tenths % 10) GB"
 }
 
 /// Whole seconds, never below zero: a negative or unreadable time counts as none.

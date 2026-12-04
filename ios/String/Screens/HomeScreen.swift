@@ -8,6 +8,7 @@ struct HomeScreen: View {
     let liked: Set<String>
     /// String on the PC; nil for the mockups.
     var hub: LibraryStore?
+    var songs: SongSync?
     var open: (Place) -> Void = { _ in }
 
     private var coverTint: Tint? {
@@ -54,6 +55,17 @@ struct HomeScreen: View {
                             .foregroundStyle(Palette.faint.color)
                         if let line = hub?.awayLine {
                             AwayLine(text: line)
+                        }
+                        if let line = songs?.line {
+                            AwayLine(text: line)
+                        }
+                        if let songs, let question = songs.question {
+                            AwayLine(text: question)
+                            HStack(spacing: 10) {
+                                OutlineButton(title: "Remove") { songs.removeAsked() }
+                                OutlineButton(title: "Keep them") { songs.keepAsked() }
+                            }
+                            .padding(.top, 4)
                         }
                     }
                     Spacer()

@@ -8,6 +8,7 @@ struct SettingsScreen: View {
     var storage = Storage(onPhone: 0, total: 0, bytes: 0)
     var back: () -> Void = {}
     var pair: () -> Void = {}
+    var navidromeSaved: () -> Void = {}
     @State private var unpairAsked = false
 
     private var version: String {
@@ -63,7 +64,7 @@ struct SettingsScreen: View {
                         }
                     }
                 }
-                NavidromePanel()
+                NavidromePanel(saved: navidromeSaved)
                 HairlinePanel {
                     VStack(alignment: .leading, spacing: 12) {
                         PanelTitle(title: "Storage", note: "On this phone")
@@ -126,7 +127,7 @@ struct Storage {
     }
 
     var space: String {
-        bytes == 0 ? "None" : bytes.formatted(.byteCount(style: .file))
+        bytes == 0 ? "None" : size(bytes)
     }
 }
 

@@ -8,6 +8,17 @@ struct NavidromeLogin: Codable, Equatable, Sendable {
     var password: String
 }
 
+extension NavidromeLogin {
+    /// A login handed over at launch (`-navidrome <address> <user> <password>`), as the build machine's screenshots
+    /// sign in to their made-up Navidrome.
+    static func from(arguments: [String]) -> NavidromeLogin? {
+        guard let at = arguments.firstIndex(of: "-navidrome"), arguments.count > at + 3 else {
+            return nil
+        }
+        return NavidromeLogin(address: arguments[at + 1], user: arguments[at + 2], password: arguments[at + 3])
+    }
+}
+
 /// The Navidrome login in the iPhone's Keychain, readable after the first unlock (so downloads can run in the
 /// background) and never carried to another phone by a backup.
 struct KeychainNavidromeLoginStore: Sendable {

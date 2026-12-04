@@ -79,7 +79,8 @@ extension Library {
             songs: s.songs.map {
                 Song(
                     id: $0.id, title: $0.title, artist: $0.artist, album: $0.album, albumKey: $0.albumKey,
-                    artistKey: $0.artistKey, duration: $0.duration, number: $0.number, disc: $0.disc, year: $0.year)
+                    artistKey: $0.artistKey, duration: $0.duration, number: $0.number, disc: $0.disc, year: $0.year,
+                    navidrome: $0.navidrome)
             },
             albums: s.albums.map { Album(key: $0.key, name: $0.name, artist: $0.artist, year: $0.year, songs: $0.songs) },
             artists: s.artists.map { Artist(key: $0.key, name: $0.name, songs: $0.songs) },

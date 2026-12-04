@@ -22,6 +22,8 @@ struct Shell: View {
     let recent: [String]
     /// String on the PC, when the library comes from it; nil for the made-up sample.
     let hub: LibraryStore?
+    /// The phone's own copy of the songs, beside the hub.
+    let songs: SongSync?
     let searchStart: String
     @State private var tab: Tab
     @State private var section: LibrarySection
@@ -31,12 +33,13 @@ struct Shell: View {
     /// `opening`: String's link handed over at launch, opened as the Camera's would be.
     init(
         route: ScreenRoute, library: Library, now: NowPlaying?, recent: [String], hub: LibraryStore? = nil,
-        opening: PairLink? = nil, searchStart: String = ""
+        songs: SongSync? = nil, opening: PairLink? = nil, searchStart: String = ""
     ) {
         self.library = library
         self.now = now
         self.recent = recent
         self.hub = hub
+        self.songs = songs
         self.searchStart = searchStart
         var tab = Tab.home
         var section = LibrarySection.albums
@@ -115,11 +118,13 @@ struct Shell: View {
         library.art == .tinted ? library.tint : nil
     }
 
-    /// What Settings says is kept on the phone: the mockup's made-up numbers, or none yet until songs download.
+    /// What Settings says is kept on the phone: the mockup's made-up numbers, or the phone's own copy.
     private var storage: Storage {
-        hub == nil
-            ? Storage(onPhone: 38, total: 45, bytes: 312_000_000)
-            : Storage(onPhone: 0, total: library.songs.count, bytes: 0)
+        guard hub != nil else {
+            return Storage(onPhone: 38, total: 45, bytes: 312_000_000)
+        }
+        return songs?.storage(songs: library.songs.map { ($0.id, $0.navidrome) })
+            ?? Storage(onPhone: 0, total: library.songs.count, bytes: 0)
     }
 
     @ViewBuilder private var page: some View {
@@ -136,7 +141,12 @@ struct Shell: View {
             }
         case .settings?:
             SettingsScreen(
-                hub: hub, storage: storage, back: back, pair: { open(.pair(nil)) })
+                hub: hub, storage: storage, back: back, pair: { open(.pair(nil)) },
+                navidromeSaved: {
+                    if let hub {
+                        songs?.follow(hub)
+                    }
+                })
         case .pair(let link)?:
             PairScreen(
                 hub: hub, link: link, back: back,
@@ -149,7 +159,7 @@ struct Shell: View {
         case nil:
             switch tab {
             case .home:
-                HomeScreen(library: library, recent: recent, liked: liked, hub: hub, open: open)
+                HomeScreen(library: library, recent: recent, liked: liked, hub: hub, songs: songs, open: open)
             case .library:
                 LibraryScreen(library: library, section: $section, liked: liked, emptyLine: hub?.emptyLine, open: open)
             case .search:

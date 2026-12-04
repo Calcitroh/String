@@ -17,7 +17,9 @@ PAIRING = [
     ("hub-paired-home.png", "3. After the Camera opened String's code"),
     ("hub-paired-library.png", "4. The library String sent"),
     ("hub-settings.png", "5. Settings, paired"),
-    ("hub-away-home.png", "6. String closed: the phone keeps its copy"),
+    ("hub-songs-home.png", "6. Songs coming over from Navidrome"),
+    ("hub-songs-settings.png", "7. Settings, songs on the phone"),
+    ("hub-away-home.png", "8. String closed: the phone keeps its copy"),
 ]
 
 STYLE = """
