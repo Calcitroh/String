@@ -94,6 +94,26 @@ final class SongSyncTests: XCTestCase {
         XCTAssertNil(songs.line)
     }
 
+    /// A song asked to play that isn't on the phone comes first, whole, on any network.
+    func test_aSongAskedForComesNow() async throws {
+        StubProtocol.answer(200, "fLaC made-up sound", headers: ["Content-Type": "audio/flac"])
+        let store = try store(holding: [])
+        let asked = WifiAsked()
+        let songs = sync(store, login: login, wifiOnly: asked)
+        let song = Song(
+            id: "s9", title: "Lantern", artist: "ash", album: "A", albumKey: "A", artistKey: "ash", duration: 1,
+            number: 1, disc: 1, year: 2020, navidrome: "n9")
+        let arrived = await songs.fetchNow(song)
+        XCTAssertTrue(arrived)
+        XCTAssertNotNil(store.file(navidrome: "n9"))
+        XCTAssertEqual(asked.asked, [false])
+        let elsewhere = Song(
+            id: "s8", title: "Ember", artist: "ash", album: "A", albumKey: "A", artistKey: "ash", duration: 1,
+            number: 1, disc: 1, year: 2020)
+        let missing = await songs.fetchNow(elsewhere)
+        XCTAssertFalse(missing, "a song Navidrome doesn't have can't come")
+    }
+
     /// Settings: how many of the library's songs are on the phone, and their space.
     func test_storageCountsTheLibrarysSongs() async throws {
         let store = try store(holding: ["n1", "gone"])

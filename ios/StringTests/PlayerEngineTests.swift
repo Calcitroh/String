@@ -114,6 +114,55 @@ final class PlayerEngineTests: XCTestCase {
         XCTAssertEqual(player.now?.playing, false)
     }
 
+    /// What came from the PC, as the fetch leaves it: s4's file once it has arrived whole.
+    final class Arrivals {
+        var ids: Set<String> = []
+    }
+
+    /// s1 as before; s4 not on the phone until the fetch brings it (2,000 frames of 0.9), or never when the PC
+    /// doesn't send it.
+    private func fetching(sends: Bool, arrivals: Arrivals) -> PlayerEngine {
+        PlayerEngine(
+            library: { [library] in library },
+            file: { song in song.id == "s4" && !arrivals.ids.contains("s4") ? nil : URL(filePath: "/made-up/\(song.id)") },
+            open: { url in
+                url.lastPathComponent == "s4" ? Tone(frames: 2_000, value: 0.9) : Tone(frames: 1_000, value: 0.25)
+            },
+            fetch: { song in
+                if sends {
+                    arrivals.ids.insert(song.id)
+                }
+                return sends
+            },
+            output: .offline)
+    }
+
+    /// A song not yet on the phone plays once its whole file has come from the PC, from its first frame.
+    func test_aSongNotOnThePhoneIsFetchedThenPlayed() async {
+        let arrivals = Arrivals()
+        let player = fetching(sends: true, arrivals: arrivals)
+        player.play(["s4", "s1"], from: 0, context: .album("A"))
+        XCTAssertEqual(player.fetching?.id, "s4")
+        XCTAssertEqual(player.now?.song.id, "s4")
+        await player.settled()
+        let out = heard(player, 100)
+        XCTAssertEqual(out.filter { $0 != 0.9 }.count, 0, "s4 from its first frame")
+        XCTAssertEqual(player.now?.song.id, "s4")
+        XCTAssertEqual(player.now?.position ?? -1, 100 / 48_000, accuracy: 1e-9)
+        XCTAssertNil(player.fetching)
+        XCTAssertNil(player.note)
+    }
+
+    func test_aSongThePCDoesntSendIsSkipped() async {
+        let player = fetching(sends: false, arrivals: Arrivals())
+        player.play(["s4", "s1"], from: 0, context: .album("A"))
+        await player.settled()
+        let out = heard(player, 100)
+        XCTAssertEqual(out.filter { $0 != 0.25 }.count, 0, "s1 plays instead")
+        XCTAssertEqual(player.now?.song.id, "s1")
+        XCTAssertEqual(player.note, "Away isn't on this phone yet, and your PC didn't send it.")
+    }
+
     func test_pausingHoldsThePlace() {
         let player = engine()
         player.play(["s3"], from: 0, context: .album("A"))

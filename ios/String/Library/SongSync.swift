@@ -84,6 +84,11 @@ final class SongSync {
         defaults.bool(forKey: Self.filledKey)
     }
 
+    /// Fetches one song now, whole, ahead of the rest: true once it is on the phone.
+    func fetchNow(_ song: Song) async -> Bool {
+        false
+    }
+
     /// The question Home asks when String no longer has many songs that are on the phone.
     var question: String? {
         askingToRemove.map { "String on your PC no longer has \(songCount($0.count)). Remove them from this phone?" }

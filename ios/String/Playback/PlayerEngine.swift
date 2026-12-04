@@ -31,6 +31,11 @@ final class PlayerEngine {
     private(set) var note: String?
     /// The song playing and how far in, kept up to date as it plays.
     private(set) var now: NowPlaying?
+    /// A song coming from the PC before it can play.
+    private(set) var fetching: Song?
+
+    /// Waits for the song coming from the PC (the tests).
+    func settled() async {}
 
     @ObservationIgnored private let library: @MainActor () -> Library
     @ObservationIgnored private let file: @MainActor (Song) -> URL?
@@ -65,7 +70,7 @@ final class PlayerEngine {
     init(
         library: @escaping @MainActor () -> Library, file: @escaping @MainActor (Song) -> URL?,
         open: @escaping @MainActor (URL) throws -> SoundSource = { try SongDecoder(url: $0) },
-        output: Output = .device
+        fetch: (@MainActor (Song) async -> Bool)? = nil, output: Output = .device
     ) {
         self.library = library
         self.file = file
