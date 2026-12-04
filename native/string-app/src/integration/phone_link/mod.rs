@@ -111,6 +111,11 @@ impl PhoneLink {
             return;
         }
         self.shared.ctx.lock().unwrap().get_or_insert_with(|| ctx.clone());
+        // Changes from phones go through here, String's main loop, like a click would, so saving and the screens
+        // follow as usual. Off by default.
+        let writes = *s.setting("phoneChanges") == true;
+        self.shared.writes.store(writes, std::sync::atomic::Ordering::Relaxed);
+        serve::drain(&self.shared, s, &self.log);
         let made = Made {
             generation: s.generation,
             complete,

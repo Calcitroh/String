@@ -918,6 +918,16 @@ fn phone(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
         LinkStatus::Failed(e) => format!("Couldn't start: {e}"),
     };
     panel::note(ui, &line);
+    if on {
+        let mut writes = v.s.setting("phoneChanges").as_bool().unwrap_or(false);
+        if panel::switch(ui, "Take likes, playlists and listening from the phone", &mut writes, tint) {
+            set(v, "phoneChanges", writes.into());
+        }
+        if !writes {
+            panel::note(ui, "Off: the phone keeps its changes until this is on.");
+        }
+    }
+    let link = &v.platform.phone_link;
     if let (true, LinkStatus::Listening(addr)) = (on, &status) {
         Frame::new()
             .inner_margin(Margin::symmetric(10, 0))

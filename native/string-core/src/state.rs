@@ -71,7 +71,7 @@ impl From<SavedState> for State {
         if let Some(settings) = fields["set"].as_object_mut() {
             settings.retain(|key, value| match key.as_str() {
                 "lyricsOnline" | "phoneStats" | "look" | "translate" | "updates"
-                | "iconCreditSeen" | "phoneLink" => value.is_boolean(),
+                | "iconCreditSeen" | "phoneLink" | "phoneChanges" => value.is_boolean(),
                 "phoneUser" | "tint" | "theme" | "trLang" | "trModel" => value.is_string(),
                 _ => true,
             });

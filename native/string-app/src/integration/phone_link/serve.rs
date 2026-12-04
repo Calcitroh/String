@@ -25,6 +25,8 @@ use string_platform::errors_log::ErrorLog;
 
 /// The most a pairing request may send.
 const BODY_MAX: usize = 4096;
+/// The most one batch of a phone's changes may send.
+const CHANGES_MAX: usize = 1024 * 1024;
 /// How long Navidrome's song ids are used before they're read again.
 const NAVIDROME_FRESH: Duration = Duration::from_secs(60);
 
@@ -159,6 +161,8 @@ pub fn route(req: &Req, shared: &Shared, now: i64) -> Reply {
     match path {
         "/v1/pair" if req.method != "POST" => Reply::empty(405),
         "/v1/pair" => pair(req, shared, now),
+        "/v1/changes" if req.method != "POST" => Reply::empty(405),
+        "/v1/changes" => changes(req, shared, now),
         "/v1/hello" | "/v1/snapshot" if req.method != "GET" => Reply::empty(405),
         "/v1/hello" | "/v1/snapshot" => {
             let known = req
@@ -224,8 +228,53 @@ fn pair(req: &Req, shared: &Shared, now: i64) -> Reply {
     }
 }
 
+/// A phone's changes: handed to String's main loop, which applies them and answers; waiting while
+/// `set.phoneChanges` is off.
+fn changes(req: &Req, shared: &Shared, now: i64) -> Reply {
+    let known = req
+        .token
+        .as_deref()
+        .and_then(|t| shared.phones.lock().unwrap().authorize(t, now));
+    if known.is_none() {
+        return Reply::error(401, "This phone isn't paired with String.");
+    }
+    if req.body.len() > CHANGES_MAX {
+        return Reply::empty(413);
+    }
+    let Ok(batch) = serde_json::from_slice::<Batch>(&req.body) else {
+        return Reply::error(400, "Send the changes as {\"device\": \"...\", \"changes\": [...]}.");
+    };
+    if !shared.writes.load(Ordering::Relaxed) {
+        return Reply::json(200, json!({ "applied": 0, "waiting": true, "skipped": [] }));
+    }
+    let (tx, rx) = mpsc::channel();
+    shared.inbox.lock().unwrap().push((batch, tx));
+    if let Some(ctx) = shared.ctx.lock().unwrap().as_ref() {
+        ctx.request_repaint();
+    }
+    match rx.recv_timeout(shared.wait) {
+        Ok(out) => {
+            let skipped: Vec<_> = out.skipped.iter().map(|(seq, why)| json!({ "seq": seq, "why": why })).collect();
+            Reply::json(200, json!({ "applied": out.applied, "waiting": false, "skipped": skipped }))
+        }
+        // The batch stays in the inbox and is applied when String gets to it; the phone sends it again and is
+        // told it was dealt with.
+        Err(_) => Reply::error(503, "String is busy. The phone will try again."),
+    }
+}
+
 /// Applies the batches phones handed in, answering each; String's main loop calls it once a frame.
-pub(crate) fn drain(_shared: &Shared, _s: &mut Session, _log: &ErrorLog) {}
+pub(crate) fn drain(shared: &Shared, s: &mut Session, log: &ErrorLog) {
+    let batches = std::mem::take(&mut *shared.inbox.lock().unwrap());
+    for (batch, answer) in batches {
+        let out = super::changes::apply(s, &batch);
+        for (seq, why) in &out.skipped {
+            log.write("phone link", format!("A change from a phone (number {seq}) was skipped: {why}"));
+        }
+        // The phone may have stopped waiting; it is told next time.
+        let _ = answer.send(out);
+    }
+}
 
 /// Serves until `server.unblock()`. Each request gets a thread of its own, so a phone that stalls mid-download
 /// never holds up another, or String closing.
@@ -253,9 +302,10 @@ fn answer(mut request: tiny_http::Request, shared: &Shared) {
     let token = header("Authorization").and_then(|v| v.strip_prefix("Bearer ").map(|t| t.trim().to_string()));
     let if_none_match = header("If-None-Match");
     let gzip = header("Accept-Encoding").is_some_and(|v| v.contains("gzip"));
+    let most = if request.url().starts_with("/v1/changes") { CHANGES_MAX } else { BODY_MAX };
     let mut body = vec![];
     if allowed(peer) {
-        let _ = request.as_reader().take(BODY_MAX as u64 + 1).read_to_end(&mut body);
+        let _ = request.as_reader().take(most as u64 + 1).read_to_end(&mut body);
     }
     let req = Req {
         peer,
