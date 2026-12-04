@@ -1,0 +1,221 @@
+{
+  "albums": [
+    {
+      "artist": "Atlas Kite",
+      "key": "songs for the long drive home, after the last ferry has left the docks\u0001atlas kite",
+      "name": "Songs for the Long Drive Home, After the Last Ferry Has Left the Docks",
+      "songs": [
+        "d:\\music\\atlas kite\\songs for the long drive home\\01 slow tide (full night).flac",
+        "d:\\music\\atlas kite\\songs for the long drive home\\02 mile marker.flac"
+      ],
+      "year": 2020
+    },
+    {
+      "artist": "Cinder Bloom",
+      "key": "lowlight ferry\u0001cinder bloom",
+      "name": "Lowlight Ferry",
+      "songs": [
+        "d:\\music\\cinder bloom\\lowlight ferry.mp3"
+      ],
+      "year": 2023
+    },
+    {
+      "artist": "Morrow Lane",
+      "key": "glass harbour\u0001morrow lane",
+      "name": "Glass Harbour",
+      "songs": [
+        "d:\\music\\morrow lane\\glass harbour\\01 tidewater.flac",
+        "d:\\music\\morrow lane\\glass harbour\\02 lamps along the quay.flac",
+        "d:\\music\\morrow lane\\glass harbour\\03 glass harbour.flac"
+      ],
+      "year": 2019
+    },
+    {
+      "artist": "Shiokaze Ensemble",
+      "key": "夜明けの手紙\u0001shiokaze ensemble",
+      "name": "夜明けの手紙",
+      "songs": [
+        "d:\\music\\shiokaze ensemble\\夜明けの手紙\\01 遠回り.opus",
+        "d:\\music\\shiokaze ensemble\\夜明けの手紙\\02 paper lantern.opus"
+      ],
+      "year": 2021
+    }
+  ],
+  "api": 1,
+  "art": "tinted",
+  "artists": [
+    {
+      "key": "atlas kite",
+      "name": "Atlas Kite",
+      "songs": [
+        "d:\\music\\atlas kite\\songs for the long drive home\\01 slow tide (full night).flac",
+        "d:\\music\\atlas kite\\songs for the long drive home\\02 mile marker.flac"
+      ]
+    },
+    {
+      "key": "cinder bloom",
+      "name": "Cinder Bloom",
+      "songs": [
+        "d:\\music\\cinder bloom\\lowlight ferry.mp3"
+      ]
+    },
+    {
+      "key": "morrow lane",
+      "name": "Morrow Lane",
+      "songs": [
+        "d:\\music\\morrow lane\\glass harbour\\01 tidewater.flac",
+        "d:\\music\\morrow lane\\glass harbour\\02 lamps along the quay.flac",
+        "d:\\music\\morrow lane\\glass harbour\\03 glass harbour.flac"
+      ]
+    },
+    {
+      "key": "shiokaze ensemble",
+      "name": "Shiokaze Ensemble",
+      "songs": [
+        "d:\\music\\shiokaze ensemble\\夜明けの手紙\\01 遠回り.opus",
+        "d:\\music\\shiokaze ensemble\\夜明けの手紙\\02 paper lantern.opus"
+      ]
+    }
+  ],
+  "complete": true,
+  "liked": [
+    {
+      "at": 1764892800000,
+      "song": "d:\\music\\shiokaze ensemble\\夜明けの手紙\\01 遠回り.opus"
+    },
+    {
+      "at": 1764806400000,
+      "song": "d:\\music\\morrow lane\\glass harbour\\01 tidewater.flac"
+    },
+    {
+      "at": 1764720000000,
+      "song": "d:\\music\\atlas kite\\songs for the long drive home\\01 slow tide (full night).flac"
+    }
+  ],
+  "lyricsShift": {
+    "d:\\music\\morrow lane\\glass harbour\\03 glass harbour.flac": 0.4
+  },
+  "playlists": [
+    {
+      "id": "night-drive",
+      "name": "Night drive",
+      "songs": [
+        "d:\\music\\atlas kite\\songs for the long drive home\\01 slow tide (full night).flac",
+        "d:\\music\\morrow lane\\glass harbour\\03 glass harbour.flac",
+        "d:\\music\\shiokaze ensemble\\夜明けの手紙\\02 paper lantern.opus"
+      ]
+    },
+    {
+      "id": "new-playlist",
+      "name": "New playlist",
+      "songs": []
+    }
+  ],
+  "songs": [
+    {
+      "album": "Glass Harbour",
+      "albumKey": "glass harbour\u0001morrow lane",
+      "artist": "Morrow Lane",
+      "artistKey": "morrow lane",
+      "disc": 0,
+      "duration": 287.0,
+      "id": "d:\\music\\morrow lane\\glass harbour\\03 glass harbour.flac",
+      "navidrome": null,
+      "number": 3,
+      "title": "Glass Harbour",
+      "year": 2019
+    },
+    {
+      "album": "Glass Harbour",
+      "albumKey": "glass harbour\u0001morrow lane",
+      "artist": "Morrow Lane",
+      "artistKey": "morrow lane",
+      "disc": 0,
+      "duration": 251.0,
+      "id": "d:\\music\\morrow lane\\glass harbour\\02 lamps along the quay.flac",
+      "navidrome": null,
+      "number": 2,
+      "title": "Lamps Along the Quay",
+      "year": 2019
+    },
+    {
+      "album": "Lowlight Ferry",
+      "albumKey": "lowlight ferry\u0001cinder bloom",
+      "artist": "Cinder Bloom",
+      "artistKey": "cinder bloom",
+      "disc": 0,
+      "duration": 203.0,
+      "id": "d:\\music\\cinder bloom\\lowlight ferry.mp3",
+      "navidrome": "nd0007",
+      "number": 1,
+      "title": "Lowlight Ferry",
+      "year": 2023
+    },
+    {
+      "album": "Songs for the Long Drive Home, After the Last Ferry Has Left the Docks",
+      "albumKey": "songs for the long drive home, after the last ferry has left the docks\u0001atlas kite",
+      "artist": "Atlas Kite",
+      "artistKey": "atlas kite",
+      "disc": 0,
+      "duration": 238.0,
+      "id": "d:\\music\\atlas kite\\songs for the long drive home\\02 mile marker.flac",
+      "navidrome": null,
+      "number": 2,
+      "title": "Mile Marker",
+      "year": 2020
+    },
+    {
+      "album": "夜明けの手紙",
+      "albumKey": "夜明けの手紙\u0001shiokaze ensemble",
+      "artist": "Shiokaze Ensemble",
+      "artistKey": "shiokaze ensemble",
+      "disc": 0,
+      "duration": 198.0,
+      "id": "d:\\music\\shiokaze ensemble\\夜明けの手紙\\02 paper lantern.opus",
+      "navidrome": null,
+      "number": 2,
+      "title": "Paper Lantern",
+      "year": 2021
+    },
+    {
+      "album": "Songs for the Long Drive Home, After the Last Ferry Has Left the Docks",
+      "albumKey": "songs for the long drive home, after the last ferry has left the docks\u0001atlas kite",
+      "artist": "Atlas Kite",
+      "artistKey": "atlas kite",
+      "disc": 0,
+      "duration": 3723.0,
+      "id": "d:\\music\\atlas kite\\songs for the long drive home\\01 slow tide (full night).flac",
+      "navidrome": null,
+      "number": 1,
+      "title": "Slow Tide (Full Night)",
+      "year": 2020
+    },
+    {
+      "album": "Glass Harbour",
+      "albumKey": "glass harbour\u0001morrow lane",
+      "artist": "Morrow Lane",
+      "artistKey": "morrow lane",
+      "disc": 0,
+      "duration": 214.0,
+      "id": "d:\\music\\morrow lane\\glass harbour\\01 tidewater.flac",
+      "navidrome": "nd0001",
+      "number": 1,
+      "title": "Tidewater",
+      "year": 2019
+    },
+    {
+      "album": "夜明けの手紙",
+      "albumKey": "夜明けの手紙\u0001shiokaze ensemble",
+      "artist": "Shiokaze Ensemble",
+      "artistKey": "shiokaze ensemble",
+      "disc": 0,
+      "duration": 281.0,
+      "id": "d:\\music\\shiokaze ensemble\\夜明けの手紙\\01 遠回り.opus",
+      "navidrome": null,
+      "number": 1,
+      "title": "遠回り",
+      "year": 2021
+    }
+  ],
+  "tint": "arc"
+}

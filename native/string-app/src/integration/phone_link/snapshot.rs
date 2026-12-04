@@ -429,6 +429,78 @@ mod tests {
         assert_eq!(plain, built.body);
     }
 
+    /// The made-up library the phone's tests read (`ios/StringTests/Fixtures/snapshot-v1.json`), so String and the
+    /// phone agree on the wire format. After a deliberate change, `STRING_WRITE_PHONE_FIXTURE=1` writes it again.
+    #[test]
+    fn phone_fixture_is_current() {
+        let harbour = r"d:\music\morrow lane\glass harbour\";
+        let dawn = r"d:\music\shiokaze ensemble\夜明けの手紙\";
+        let drive = r"d:\music\atlas kite\songs for the long drive home\";
+        let p = |folder: &str, file: &str| format!("{folder}{file}");
+        let tide = p(harbour, "01 tidewater.flac");
+        let lamps = p(harbour, "02 lamps along the quay.flac");
+        let glass = p(harbour, "03 glass harbour.flac");
+        let master = p(harbour, "04 harbourmaster.flac");
+        let long_way = p(dawn, "01 遠回り.opus");
+        let lantern = p(dawn, "02 paper lantern.opus");
+        let ferry = r"d:\music\cinder bloom\lowlight ferry.mp3".to_string();
+        let slow = p(drive, "01 slow tide (full night).flac");
+        let marker = p(drive, "02 mile marker.flac");
+        let long_album = "Songs for the Long Drive Home, After the Last Ferry Has Left the Docks";
+        let t = |path: &str, title: &str, artist: &str, album: &str, n: u32, secs: f64, year: u32| {
+            json!({"path": path, "title": title, "artist": artist, "album": album, "albumArtist": artist,
+                   "track": n, "duration": secs, "year": year})
+        };
+        let library: Library = serde_json::from_value(json!({"v": 1, "tracks": [
+            t(&tide, "Tidewater", "Morrow Lane", "Glass Harbour", 1, 214., 2019),
+            t(&lamps, "Lamps Along the Quay", "Morrow Lane", "Glass Harbour", 2, 251., 2019),
+            t(&glass, "Glass Harbour", "Morrow Lane", "Glass Harbour", 3, 287., 2019),
+            t(&master, "Harbourmaster", "Morrow Lane", "Glass Harbour", 4, 247., 2019),
+            t(&long_way, "遠回り", "Shiokaze Ensemble", "夜明けの手紙", 1, 281., 2021),
+            t(&lantern, "Paper Lantern", "Shiokaze Ensemble", "夜明けの手紙", 2, 198., 2021),
+            t(&ferry, "Lowlight Ferry", "Cinder Bloom", "Lowlight Ferry", 1, 203., 2023),
+            t(&slow, "Slow Tide (Full Night)", "Atlas Kite", long_album, 1, 3723., 2020),
+            t(&marker, "Mile Marker", "Atlas Kite", long_album, 2, 238., 2020),
+        ]}))
+        .unwrap();
+        let mut state = State::default();
+        let fields = json!({
+            "set": {"tint": "arc"},
+            "hidden": {&master: true},
+            "liked": {&tide: 1_764_806_400_000_i64, &long_way: 1_764_892_800_000_i64, &slow: 1_764_720_000_000_i64},
+            "playlists": [
+                {"id": "night-drive", "name": "Night drive", "items": [&slow, &glass, &master, &lantern]},
+                {"id": "new-playlist", "name": "New playlist", "items": []},
+            ],
+            "lyricsShift": {&glass: 0.4, &master: 1.0},
+        });
+        for (k, v) in fields.as_object().unwrap() {
+            state.fields.insert(k.clone(), v.clone());
+        }
+        let mut s = Session::new(state, Default::default(), library);
+        s.rebuild();
+        let navidrome = HashMap::from([(tide.clone(), "nd0001".to_string()), (ferry.clone(), "nd0007".to_string())]);
+        let made = doc(&s, &navidrome);
+
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../ios/StringTests/Fixtures/snapshot-v1.json");
+        if std::env::var_os("STRING_WRITE_PHONE_FIXTURE").is_some() {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let text = serde_json::to_string_pretty(&made).unwrap() + "\n";
+            std::fs::write(&file, text).unwrap();
+        }
+        let kept: Value = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Value::Null);
+        assert!(
+            kept == made,
+            "{} is out of date: run this test with STRING_WRITE_PHONE_FIXTURE=1 after a deliberate change",
+            file.display()
+        );
+        assert_eq!(made["songs"].as_array().unwrap().len(), 8, "the hidden song stays out");
+    }
+
     #[test]
     fn snapshot_incomplete_until_clean_scan() {
         assert!(!complete(true, Some(true)));
