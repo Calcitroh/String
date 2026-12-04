@@ -38,6 +38,9 @@ shot() {
 
 xcrun simctl ui "$udid" appearance dark
 xcrun simctl ui "$udid" content_size large
+# The keyboard's one-time tip ("Speed up your typing...") would cover the New playlist prompt.
+keyboard=com.apple.keyboard.preferences
+xcrun simctl spawn "$udid" defaults write "$keyboard" DidShowContinuousPathIntroduction -bool true || true
 for route in $routes; do
   shot "dark-$route.png" -screen "$route" -library sample
 done

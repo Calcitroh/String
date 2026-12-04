@@ -51,7 +51,7 @@ struct HomeScreen: View {
     }
 
     /// Up to three playlists and three albums played lately, five at most, and as many as keep the two columns even
-    /// with New playlist at the end.
+    /// with Make a playlist at the end.
     private var tiles: [Tile] {
         let playlists = library.playlists.prefix(3).map(Tile.playlist)
         let albums = recent.compactMap { library.album($0) }.prefix(3).map(Tile.album)
@@ -149,7 +149,7 @@ struct HomeScreen: View {
                         }
                     }
                     Button(action: newPlaylist) {
-                        Shortcut(title: "New playlist") {
+                        Shortcut(title: "Make a playlist") {
                             Image(systemName: "plus")
                                 .font(.system(size: 17, weight: .medium))
                                 .foregroundStyle(Palette.muted.color)

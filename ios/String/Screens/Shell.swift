@@ -35,7 +35,7 @@ struct Shell: View {
     @State private var section: LibrarySection
     @State private var stack: [Place]
     @State private var overlay: Overlay?
-    /// Home's New playlist is asking for a name.
+    /// Home's Make a playlist is asking for a name.
     @State private var naming: Bool
     @State private var newName = ""
 

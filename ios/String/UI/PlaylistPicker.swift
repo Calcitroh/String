@@ -65,7 +65,9 @@ struct PlaylistPicker: View {
                         Button {
                             asking = true
                         } label: {
-                            PickRow(title: "New playlist", note: nil) {
+                            // Not "New playlist": that is what String names a playlist it makes, so one by
+                            // that name may well be in the list below.
+                            PickRow(title: "Make a playlist", note: nil) {
                                 Image(systemName: "plus")
                                     .font(.system(size: 15, weight: .medium))
                                     .foregroundStyle(Palette.secondary.color)
