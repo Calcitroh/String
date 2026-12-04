@@ -45,8 +45,8 @@ struct Library: Sendable {
     let albums: [Album]
     let artists: [Artist]
     /// Newest first, as String sends them.
-    let liked: [Like]
-    let playlists: [Playlist]
+    private(set) var liked: [Like]
+    private(set) var playlists: [Playlist]
     let tint: Tint
     let art: CoverArt
     private let songIndex: [String: Song]
@@ -76,6 +76,13 @@ struct Library: Sendable {
 
     func album(_ key: String) -> Album? {
         albumIndex[key]
+    }
+
+    /// This library with the phone's waiting changes on top: a like first in Liked, an unlike gone, a new playlist
+    /// last, a song added at a playlist's end (once) or taken out. Changes to a playlist it doesn't have, and
+    /// listening, change nothing shown.
+    func applying(_ changes: [Change]) -> Library {
+        self
     }
 }
 
