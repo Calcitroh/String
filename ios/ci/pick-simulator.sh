@@ -10,7 +10,7 @@ devices=$(xcrun simctl list devices available -j)
 pick() {
   jq -r --arg want "$1" '
     [ .devices | to_entries[]
-      | select(.key | test("SimRuntime\.iOS-[0-9]"))
+      | select(.key | test("SimRuntime\\.iOS-[0-9]"))
       | { v: (.key | capture("iOS-(?<v>[0-9-]+)$").v | split("-") | map(tonumber)), devices: .value } ]
     | map(select(.v[0] >= 26))
     | sort_by(.v) | reverse

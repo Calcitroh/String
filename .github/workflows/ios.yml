@@ -26,7 +26,10 @@ jobs:
       - run: xcodegen generate
         working-directory: ios
       - id: sim
-        run: echo "udid=$(ios/ci/pick-simulator.sh)" >> "$GITHUB_OUTPUT"
+        # A failed pick stops here, before the tests ask for a simulator with no id.
+        run: |
+          udid=$(ios/ci/pick-simulator.sh)
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
       - run: >
           xcodebuild test -project ios/StringPhone.xcodeproj -scheme StringPhone
           -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath ios/build
