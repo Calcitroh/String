@@ -757,6 +757,12 @@ impl Session {
         self.generation += 1;
         self.state_dirty = true;
     }
+    /// Likes or unlikes `id` as of `at` (ms), unless a newer opposite change is kept; true when anything changed.
+    pub fn set_like(&mut self, _id: &str, _liked: bool, _at: i64) -> bool {
+        false
+    }
+    /// Counts one play of `id`, at `at` (ms).
+    pub fn count_play(&mut self, _id: &str, _at: i64) {}
     pub fn insert(&mut self, p: &Player, ids: &[String], later: bool) {
         self.state.queue.insert(ids, later, &self.models.catalog);
         self.queue_changed(p);
@@ -2079,5 +2085,87 @@ mod player_tests {
         assert_eq!(s.cards_revision, cards, "no card grid replays its rise");
         s.rebuild();
         assert_eq!(s.cards_revision, cards + 1);
+    }
+
+    /// An unlike is kept with its time (`unliked`), so a like the phone made earlier can't bring the song back.
+    #[test]
+    fn unliking_records_when() {
+        let id = "c:/m/a.flac";
+        let ids = vec![id.to_string()];
+        let mut s = session(&["C:/m/a.flac"]);
+        s.toggle_like(&ids);
+        s.toggle_like(&ids);
+        assert!(s.field("liked").get(id).is_none());
+        assert!(s.field("unliked")[id].is_i64());
+        s.toggle_like(&ids);
+        assert!(s.field("liked")[id].is_i64());
+        assert!(s.field("unliked").get(id).is_none());
+    }
+
+    /// A click here always wins, even over a phone whose clock runs ahead.
+    #[test]
+    fn a_click_wins_over_a_phone_clock_ahead() {
+        let id = "c:/m/a.flac";
+        let ahead = Local::now().timestamp_millis() + 3_600_000;
+        let mut s = session(&["C:/m/a.flac"]);
+        s.set_field("unliked", json!({id: ahead}));
+        s.toggle_like(&[id.to_string()]);
+        assert!(s.field("liked")[id].as_i64().unwrap() > ahead);
+        s.toggle_like(&[id.to_string()]);
+        assert!(s.field("liked").get(id).is_none());
+    }
+
+    /// A song taken out of a playlist is kept with its time (`removed`), so an older add from the phone can't put it
+    /// back; adding it again here clears that.
+    #[test]
+    fn leaving_a_playlist_records_when() {
+        let a = "c:/m/a.flac";
+        let mut s = session(&["C:/m/a.flac", "C:/m/b.flac"]);
+        let key = s.new_playlist("Mix", &[a.to_string(), "c:/m/b.flac".to_string()]);
+        let list = |s: &Session| {
+            s.field("playlists")
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == key.as_str())
+                .unwrap()
+                .clone()
+        };
+        s.playlist_remove(&key, &[0]);
+        assert!(list(&s)["removed"][a].is_i64());
+        s.add_to_playlist(&key, vec![a.to_string()].into());
+        assert!(list(&s)["removed"].get(a).is_none());
+        assert_eq!(list(&s)["items"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn set_like_keeps_the_newer_change() {
+        let id = "c:/m/a.flac";
+        let mut s = session(&["C:/m/a.flac"]);
+        s.set_field("unliked", json!({id: 200}));
+        assert!(!s.set_like(id, true, 100), "an older like leaves it unliked");
+        assert!(s.field("liked").get(id).is_none());
+        assert!(s.set_like(id, true, 300));
+        assert_eq!(s.field("liked")[id], 300);
+        assert!(s.field("unliked").get(id).is_none());
+        s.set_field("liked", json!({id: 500}));
+        assert!(!s.set_like(id, false, 400), "an older unlike leaves it liked");
+        assert_eq!(s.field("liked")[id], 500);
+        assert!(s.set_like(id, false, 600));
+        assert!(s.field("liked").get(id).is_none());
+        assert_eq!(s.field("unliked")[id], 600);
+        assert!(!s.set_like(id, false, 700), "nothing to unlike");
+    }
+
+    #[test]
+    fn count_play_counts_once_per_call() {
+        let id = "c:/m/a.flac";
+        let mut s = session(&["C:/m/a.flac"]);
+        let revision = s.plays_revision;
+        s.count_play(id, 1_000);
+        assert_eq!(s.field("plays")[id], json!([1, 1_000]));
+        s.count_play(id, 2_000);
+        assert_eq!(s.field("plays")[id], json!([2, 2_000]));
+        assert_eq!(s.plays_revision, revision + 2);
     }
 }
