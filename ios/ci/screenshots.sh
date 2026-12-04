@@ -15,13 +15,24 @@ xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" "$app"
 bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
 
-# shot <file> <launch arguments...>: opens the app fresh and saves the screen once it has settled.
+# shot <file> <launch arguments...>: opens the app fresh and saves the screen once it has drawn. A picture of the
+# black launch screen is small (about 70 KB, where every drawn screen is over 100 KB), so a small one means the app
+# was still starting on this slower machine: wait and take it again, up to four times.
 shot() {
   local file=$1
   shift
   xcrun simctl launch --terminate-running-process "$udid" "$bundle" "$@" > /dev/null
   sleep 6
-  xcrun simctl io "$udid" screenshot "$out/$file" > /dev/null 2>&1
+  local tries=0
+  while :; do
+    xcrun simctl io "$udid" screenshot "$out/$file" > /dev/null 2>&1
+    if [ "$(stat -f %z "$out/$file")" -ge 90000 ] || [ "$tries" -ge 4 ]; then
+      break
+    fi
+    tries=$((tries + 1))
+    echo "retake $file: still on the launch screen"
+    sleep 4
+  done
   echo "shot $file"
 }
 

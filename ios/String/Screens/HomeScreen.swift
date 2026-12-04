@@ -27,7 +27,7 @@ struct HomeScreen: View {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 6) {
                         HeadingText(greeting, size: 22)
-                        Text("\(library.songs.count) SONGS · \(length(total, short: false).uppercased())")
+                        Text(verbatim: "\(library.songs.count) SONGS ·\(length(total, short: false).uppercased())")
                             .font(Typeface.mono(11))
                             .foregroundStyle(Palette.faint.color)
                     }

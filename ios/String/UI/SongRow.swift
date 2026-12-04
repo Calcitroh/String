@@ -25,7 +25,7 @@ struct SongRow: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(tint.rgba.color)
                     } else {
-                        Text("\(song.number)")
+                        Text(verbatim: "\(song.number)")
                             .font(Typeface.mono(12))
                             .foregroundStyle(Palette.faint.color)
                     }

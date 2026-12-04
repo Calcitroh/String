@@ -56,7 +56,7 @@ struct NowPlayingScreen: View {
                         .font(Typeface.ui(17))
                         .foregroundStyle(Palette.secondary.color)
                         .lineLimit(1)
-                    Text("\(song.album) · \(song.year)")
+                    Text(verbatim: "\(song.album) · \(song.year)")
                         .font(Typeface.mono(12))
                         .foregroundStyle(Palette.faint.color)
                         .lineLimit(1)

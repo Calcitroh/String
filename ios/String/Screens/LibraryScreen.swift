@@ -51,7 +51,7 @@ struct LibraryScreen: View {
                         } label: {
                             HStack(alignment: .firstTextBaseline, spacing: 5) {
                                 HeadingText(s.title, size: 12, color: lit ? Palette.text : Palette.muted)
-                                Text("\(count(s))")
+                                Text(verbatim: "\(count(s))")
                                     .font(Typeface.mono(10.5))
                                     .foregroundStyle(Palette.faint.color)
                             }
@@ -69,6 +69,15 @@ struct LibraryScreen: View {
                 .padding(.horizontal, 18)
             }
             .scrollIndicators(.hidden)
+            // The tabs run past the edge on a phone: the last one fades out, so it reads as a row that scrolls rather
+            // than a word cut off.
+            .mask {
+                HStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 44)
+                }
+            }
             Rule(color: Palette.hair)
             ScrollView {
                 list

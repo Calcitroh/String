@@ -72,7 +72,7 @@ struct SearchScreen: View {
                                                 .font(Typeface.ui(15, .medium))
                                                 .foregroundStyle(Palette.text.color)
                                                 .lineLimit(1)
-                                            Text("\(album.artist) · \(album.year)")
+                                            Text(verbatim: "\(album.artist) · \(album.year)")
                                                 .font(Typeface.mono(11))
                                                 .foregroundStyle(Palette.faint.color)
                                                 .lineLimit(1)
