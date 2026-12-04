@@ -28,6 +28,17 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UIUserInterfaceStyle: Dark
+        # String on the PC shows its pairing code as a string-phone://pair link in a QR code; the iPhone's Camera
+        # opens it in this app.
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER).pair
+            CFBundleURLSchemes:
+              - string-phone
+        # String on the PC answers over plain HTTP on the person's own Tailscale network. Its address is an IP, which
+        # App Transport Security leaves alone; this also allows a PC name without dots.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: String connects to String on your PC to get your library.
         # Bundled fonts (SIL OFL; licences in String/Resources/Fonts/licenses).
         UIAppFonts:
           - BarlowSemiCondensed-SemiBold.ttf

@@ -27,9 +27,10 @@ enum SampleLibrary {
             }
         }
         let pick = { (positions: [Int]) in positions.map { songs[$0].id } }
-        let liked = pick([0, 2, 3, 9, 12, 17, 20, 25, 29, 33, 38, 41]).enumerated().map { i, id in
-            Like(song: id, at: Date(timeIntervalSince1970: 1_764_000_000 + Double(i) * 259_200))
-        }
+        let liked = Array(
+            pick([0, 2, 3, 9, 12, 17, 20, 25, 29, 33, 38, 41]).enumerated().map { i, id in
+                Like(song: id, at: Date(timeIntervalSince1970: 1_764_000_000 + Double(i) * 259_200))
+            }.reversed())
         let playlists = [
             Playlist(id: "p-night", name: "Night drive", songs: pick([2, 10, 17, 24, 30, 31, 36, 41, 44, 5])),
             Playlist(id: "p-rain", name: "Rain on the window", songs: pick([7, 13, 27, 34, 39, 42])),

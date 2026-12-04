@@ -20,6 +20,8 @@ struct LibraryScreen: View {
     let library: Library
     @Binding var section: LibrarySection
     let liked: Set<String>
+    /// Why there's nothing to show yet, while the library is empty.
+    var emptyLine: String?
     var open: (Place) -> Void = { _ in }
 
     private var coverTint: Tint? {
@@ -80,10 +82,19 @@ struct LibraryScreen: View {
             }
             Rule(color: Palette.hair)
             ScrollView {
-                list
-                    .padding(.horizontal, 18)
-                    .padding(.top, 14)
-                    .padding(.bottom, 20)
+                Group {
+                    if library.songs.isEmpty, let emptyLine {
+                        Text(emptyLine)
+                            .font(Typeface.ui(14))
+                            .foregroundStyle(Palette.muted.color)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        list
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+                .padding(.bottom, 20)
             }
             .scrollIndicators(.hidden)
         }
@@ -133,7 +144,7 @@ struct LibraryScreen: View {
             }
         case .liked:
             LazyVStack(spacing: 0) {
-                ForEach(library.liked.reversed(), id: \.song) { like in
+                ForEach(library.liked, id: \.song) { like in
                     if let song = library.song(like.song) {
                         SongRow(song: song, lead: .cover, liked: true, tint: library.tint, coverTint: coverTint)
                     }

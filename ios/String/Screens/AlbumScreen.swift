@@ -56,7 +56,7 @@ struct CollectionHeader<Picture: View>: View {
 struct AlbumScreen: View {
     let library: Library
     let album: Album
-    let now: NowPlaying
+    let now: NowPlaying?
     let liked: Set<String>
     var back: () -> Void = {}
 
@@ -88,7 +88,7 @@ struct AlbumScreen: View {
                 LazyVStack(spacing: 0) {
                     ForEach(songs) { song in
                         SongRow(
-                            song: song, lead: .number, liked: liked.contains(song.id), current: song == now.song,
+                            song: song, lead: .number, liked: liked.contains(song.id), current: song == now?.song,
                             showArtist: song.artist != album.artist, tint: library.tint)
                     }
                 }

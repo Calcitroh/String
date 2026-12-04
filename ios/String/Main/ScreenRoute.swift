@@ -1,6 +1,6 @@
 /// The screen the app opens on. The screenshot run picks one with `-screen <name>`; anything else opens Home.
 enum ScreenRoute: String, CaseIterable {
-    case home, albums, artists, songs, liked, playlist, album, nowplaying, queue, search, settings, fonts
+    case home, albums, artists, songs, liked, playlist, album, nowplaying, queue, search, settings, pair, fonts
 
     static func from(arguments: [String]) -> ScreenRoute {
         guard let flag = arguments.firstIndex(of: "-screen"), flag + 1 < arguments.count else {
@@ -15,6 +15,11 @@ enum LibrarySource: Equatable {
     case hub, sample
 
     static func from(arguments: [String]) -> LibrarySource {
-        .hub
+        guard let flag = arguments.firstIndex(of: "-library"), flag + 1 < arguments.count,
+            arguments[flag + 1] == "sample"
+        else {
+            return .hub
+        }
+        return .sample
     }
 }

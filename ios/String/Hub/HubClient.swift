@@ -96,7 +96,13 @@ struct HubClient: Sendable {
         do {
             (data, response) = try await session.data(for: request)
         } catch let error as URLError {
-            throw error.code == .cannotConnectToHost ? HubError.stringClosed : HubError.unreachable
+            switch error.code {
+            case .cannotConnectToHost: throw .stringClosed
+            case .cancelled: throw .cancelled
+            default: throw .unreachable
+            }
+        } catch is CancellationError {
+            throw .cancelled
         } catch {
             throw .unreachable
         }

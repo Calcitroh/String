@@ -2,21 +2,54 @@ import SwiftUI
 
 @main
 struct StringPhoneApp: App {
-    private let route = ScreenRoute.from(arguments: ProcessInfo.processInfo.arguments)
+    private let route: ScreenRoute
+    private let source: LibrarySource
+    @State private var store: LibraryStore
+
+    init() {
+        let arguments = ProcessInfo.processInfo.arguments
+        route = ScreenRoute.from(arguments: arguments)
+        source = LibrarySource.from(arguments: arguments)
+        _store = State(
+            initialValue: LibraryStore(
+                pairings: KeychainPairingStore(), cache: SnapshotCache.standard(), session: HubClient.session()))
+    }
 
     var body: some Scene {
         WindowGroup {
             Group {
-                switch route {
-                case .fonts:
+                switch (route, source) {
+                case (.fonts, _):
                     FontsScreen()
-                default:
+                case (_, .sample):
                     Shell(
                         route: route, library: SampleLibrary.library, now: SampleLibrary.nowPlaying,
-                        recent: SampleLibrary.recent)
+                        recent: SampleLibrary.recent, searchStart: "harbour")
+                case (_, .hub):
+                    Shell(route: route, library: store.library ?? .empty, now: nil, recent: [], hub: store)
+                        .modifier(KeepInStep(store: store))
                 }
             }
             .preferredColorScheme(.dark)
+        }
+    }
+}
+
+/// Keeps the library in step with String on the PC while the app is open: a sync each time it comes to the front,
+/// then every five minutes until it leaves.
+private struct KeepInStep: ViewModifier {
+    let store: LibraryStore
+    @Environment(\.scenePhase) private var phase
+
+    func body(content: Content) -> some View {
+        content.task(id: phase) {
+            guard phase == .active else {
+                return
+            }
+            while !Task.isCancelled {
+                await store.sync()
+                try? await Task.sleep(for: .seconds(300))
+            }
         }
     }
 }

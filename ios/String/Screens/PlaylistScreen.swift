@@ -5,7 +5,7 @@ import SwiftUI
 struct PlaylistScreen: View {
     let library: Library
     let playlist: Playlist
-    let now: NowPlaying
+    let now: NowPlaying?
     let liked: Set<String>
     var back: () -> Void = {}
 
@@ -36,7 +36,7 @@ struct PlaylistScreen: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(songs.enumerated()), id: \.offset) { _, song in
                             SongRow(
-                                song: song, lead: .cover, liked: liked.contains(song.id), current: song == now.song,
+                                song: song, lead: .cover, liked: liked.contains(song.id), current: song == now?.song,
                                 tint: library.tint, coverTint: coverTint)
                         }
                     }

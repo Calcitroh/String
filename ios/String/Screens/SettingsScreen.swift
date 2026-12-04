@@ -3,7 +3,12 @@ import SwiftUI
 /// Settings: pairing with String on the PC, the Navidrome login the songs come from, what's stored on the phone, and
 /// this build with the logo's credit.
 struct SettingsScreen: View {
+    /// String on the PC; nil for the mockups.
+    var hub: LibraryStore?
+    var storage = Storage(onPhone: 0, total: 0, bytes: 0)
     var back: () -> Void = {}
+    var pair: () -> Void = {}
+    @State private var unpairAsked = false
     @State private var address = ""
     @State private var user = ""
     @State private var password = ""
@@ -36,11 +41,29 @@ struct SettingsScreen: View {
                 HairlinePanel {
                     VStack(alignment: .leading, spacing: 12) {
                         PanelTitle(title: "String on your PC", note: "Your library")
-                        Text("Not paired yet. Turn on Settings → Phone in String on your PC.")
-                            .font(Typeface.ui(14))
-                            .foregroundStyle(Palette.secondary.color)
-                            .fixedSize(horizontal: false, vertical: true)
-                        OutlineButton(title: "Scan the code")
+                        if let hub, let pairing = hub.pairing {
+                            Fact(name: "Paired with", value: pairing.host)
+                            Fact(
+                                name: "Last synced",
+                                value: hub.syncedAt.map { LibraryStore.when($0, now: Date()) } ?? "Not yet")
+                            if let line = hub.awayLine {
+                                Words(line)
+                            }
+                            HStack(spacing: 10) {
+                                OutlineButton(title: "Sync now") {
+                                    Task { await hub.sync() }
+                                }
+                                OutlineButton(title: "Unpair") {
+                                    unpairAsked = true
+                                }
+                            }
+                        } else {
+                            Words(
+                                hub?.status == .forgotten
+                                    ? "String on your PC forgot this phone. Pair again to keep your library in step."
+                                    : "Not paired yet. In String on your PC, open Settings → Phone and press Pair a phone.")
+                            OutlineButton(title: "Pair", action: pair)
+                        }
                     }
                 }
                 HairlinePanel {
@@ -54,12 +77,13 @@ struct SettingsScreen: View {
                 HairlinePanel {
                     VStack(alignment: .leading, spacing: 12) {
                         PanelTitle(title: "Storage", note: "On this phone")
-                        Fact(name: "Songs on this phone", value: "38 of 45")
-                        Fact(name: "Space used", value: "312 MB")
+                        Fact(name: "Songs on this phone", value: "\(storage.onPhone) of \(storage.total)")
+                        Fact(name: "Space used", value: storage.space)
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 Rectangle().fill(Palette.hair2.color)
-                                Rectangle().fill(Palette.secondary.color).frame(width: geo.size.width * 38 / 45)
+                                Rectangle().fill(Palette.secondary.color)
+                                    .frame(width: geo.size.width * storage.share)
                             }
                         }
                         .frame(height: 2)
@@ -90,69 +114,44 @@ struct SettingsScreen: View {
             .padding(.bottom, 20)
         }
         .scrollIndicators(.hidden)
-    }
-}
-
-/// A panel's name in capitals, with a short note on the right in mono, as the PC's Settings panels have.
-private struct PanelTitle: View {
-    let title: String
-    let note: String
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            HeadingText(title, size: 12)
-            Spacer(minLength: 8)
-            Text(note)
-                .font(Typeface.mono(10.5))
-                .foregroundStyle(Palette.faint.color)
-                .lineLimit(1)
-        }
-    }
-}
-
-/// A labelled box to type in.
-private struct Field: View {
-    let label: String
-    let prompt: String
-    @Binding var text: String
-    var secret = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HeadingText(label, size: 10, color: Palette.faint)
-            Group {
-                if secret {
-                    SecureField("", text: $text, prompt: Text(prompt).foregroundStyle(Palette.faint.color))
-                } else {
-                    TextField("", text: $text, prompt: Text(prompt).foregroundStyle(Palette.faint.color))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
+        .confirmationDialog("Unpair this phone?", isPresented: $unpairAsked, titleVisibility: .visible) {
+            Button("Unpair", role: .destructive) {
+                hub?.unpair()
             }
-            .font(Typeface.mono(13))
-            .foregroundStyle(Palette.text.color)
-            .padding(.horizontal, 12)
-            .frame(height: 40)
-            .background(Palette.bg2.color)
-            .overlay(Rectangle().strokeBorder(Palette.hair2.color, lineWidth: 1))
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Your library stays on this phone. To sync again, pair with a new code from String on your PC.")
         }
     }
 }
 
-/// A name and its value in mono, on one line.
-private struct Fact: View {
-    let name: String
-    let value: String
+/// What's kept on the phone: how many of the library's songs, and the space they take.
+struct Storage {
+    let onPhone: Int
+    let total: Int
+    let bytes: Int64
+
+    var share: CGFloat {
+        total == 0 ? 0 : CGFloat(onPhone) / CGFloat(total)
+    }
+
+    var space: String {
+        bytes == 0 ? "None" : bytes.formatted(.byteCount(style: .file))
+    }
+}
+
+/// A sentence in a panel, in the secondary grey, wrapping as needed.
+private struct Words: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
 
     var body: some View {
-        HStack {
-            Text(name)
-                .font(Typeface.ui(14))
-                .foregroundStyle(Palette.secondary.color)
-            Spacer()
-            Text(value)
-                .font(Typeface.mono(12))
-                .foregroundStyle(Palette.text.color)
-        }
+        Text(text)
+            .font(Typeface.ui(14))
+            .foregroundStyle(Palette.secondary.color)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }

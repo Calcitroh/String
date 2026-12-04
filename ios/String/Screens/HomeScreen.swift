@@ -1,11 +1,13 @@
 import SwiftUI
 
 /// Home: a greeting with the library's size, shortcuts in two columns, the albums played lately and the songs liked
-/// lately, as the PC's Home lays them out.
+/// lately, as the PC's Home lays them out. Before the first copy of the library arrives, it says what to do instead.
 struct HomeScreen: View {
     let library: Library
     let recent: [String]
     let liked: Set<String>
+    /// String on the PC; nil for the mockups.
+    var hub: LibraryStore?
     var open: (Place) -> Void = { _ in }
 
     private var coverTint: Tint? {
@@ -20,16 +22,39 @@ struct HomeScreen: View {
         }
     }
 
+    /// Albums for the row under the shortcuts: those played lately, or, until the phone knows what was played, the
+    /// albums of the songs liked lately.
+    private var row: (title: String, keys: [String]) {
+        if !recent.isEmpty {
+            return ("Played lately", recent)
+        }
+        var seen = Set<String>()
+        let keys = library.liked.compactMap { library.song($0.song)?.albumKey }.filter { seen.insert($0).inserted }
+        return ("From your likes", Array(keys.prefix(8)))
+    }
+
     var body: some View {
+        if let hub, library.songs.isEmpty {
+            EmptyHome(greeting: greeting, hub: hub, open: open)
+        } else {
+            full
+        }
+    }
+
+    private var full: some View {
         let total = library.songs.reduce(0) { $0 + $1.duration }
-        ScrollView {
+        let shelf = self.row
+        return ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 6) {
                         HeadingText(greeting, size: 22)
-                        Text(verbatim: "\(library.songs.count) SONGS ·\(length(total, short: false).uppercased())")
+                        Text(verbatim: "\(library.songs.count) SONGS · \(length(total, short: false).uppercased())")
                             .font(Typeface.mono(11))
                             .foregroundStyle(Palette.faint.color)
+                        if let line = hub?.awayLine {
+                            AwayLine(text: line)
+                        }
                     }
                     Spacer()
                     GlyphButton(symbol: "gearshape", size: 18, color: Palette.muted, label: "Settings") {
@@ -76,29 +101,33 @@ struct HomeScreen: View {
                         }
                     }
                 }
-                VStack(alignment: .leading, spacing: 14) {
-                    SectionHeading("Played lately")
-                    ScrollView(.horizontal) {
-                        HStack(alignment: .top, spacing: 14) {
-                            ForEach(recent, id: \.self) { key in
-                                if let album = library.album(key) {
-                                    Button {
-                                        open(.album(key))
-                                    } label: {
-                                        AlbumCard(album: album, tint: coverTint, side: 136)
+                if !shelf.keys.isEmpty {
+                    VStack(alignment: .leading, spacing: 14) {
+                        SectionHeading(shelf.title)
+                        ScrollView(.horizontal) {
+                            HStack(alignment: .top, spacing: 14) {
+                                ForEach(shelf.keys, id: \.self) { key in
+                                    if let album = library.album(key) {
+                                        Button {
+                                            open(.album(key))
+                                        } label: {
+                                            AlbumCard(album: album, tint: coverTint, side: 136)
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
                                 }
                             }
                         }
+                        .scrollIndicators(.hidden)
                     }
-                    .scrollIndicators(.hidden)
                 }
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionHeading("Liked lately")
-                    ForEach(library.liked.suffix(4).reversed(), id: \.song) { like in
-                        if let song = library.song(like.song) {
-                            SongRow(song: song, lead: .cover, liked: true, tint: library.tint, coverTint: coverTint)
+                if !library.liked.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        SectionHeading("Liked lately")
+                        ForEach(library.liked.prefix(4), id: \.song) { like in
+                            if let song = library.song(like.song) {
+                                SongRow(song: song, lead: .cover, liked: true, tint: library.tint, coverTint: coverTint)
+                            }
                         }
                     }
                 }
@@ -156,5 +185,57 @@ struct AlbumCard: View {
         }
         .frame(width: side, alignment: .leading)
         .contentShape(Rectangle())
+    }
+}
+
+/// Home before the first copy of the library arrives: an empty record where the library will be, what's happening in
+/// plain words, and the one thing to do about it.
+private struct EmptyHome: View {
+    let greeting: String
+    let hub: LibraryStore
+    var open: (Place) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top) {
+                HeadingText(greeting, size: 22)
+                Spacer()
+                GlyphButton(symbol: "gearshape", size: 18, color: Palette.muted, label: "Settings") {
+                    open(.settings)
+                }
+                .offset(x: 8, y: -6)
+            }
+            Spacer(minLength: 24)
+            Record(seed: "string", tint: .mono)
+                .frame(width: 220, height: 220)
+                .opacity(0.45)
+                .frame(maxWidth: .infinity)
+                .accessibilityHidden(true)
+            Spacer(minLength: 28)
+            Text(hub.emptyLine ?? "")
+                .font(Typeface.ui(15))
+                .foregroundStyle(Palette.secondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 14)
+            switch hub.status {
+            case .notPaired, .forgotten:
+                OutlineButton(title: "Pair") {
+                    open(.pair(nil))
+                }
+            case .syncing:
+                ProgressView()
+                    .tint(Palette.muted.color)
+            case .away:
+                OutlineButton(title: "Try again") {
+                    Task { await hub.sync() }
+                }
+            case .synced:
+                EmptyView()
+            }
+            Spacer(minLength: 40)
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 14)
+        .padding(.bottom, 20)
     }
 }

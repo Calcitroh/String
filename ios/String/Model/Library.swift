@@ -42,6 +42,7 @@ struct Library: Sendable {
     let songs: [Song]
     let albums: [Album]
     let artists: [Artist]
+    /// Newest first, as String sends them.
     let liked: [Like]
     let playlists: [Playlist]
     let tint: Tint
@@ -63,6 +64,9 @@ struct Library: Sendable {
         songIndex = Dictionary(songs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         albumIndex = Dictionary(albums.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
     }
+
+    /// No songs yet: what the screens show before the first copy arrives from String.
+    static let empty = Library(songs: [], albums: [], artists: [], liked: [], playlists: [], tint: .mono, art: .tinted)
 
     func song(_ id: String) -> Song? {
         songIndex[id]

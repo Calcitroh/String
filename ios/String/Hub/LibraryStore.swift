@@ -65,6 +65,7 @@ final class LibraryStore {
         }
         running = true
         defer { running = false }
+        let before = status
         if library == nil {
             status = .syncing
         }
@@ -73,10 +74,10 @@ final class LibraryStore {
         do {
             fetched = try await client.snapshot(token: pairing.token, etag: library == nil ? nil : etag)
         } catch let error as HubError {
-            if error == .unpaired {
-                forget()
-            } else {
-                status = .away(syncedAt, error)
+            switch error {
+            case .unpaired: forget()
+            case .cancelled: status = before
+            default: status = .away(syncedAt, error)
             }
             return
         } catch {
@@ -170,12 +171,43 @@ final class LibraryStore {
 
     /// What Library and Search say while there's no library to show, or nil when there is one.
     var emptyLine: String? {
-        nil
+        if let library, !library.songs.isEmpty {
+            return nil
+        }
+        switch status {
+        case .notPaired, .forgotten:
+            return library == nil
+                ? "Pair with String on your PC to see your library here."
+                : "Your library in String on your PC has no songs yet."
+        case .syncing:
+            return "Getting your library from String on your PC…"
+        case .synced:
+            return "Your library in String on your PC has no songs yet."
+        case .away:
+            return awayLine
+        }
     }
 
     /// Why pairing didn't work, in plain words; nil when there's nothing to say.
     static func pairingProblem(_ error: HubError) -> String? {
-        ""
+        switch error {
+        case .refused(let words):
+            words
+        case .stringClosed:
+            "Nothing answered there. Is String open on your PC, with Let my phone connect on in Settings → Phone?"
+        case .unreachable:
+            "Can't reach your PC. Check the address, and that Tailscale is on here and on the PC."
+        case .notReady:
+            "String on your PC is still reading your library. Try again in a moment."
+        case .unpaired:
+            "String on your PC didn't take this phone. Make a new code there and try again."
+        case .newerString:
+            "String on your PC is newer than this app. Update String for iPhone first."
+        case .unexpected:
+            "Pairing didn't work. Make a new code in String on your PC and try again."
+        case .cancelled:
+            nil
+        }
     }
 
     /// "9:40" for today, "Dec 3" for another day.

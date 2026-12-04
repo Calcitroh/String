@@ -15,7 +15,10 @@ struct PairLink: Hashable, Sendable {
 
     /// The address as a person would type it: the port only when it isn't String's own.
     var shownAddress: String {
-        ""
+        guard port != Self.defaultPort else {
+            return host
+        }
+        return host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
     }
 
     /// The code as String shows it: `ABCD-2345`.

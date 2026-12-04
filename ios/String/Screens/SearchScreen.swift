@@ -4,8 +4,22 @@ import SwiftUI
 struct SearchScreen: View {
     let library: Library
     let liked: Set<String>
+    /// Why there's nothing to search yet, while the library is empty.
+    let emptyLine: String?
     var open: (Place) -> Void = { _ in }
-    @State private var query = "harbour"
+    @State private var query: String
+
+    /// `start` is what the field holds at first: empty, or a word for the mockup.
+    init(
+        library: Library, liked: Set<String>, start: String = "", emptyLine: String? = nil,
+        open: @escaping (Place) -> Void = { _ in }
+    ) {
+        self.library = library
+        self.liked = liked
+        self.emptyLine = emptyLine
+        self.open = open
+        _query = State(initialValue: start)
+    }
 
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -48,7 +62,11 @@ struct SearchScreen: View {
             .overlay(Capsule().strokeBorder(Palette.hair2.color, lineWidth: 1))
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    if q.isEmpty {
+                    if library.songs.isEmpty, let emptyLine {
+                        Text(emptyLine)
+                            .font(Typeface.ui(14))
+                            .foregroundStyle(Palette.muted.color)
+                    } else if q.isEmpty {
                         Text("Type a song, an album or an artist.")
                             .font(Typeface.ui(14))
                             .foregroundStyle(Palette.muted.color)
