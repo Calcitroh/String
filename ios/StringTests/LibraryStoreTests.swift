@@ -250,9 +250,9 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertNotEqual(s.library?.liked.first?.song, lamps)
     }
 
-    /// String answers the changes before its own copy has them: the copy asked for right after is the old one (304).
-    /// The like stays shown until a new copy comes.
-    func test_takenChangesStayThroughAnUnchangedCopy() async throws {
+    /// String answers the changes only once its own copy has them, so an unchanged copy right after has the last
+    /// word: a like String passed over (an unlike made later on the PC wins) doesn't stay shown.
+    func test_anUnchangedCopyAfterChangesHasTheLastWord() async throws {
         try answerWithTheFixture()
         let s = store(paired) { self.first }
         await s.sync()
@@ -265,7 +265,7 @@ final class LibraryStoreTests: XCTestCase {
         await s.changeSync?.value
         XCTAssertEqual(calls, ["POST /v1/changes", "GET /v1/snapshot"])
         XCTAssertEqual(s.changes.pending, [])
-        XCTAssertEqual(s.library?.liked.first?.song, lamps)
+        XCTAssertNotEqual(s.library?.liked.first?.song, lamps)
     }
 
     func test_waitingChangesStayAndSaySo() async throws {
