@@ -96,8 +96,8 @@ class FakeHubTest(unittest.TestCase):
 
 
 class FakeHubChangesTest(unittest.TestCase):
-    """The phone's changes: logged one batch a line for the screenshot run to check, or held as by a String whose
-    switch for them is off."""
+    """The phone's changes: logged one batch a line for the screenshot run to check, and dealt with, or held as by a
+    String whose switch for them is off."""
 
     BATCH = {
         "device": "dev-1",
@@ -140,7 +140,8 @@ class FakeHubChangesTest(unittest.TestCase):
         status, _, body = hub.call("POST", "/v1/changes", self.BATCH, auth)
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {"applied": 0, "waiting": True, "skipped": []})
-        self.assertFalse(self.log.exists())
+        # Held changes are logged too: the screenshot run checks what the phone sent while they stay on it.
+        self.assertEqual([json.loads(line) for line in self.log.read_text().splitlines()], [self.BATCH])
 
 
 if __name__ == "__main__":

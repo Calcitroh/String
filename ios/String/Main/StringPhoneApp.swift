@@ -7,6 +7,11 @@ struct StringPhoneApp: App {
     private let opening: PairLink?
     /// `-play`: the screenshot run starts the library playing, Songs from the top, once songs are on the phone.
     private let playAtStart: Bool
+    /// `-try-changes`: the screenshot run likes the library's second song and makes "Road trip" with its first two,
+    /// once the library is in.
+    private let tryChanges: Bool
+    /// `-playlist <name>`: the playlist `-screen playlist` opens.
+    private let playlist: String?
     @State private var store: LibraryStore
     @State private var songs: SongSync
     @State private var player: PlayerEngine
@@ -17,6 +22,8 @@ struct StringPhoneApp: App {
         source = LibrarySource.from(arguments: arguments)
         opening = PairLink.from(arguments: arguments)
         playAtStart = arguments.contains("-play")
+        tryChanges = arguments.contains("-try-changes")
+        playlist = ScreenRoute.playlist(arguments: arguments)
         if let login = NavidromeLogin.from(arguments: arguments) {
             try? KeychainNavidromeLoginStore().save(login)
         }
@@ -44,9 +51,10 @@ struct StringPhoneApp: App {
                 case .hub:
                     Shell(
                         route: route, library: store.library ?? .empty, now: nil, recent: [], hub: store,
-                        songs: songs, opening: opening)
+                        songs: songs, opening: opening, playlist: playlist)
                         .modifier(KeepInStep(store: store, songs: songs))
                         .environment(player)
+                        .environment(store)
                         .task {
                             guard playAtStart else {
                                 return
@@ -57,6 +65,21 @@ struct StringPhoneApp: App {
                             if let library = store.library {
                                 player.play(library.songs.map(\.id), from: 0, context: .songs)
                             }
+                        }
+                        .task {
+                            guard tryChanges else {
+                                return
+                            }
+                            while !Task.isCancelled, (store.library?.songs.count ?? 0) < 2 {
+                                try? await Task.sleep(for: .milliseconds(200))
+                            }
+                            guard let list = store.library?.songs, list.count >= 2 else {
+                                return
+                            }
+                            store.like(list[1].id)
+                            let trip = store.newPlaylist(named: "Road trip")
+                            store.add(list[0].id, to: trip)
+                            store.add(list[1].id, to: trip)
                         }
                 }
             }

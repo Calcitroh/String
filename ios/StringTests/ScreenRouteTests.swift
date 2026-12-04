@@ -9,7 +9,15 @@ final class ScreenRouteTests: XCTestCase {
         XCTAssertEqual(
             ScreenRoute.allCases.map(\.rawValue),
             ["home", "albums", "artists", "songs", "liked", "playlist", "album", "nowplaying", "queue", "search",
-             "settings", "pair"])
+             "settings", "pair", "addtoplaylist", "newplaylist"])
+    }
+
+    /// The screenshot run opens a playlist by its name.
+    func test_aPlaylistByName() {
+        XCTAssertEqual(
+            ScreenRoute.playlist(arguments: ["app", "-screen", "playlist", "-playlist", "Road trip"]), "Road trip")
+        XCTAssertNil(ScreenRoute.playlist(arguments: ["app", "-screen", "playlist"]))
+        XCTAssertNil(ScreenRoute.playlist(arguments: ["app", "-playlist"]))
     }
 
     func test_unknownOrMissingOpensHome() {

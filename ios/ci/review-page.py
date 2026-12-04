@@ -5,11 +5,12 @@ import sys
 from pathlib import Path
 
 ROUTES = ["home", "albums", "artists", "songs", "liked", "playlist", "album", "nowplaying", "queue", "search",
-          "settings", "pair"]
+          "settings", "pair", "addtoplaylist", "newplaylist"]
 NAMES = {
     "home": "Home", "albums": "Library: albums", "artists": "Library: artists", "songs": "Library: songs",
     "liked": "Library: liked", "playlist": "A playlist", "album": "An album", "nowplaying": "Now playing",
     "queue": "Queue", "search": "Search", "settings": "Settings", "pair": "Pairing",
+    "addtoplaylist": "Add to playlist", "newplaylist": "New playlist",
 }
 PAIRING = [
     ("hub-empty-home.png", "1. Just installed: nothing yet"),
@@ -21,7 +22,9 @@ PAIRING = [
     ("hub-songs-settings.png", "7. Settings, songs on the phone"),
     ("hub-playing-home.png", "8. Playing: a song not on the phone is skipped"),
     ("hub-playing-now.png", "9. Now Playing"),
-    ("hub-away-home.png", "10. String closed: the phone keeps its copy"),
+    ("hub-changes-liked.png", "10. A like made on the phone"),
+    ("hub-changes-playlist.png", "11. A playlist made on the phone"),
+    ("hub-away-home.png", "12. String closed: the phone keeps its copy and its changes"),
 ]
 
 STYLE = """
@@ -47,8 +50,8 @@ def figure(folder, name, caption):
 def page(folder):
     parts = [f"<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"dark\"><title>String for iPhone: screens</title>"
              f"<style>{STYLE}</style></head><body>",
-             "<h1>String for iPhone</h1><p class=\"lead\">Simulator screenshots on made-up music. Buttons are still "
-             "mockups.</p>"]
+             "<h1>String for iPhone</h1><p class=\"lead\">Simulator screenshots on made-up music. On the made-up "
+             "library the buttons do nothing; with String on the PC they work.</p>"]
     screens = "".join(figure(folder, f"dark-{r}.png", NAMES[r]) for r in ROUTES)
     if screens:
         parts.append(f"<h2>Every screen</h2><div class=\"row\">{screens}</div>")

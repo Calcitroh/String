@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// One song in a list: its number or cover, title and artist, a heart when liked, and its time in mono. A long title
-/// is cut short before it can reach the time.
+/// One song in a list: its number or cover, title and artist, a heart when liked (a tap unlikes it), and its time in
+/// mono. A long title is cut short before it can reach the time.
 struct SongRow: View {
     enum Lead {
         case number, cover
@@ -49,10 +49,10 @@ struct SongRow: View {
             }
             Spacer(minLength: 8)
             if liked {
-                Image(systemName: "heart.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Palette.secondary.color)
-                    .accessibilityLabel("Liked")
+                // A bigger square for the finger than the heart shows, drawn into the spacing around it.
+                HeartButton(song: song.id, liked: true, size: 11, box: 26)
+                    .padding(.horizontal, -7)
+                    .padding(.vertical, -6)
             }
             Text(clock(song.duration))
                 .font(Typeface.mono(12))

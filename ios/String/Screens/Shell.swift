@@ -12,6 +12,8 @@ enum Place: Hashable {
 /// What covers the whole screen, tab bar and all.
 enum Overlay {
     case nowPlaying, queue
+    /// Now Playing with Add to playlist open over it.
+    case addToPlaylist
 }
 
 /// The app around the pages: the current tab or page, the mini player (when something plays) and String's tab bar,
@@ -32,11 +34,15 @@ struct Shell: View {
     @State private var section: LibrarySection
     @State private var stack: [Place]
     @State private var overlay: Overlay?
+    /// Home's New playlist is asking for a name.
+    @State private var naming: Bool
+    @State private var newName = ""
 
-    /// `opening`: String's link handed over at launch, opened as the Camera's would be.
+    /// `opening`: String's link handed over at launch, opened as the Camera's would be. `playlist`: the playlist the
+    /// `playlist` route opens, by name (the first one without it).
     init(
         route: ScreenRoute, library: Library, now: NowPlaying?, recent: [String], hub: LibraryStore? = nil,
-        songs: SongSync? = nil, opening: PairLink? = nil, searchStart: String = ""
+        songs: SongSync? = nil, opening: PairLink? = nil, playlist: String? = nil, searchStart: String = ""
     ) {
         self.library = library
         given = now
@@ -48,6 +54,7 @@ struct Shell: View {
         var section = LibrarySection.albums
         var stack: [Place] = []
         var overlay: Overlay?
+        var naming = false
         switch route {
         case .home: break
         case .albums: (tab, section) = (.library, .albums)
@@ -56,12 +63,15 @@ struct Shell: View {
         case .liked: (tab, section) = (.library, .liked)
         case .playlist:
             (tab, section) = (.library, .playlists)
-            stack = library.playlists.first.map { [.playlist($0.id)] } ?? []
+            let named = library.playlists.first { $0.name == playlist }
+            stack = (named ?? library.playlists.first).map { [.playlist($0.id)] } ?? []
         case .album:
             tab = .library
             stack = library.albums.first.map { [.album($0.key)] } ?? []
         case .nowplaying: overlay = .nowPlaying
         case .queue: overlay = .queue
+        case .addtoplaylist: overlay = .addToPlaylist
+        case .newplaylist: naming = true
         case .search: tab = .search
         case .settings: stack = [.settings]
         case .pair: stack = [.pair(nil)]
@@ -73,6 +83,7 @@ struct Shell: View {
         _section = State(initialValue: section)
         _stack = State(initialValue: stack)
         _overlay = State(initialValue: overlay)
+        _naming = State(initialValue: naming)
     }
 
     private var liked: Set<String> {
@@ -94,15 +105,34 @@ struct Shell: View {
             }
             if let now {
                 switch overlay {
-                case .nowPlaying?:
+                case .nowPlaying?, .addToPlaylist?:
                     NowPlayingScreen(
                         library: library, now: now, liked: liked.contains(now.song.id),
-                        close: { overlay = nil }, queue: { overlay = .queue })
+                        close: { overlay = nil }, queue: { overlay = .queue },
+                        addToPlaylist: { overlay = .addToPlaylist })
+                    if overlay == .addToPlaylist {
+                        PlaylistPicker(library: library, song: now.song, close: { overlay = .nowPlaying })
+                    }
                 case .queue?:
                     QueueScreen(library: library, now: now, liked: liked, close: { overlay = nil })
                 case nil:
                     EmptyView()
                 }
+            }
+            if naming {
+                NamePrompt(
+                    name: $newName,
+                    make: {
+                        if let hub {
+                            stack.append(.playlist(hub.newPlaylist(named: newName)))
+                        }
+                        naming = false
+                        newName = ""
+                    },
+                    cancel: {
+                        naming = false
+                        newName = ""
+                    })
             }
         }
         .onChange(of: tab) {
@@ -162,7 +192,9 @@ struct Shell: View {
         case nil:
             switch tab {
             case .home:
-                HomeScreen(library: library, recent: recent, liked: liked, hub: hub, songs: songs, open: open)
+                HomeScreen(
+                    library: library, recent: recent, liked: liked, hub: hub, songs: songs, open: open,
+                    newPlaylist: { naming = true })
             case .library:
                 LibraryScreen(library: library, section: $section, liked: liked, emptyLine: hub?.emptyLine, open: open)
             case .search:

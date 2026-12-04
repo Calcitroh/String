@@ -9,6 +9,7 @@ struct NowPlayingScreen: View {
     var close: () -> Void = {}
     @Environment(PlayerEngine.self) private var player: PlayerEngine?
     var queue: () -> Void = {}
+    var addToPlaylist: () -> Void = {}
 
     var body: some View {
         let song = now.song
@@ -48,10 +49,10 @@ struct NowPlayingScreen: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                         Spacer(minLength: 0)
-                        Image(systemName: liked ? "heart.fill" : "heart")
-                            .font(.system(size: 20))
-                            .foregroundStyle((liked ? Palette.text : Palette.muted).color)
-                            .accessibilityLabel(liked ? "Liked" : "Like")
+                        HeartButton(
+                            song: song.id, liked: liked, size: 20, box: 40, on: Palette.text, off: Palette.muted
+                        )
+                        .padding(-10)
                     }
                     Text(song.artist)
                         .font(Typeface.ui(17))
@@ -107,7 +108,7 @@ struct NowPlayingScreen: View {
                 HStack(spacing: 28) {
                     QuietWord(title: "Lyrics")
                     QuietWord(title: "Queue", action: queue)
-                    QuietWord(title: "Add to playlist")
+                    QuietWord(title: "Add to playlist", action: addToPlaylist)
                 }
                 .padding(.top, 16)
                 .padding(.bottom, 8)

@@ -34,9 +34,7 @@ struct MiniPlayer: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                GlyphButton(
-                    symbol: liked ? "heart.fill" : "heart", size: 16,
-                    color: liked ? Palette.secondary : Palette.faint, label: liked ? "Liked" : "Like")
+                HeartButton(song: now.song.id, liked: liked, size: 16, box: 35)
                 PlayButton(playing: now.playing, size: 40, tint: tint) { player?.toggle() }
             }
             .padding(.leading, 14)

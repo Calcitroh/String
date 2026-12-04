@@ -10,6 +10,8 @@ struct HomeScreen: View {
     var hub: LibraryStore?
     var songs: SongSync?
     var open: (Place) -> Void = { _ in }
+    /// Asks for a new playlist's name (the shell's prompt).
+    var newPlaylist: () -> Void = {}
     @Environment(PlayerEngine.self) private var player: PlayerEngine?
 
     private var coverTint: Tint? {
@@ -33,6 +35,31 @@ struct HomeScreen: View {
         var seen = Set<String>()
         let keys = library.liked.compactMap { library.song($0.song)?.albumKey }.filter { seen.insert($0).inserted }
         return ("From your likes", Array(keys.prefix(8)))
+    }
+
+    /// A shortcut after Shuffle and Liked: a playlist, or an album played lately.
+    private enum Tile: Identifiable {
+        case playlist(Playlist)
+        case album(Album)
+
+        var id: String {
+            switch self {
+            case .playlist(let playlist): "p" + playlist.id
+            case .album(let album): "a" + album.key
+            }
+        }
+    }
+
+    /// Up to three playlists and three albums played lately, five at most, and as many as keep the two columns even
+    /// with New playlist at the end.
+    private var tiles: [Tile] {
+        let playlists = library.playlists.prefix(3).map(Tile.playlist)
+        let albums = recent.compactMap { library.album($0) }.prefix(3).map(Tile.album)
+        var tiles = Array((playlists + albums).prefix(5))
+        if tiles.count.isMultiple(of: 2), !tiles.isEmpty {
+            tiles.removeLast()
+        }
+        return tiles
     }
 
     var body: some View {
@@ -96,28 +123,38 @@ struct HomeScreen: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(Palette.panel2.color)
                     }
-                    ForEach(library.playlists.prefix(2)) { playlist in
-                        Button {
-                            open(.playlist(playlist.id))
-                        } label: {
-                            Shortcut(title: playlist.name) {
-                                PlaylistCover(playlist: playlist, library: library)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    ForEach(recent.prefix(2), id: \.self) { key in
-                        if let album = library.album(key) {
+                    ForEach(tiles) { tile in
+                        switch tile {
+                        case .playlist(let playlist):
                             Button {
-                                open(.album(key))
+                                open(.playlist(playlist.id))
+                            } label: {
+                                Shortcut(title: playlist.name) {
+                                    PlaylistCover(playlist: playlist, library: library)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        case .album(let album):
+                            Button {
+                                open(.album(album.key))
                             } label: {
                                 Shortcut(title: album.name) {
-                                    CoverView(seed: key, tint: coverTint)
+                                    CoverView(seed: album.key, tint: coverTint)
                                 }
                             }
                             .buttonStyle(.plain)
                         }
                     }
+                    Button(action: newPlaylist) {
+                        Shortcut(title: "New playlist") {
+                            Image(systemName: "plus")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(Palette.muted.color)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .overlay(Rectangle().strokeBorder(Palette.hair2.color, lineWidth: 1))
+                        }
+                    }
+                    .buttonStyle(.plain)
                 }
                 if !shelf.keys.isEmpty {
                     VStack(alignment: .leading, spacing: 14) {

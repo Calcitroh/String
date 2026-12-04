@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # screenshots.sh <app> <out-dir> <udid>: every screen in dark appearance, Home and Now Playing in light appearance,
 # Home at the largest text size, and the launch screen caught in light appearance, all on the made-up library; then pairing with a stand-in for String on the PC (fake-hub.py) from a
-# fresh install, the library it sends, and the phone with String gone. Every picture must be dark (check-dark.py runs
-# on them next).
+# fresh install, the library it sends, changes made on the phone, and the phone with String gone. Every picture must be
+# dark (check-dark.py runs on them next).
 set -euo pipefail
 app=$1
 out=$2
 udid=$3
-routes="home albums artists songs liked playlist album nowplaying queue search settings pair"
+routes="home albums artists songs liked playlist album nowplaying queue search settings pair addtoplaylist newplaylist"
 
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$out"
@@ -110,7 +110,39 @@ wait "$navidrome" 2> /dev/null || true
 # then the mini player, and Now Playing.
 shot hub-playing-home.png -play
 shot hub-playing-now.png -play -screen nowplaying
-# String closed: the phone keeps its copy and says so.
+# Changes made on the phone: a like and a new playlist with two songs. The stand-in starts again as a String whose
+# switch for them is off, so they stay on the phone and show (Liked has the new like first); it notes what came in.
+kill "$hub"
+wait "$hub" 2> /dev/null || true
+changes="$out/../hub-changes.jsonl"
+python3 "$here/fake-hub.py" "$here/../StringTests/Fixtures/snapshot-v1.json" "$port" \
+  --hold-changes --changes "$changes" > "$out/../fake-hub-held.log" 2>&1 &
+hub=$!
+trap 'kill "$hub" 2> /dev/null || true' EXIT
+for _ in $(seq 1 150); do
+  grep -q "listening on" "$out/../fake-hub-held.log" 2> /dev/null && break
+  sleep 0.2
+done
+grep -q "listening on" "$out/../fake-hub-held.log" || {
+  echo "the fake hub didn't start again"
+  cat "$out/../fake-hub-held.log"
+  exit 1
+}
+shot hub-changes-liked.png -try-changes -screen liked
+shot hub-changes-playlist.png -screen playlist -playlist "Road trip"
+python3 - "$changes" << 'EOF' || { echo "the phone didn't send its changes"; cat "$changes" 2> /dev/null; exit 1; }
+import json
+import sys
+
+kinds = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    for change in json.loads(line)["changes"]:
+        kinds[change["seq"]] = change["kind"]
+sent = sorted(kinds.values())
+print("changes the phone sent:", ", ".join(sent))
+sys.exit(not ("like" in sent and "newPlaylist" in sent and sent.count("add") >= 2))
+EOF
+# String closed: the phone keeps its copy, and the changes for String, and says so.
 kill "$hub"
 wait "$hub" 2> /dev/null || true
 shot hub-away-home.png

@@ -1,8 +1,8 @@
 """fake-hub.py <snapshot.json> <port> [--changes <file>] [--hold-changes]: a stand-in for String's phone link
 (phone_link/serve.rs) on the build machine, so the simulator can pair, fetch a made-up library and send its changes.
 Loopback only. Pairing takes the code ABCD-2345 (any case, with or without the dash); the snapshot answers with an
-ETag and 304 like String does. Each batch of changes is added to <file> as one JSON line and answered as dealt with;
-with --hold-changes it is answered as by a String whose switch for the phone's changes is off. Prints
+ETag and 304 like String does. Each batch of changes is added to <file> as one JSON line and answered as dealt with,
+or with --hold-changes as by a String whose switch for the phone's changes is off (the phone keeps them). Prints
 "listening on <host>:<port>" once it is ready (port 0 picks a free one)."""
 import argparse
 import hashlib
@@ -63,12 +63,12 @@ def make_handler(body, changes_file=None, hold=False):
             except (ValueError, TypeError, KeyError):
                 return self.answer_json(400, {"error": "Send the changes as {\"device\": ..., \"changes\": [...]}."})
             with lock:
-                if hold:
-                    return self.answer_json(200, {"applied": applied.get(device, 0), "waiting": True, "skipped": []})
-                applied[device] = max([applied.get(device, 0), *seqs])
                 if changes_file:
                     with open(changes_file, "a", encoding="utf-8") as f:
                         f.write(json.dumps(batch) + "\n")
+                if hold:
+                    return self.answer_json(200, {"applied": applied.get(device, 0), "waiting": True, "skipped": []})
+                applied[device] = max([applied.get(device, 0), *seqs])
                 done = applied[device]
             self.answer_json(200, {"applied": done, "waiting": False, "skipped": []})
 
