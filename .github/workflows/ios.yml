@@ -13,7 +13,9 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    runs-on: macos-26
+    # The Intel image: same Xcode 26.6 and iOS 26 simulators, and GitHub has far more of these machines. Jobs on
+    # the arm64 image were cancelled unstarted when none was free.
+    runs-on: macos-26-intel
     timeout-minutes: 40
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
