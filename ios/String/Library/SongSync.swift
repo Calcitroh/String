@@ -86,7 +86,23 @@ final class SongSync {
 
     /// Fetches one song now, whole, ahead of the rest: true once it is on the phone.
     func fetchNow(_ song: Song) async -> Bool {
-        false
+        guard let id = song.navidrome else {
+            return false
+        }
+        if store.file(navidrome: id) != nil {
+            return true
+        }
+        guard let login = login(), let client = try? NavidromeClient(login: login, session: session(false)) else {
+            return false
+        }
+        let target = store.incoming(navidrome: id)
+        do {
+            try await client.download(id: id, to: target)
+            try store.keep(navidrome: id, from: target)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// The question Home asks when String no longer has many songs that are on the phone.

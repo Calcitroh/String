@@ -35,11 +35,18 @@ final class PlayerEngine {
     private(set) var fetching: Song?
 
     /// Waits for the song coming from the PC (the tests).
-    func settled() async {}
+    func settled() async {
+        await fetchTask?.value
+    }
 
     @ObservationIgnored private let library: @MainActor () -> Library
     @ObservationIgnored private let file: @MainActor (Song) -> URL?
     @ObservationIgnored private let open: @MainActor (URL) throws -> SoundSource
+    /// Brings a song not yet on the phone from the PC, whole; nil plays only what's here (the mockups, some tests).
+    @ObservationIgnored private let fetch: (@MainActor (Song) async -> Bool)?
+    @ObservationIgnored private var fetchTask: Task<Void, Never>?
+    /// Songs the PC didn't send since the last list started: skipped, not asked for again.
+    @ObservationIgnored private var unsent: Set<String> = []
     @ObservationIgnored private let output: Output
     @ObservationIgnored private let engine = AVAudioEngine()
     @ObservationIgnored private let node = AVAudioPlayerNode()
@@ -75,6 +82,7 @@ final class PlayerEngine {
         self.library = library
         self.file = file
         self.open = open
+        self.fetch = fetch
         self.output = output
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: SongDecoder.format)
@@ -193,6 +201,7 @@ final class PlayerEngine {
     func play(_ songs: [String], from: Int, context: PlayQueue.Context) {
         queue = PlayQueue(songs: songs, from: from, context: context)
         note = nil
+        unsent = []
         playing = true
         restart(place: queue!.index, frame: 0)
     }
@@ -331,7 +340,7 @@ final class PlayerEngine {
         while !dry, schedule.end - played < Self.ahead {
             if feeding == nil {
                 guard let opened = openNext(&queue, lib) else {
-                    dry = true
+                    dry = fetching == nil
                     break
                 }
                 feeding = opened
@@ -376,7 +385,17 @@ final class PlayerEngine {
                 continue
             }
             guard let url = file(song) else {
-                note = "\(song.title) isn't on this phone yet, so it was skipped."
+                if fetch != nil, !unsent.contains(song.id) {
+                    // Wait for it: the song comes from the PC whole, then plays from here.
+                    feedPlace = place
+                    if fetching?.id != song.id {
+                        startFetch(song)
+                    }
+                    return nil
+                }
+                note = unsent.contains(song.id)
+                    ? "\(song.title) isn't on this phone yet, and your PC didn't send it."
+                    : "\(song.title) isn't on this phone yet, so it was skipped."
                 feedFrom = 0
                 continue
             }
@@ -390,6 +409,40 @@ final class PlayerEngine {
                 _ = source.seek(to: feedFrom)
             }
             return (place, source, feedFrom)
+        }
+    }
+
+    private func startFetch(_ song: Song) {
+        guard let fetch else {
+            return
+        }
+        fetchTask?.cancel()
+        fetching = song
+        fetchTask = Task { [weak self] in
+            let sent = await fetch(song)
+            guard let self, self.fetching?.id == song.id else {
+                return
+            }
+            self.arrived(song, sent: sent)
+        }
+    }
+
+    /// The song asked for came (or didn't): reading goes on from it. When nothing was left to play meanwhile, it
+    /// starts afresh there, so its first frame is the first heard.
+    private func arrived(_ song: Song, sent: Bool) {
+        fetching = nil
+        fetchTask = nil
+        if !sent {
+            unsent.insert(song.id)
+        }
+        guard queue != nil else {
+            return
+        }
+        if feeding == nil && played >= schedule.end {
+            restart(place: feedPlace, frame: feedFrom)
+        } else {
+            topUp()
+            follow()
         }
     }
 

@@ -28,7 +28,8 @@ struct StringPhoneApp: App {
         _player = State(
             initialValue: PlayerEngine(
                 library: { store.library ?? .empty },
-                file: { song in song.navidrome.flatMap { songs.store.file(navidrome: $0) } }))
+                file: { song in song.navidrome.flatMap { songs.store.file(navidrome: $0) } },
+                fetch: { song in await songs.fetchNow(song) }))
     }
 
     var body: some Scene {

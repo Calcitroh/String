@@ -60,7 +60,9 @@ struct HomeScreen: View {
                         if let line = songs?.line {
                             AwayLine(text: line)
                         }
-                        if let note = player?.note {
+                        if let song = player?.fetching {
+                            AwayLine(text: "Getting \(song.title) from your PC…")
+                        } else if let note = player?.note {
                             AwayLine(text: note)
                         }
                         if let songs, let question = songs.question {
