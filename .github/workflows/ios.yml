@@ -33,6 +33,8 @@ jobs:
       - run: python3 ios/ci/test_fake_hub.py
       # The stand-in for Navidrome that the download and playback shots sign in to.
       - run: python3 ios/ci/test_fake_navidrome.py
+      # The filter that keeps signing output off the public log (testflight.yml).
+      - run: python3 ios/ci/test_quiet.py
       - id: sim
         # A failed pick stops here, before the tests ask for a simulator with no id.
         run: |
