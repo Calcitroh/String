@@ -39,12 +39,6 @@ shot() {
   echo "shot $file"
 }
 
-# snap <file>: the screen as it is now, without opening the app again.
-snap() {
-  xcrun simctl io "$udid" screenshot "$out/$1" > /dev/null 2>&1
-  echo "shot $1"
-}
-
 xcrun simctl ui "$udid" appearance dark
 xcrun simctl ui "$udid" content_size large
 for route in $routes; do
@@ -89,10 +83,9 @@ xcrun simctl keychain "$udid" reset
 xcrun simctl install "$udid" "$app"
 shot hub-empty-home.png
 shot hub-pair.png -screen pair
-# What the iPhone's Camera does with String's QR code: opens its link in the app, which pairs and fetches.
-xcrun simctl openurl "$udid" "string-phone://pair?h=127.0.0.1&p=$port&c=ABCD2345"
-sleep 6
-snap hub-paired-home.png
+# What the iPhone's Camera does with String's QR code: opens its link in the app, which pairs and fetches. Handed
+# over at launch: iOS asks "Open in String?" before it passes a link from simctl openurl, and no script can answer.
+shot hub-paired-home.png -open "string-phone://pair?h=127.0.0.1&p=$port&c=ABCD2345"
 shot hub-paired-library.png -screen albums
 shot hub-settings.png -screen settings
 grep -q "POST /v1/pair" "$out/../fake-hub.log" || { echo "the phone never asked to pair"; cat "$out/../fake-hub.log"; exit 1; }

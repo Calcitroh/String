@@ -4,12 +4,14 @@ import SwiftUI
 struct StringPhoneApp: App {
     private let route: ScreenRoute
     private let source: LibrarySource
+    private let opening: PairLink?
     @State private var store: LibraryStore
 
     init() {
         let arguments = ProcessInfo.processInfo.arguments
         route = ScreenRoute.from(arguments: arguments)
         source = LibrarySource.from(arguments: arguments)
+        opening = PairLink.from(arguments: arguments)
         _store = State(
             initialValue: LibraryStore(
                 pairings: KeychainPairingStore(), cache: SnapshotCache.standard(), session: HubClient.session()))
@@ -26,7 +28,9 @@ struct StringPhoneApp: App {
                         route: route, library: SampleLibrary.library, now: SampleLibrary.nowPlaying,
                         recent: SampleLibrary.recent, searchStart: "harbour")
                 case (_, .hub):
-                    Shell(route: route, library: store.library ?? .empty, now: nil, recent: [], hub: store)
+                    Shell(
+                        route: route, library: store.library ?? .empty, now: nil, recent: [], hub: store,
+                        opening: opening)
                         .modifier(KeepInStep(store: store))
                 }
             }

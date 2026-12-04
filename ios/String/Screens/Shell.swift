@@ -28,9 +28,10 @@ struct Shell: View {
     @State private var stack: [Place]
     @State private var overlay: Overlay?
 
+    /// `opening`: String's link handed over at launch, opened as the Camera's would be.
     init(
         route: ScreenRoute, library: Library, now: NowPlaying?, recent: [String], hub: LibraryStore? = nil,
-        searchStart: String = ""
+        opening: PairLink? = nil, searchStart: String = ""
     ) {
         self.library = library
         self.now = now
@@ -58,6 +59,9 @@ struct Shell: View {
         case .search: tab = .search
         case .settings: stack = [.settings]
         case .pair: stack = [.pair(nil)]
+        }
+        if hub != nil, let opening {
+            (tab, stack, overlay) = (.home, [.pair(opening)], nil)
         }
         _tab = State(initialValue: tab)
         _section = State(initialValue: section)
