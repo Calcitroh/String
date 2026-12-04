@@ -1,0 +1,81 @@
+import Foundation
+
+/// One song, as String on the PC knows it. `id` is String's song id; `albumKey` and `artistKey` name its album and
+/// artist the way the PC's library does.
+struct Song: Identifiable, Hashable, Sendable {
+    let id: String
+    let title, artist, album, albumKey, artistKey: String
+    let duration: Double
+    let number, disc, year: Int
+}
+
+struct Album: Identifiable, Sendable {
+    var id: String { key }
+    let key, name, artist: String
+    let year: Int
+    /// Song ids, in the album's order.
+    let songs: [String]
+}
+
+struct Artist: Sendable {
+    let key, name: String
+    let songs: [String]
+}
+
+struct Playlist: Identifiable, Sendable {
+    let id, name: String
+    let songs: [String]
+}
+
+struct Like: Sendable {
+    let song: String
+    let at: Date
+}
+
+/// How covers show: in the tint (String's default, `set.artMono`) or in their own colours.
+enum CoverArt: Sendable {
+    case tinted, colour
+}
+
+/// The whole library the phone shows: filled from String on the PC, or from `SampleLibrary` for the mockups.
+struct Library: Sendable {
+    let songs: [Song]
+    let albums: [Album]
+    let artists: [Artist]
+    let liked: [Like]
+    let playlists: [Playlist]
+    let tint: Tint
+    let art: CoverArt
+    private let songIndex: [String: Song]
+    private let albumIndex: [String: Album]
+
+    init(
+        songs: [Song], albums: [Album], artists: [Artist], liked: [Like], playlists: [Playlist], tint: Tint,
+        art: CoverArt
+    ) {
+        self.songs = songs
+        self.albums = albums
+        self.artists = artists
+        self.liked = liked
+        self.playlists = playlists
+        self.tint = tint
+        self.art = art
+        songIndex = Dictionary(songs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        albumIndex = Dictionary(albums.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func song(_ id: String) -> Song? {
+        songIndex[id]
+    }
+
+    func album(_ key: String) -> Album? {
+        albumIndex[key]
+    }
+}
+
+/// What plays: the song, how far in (seconds), and whether it's playing or paused.
+struct NowPlaying: Sendable {
+    let song: Song
+    let position: Double
+    let playing: Bool
+}
