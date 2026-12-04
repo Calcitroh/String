@@ -15,7 +15,8 @@ extension SongDecoder: SoundSource {}
 
 /// The phone's player: one AVAudioEngine with one player node at 48 kHz stereo, kept about two seconds ahead, with the
 /// next song's first buffers scheduled right after the current one's last, so songs join sample for sample. A song
-/// that won't open or isn't on the phone is skipped with a quiet note.
+/// that won't open or isn't on the phone is skipped with a quiet note. What is heard of each song is reported for
+/// String's Stats.
 @MainActor
 @Observable
 final class PlayerEngine {
@@ -74,8 +75,23 @@ final class PlayerEngine {
     private static let ahead: Int64 = 96_000
     private static let piece: AVAudioFrameCount = 12_000
 
-    /// Stand-in until the listening is counted: never called.
+    /// Says what was heard, for String's Stats on the PC: the play, when it started, and whether it has ended.
     private let report: (@MainActor (Change.Kind, Date, Bool) -> Void)?
+    /// The play being heard: its queue place and song, when it started, the frames heard (pauses and jumps left
+    /// out), the frames at the last report, and whether it counts as a play by String's rule.
+    private struct Hearing {
+        let place: Int
+        let song: Song
+        let started: Date
+        var frames: Int64 = 0
+        var reported: Int64 = 0
+        var counted = false
+    }
+    @ObservationIgnored private var hearing: Hearing?
+    /// How far `played` has been counted into the plays.
+    @ObservationIgnored private var tallied: Int64 = 0
+    /// A play is reported as it goes every ten seconds heard, so a phone that stops mid-song keeps most of it.
+    private static let reportEvery: Int64 = 480_000
 
     init(
         library: @escaping @MainActor () -> Library, file: @escaping @MainActor (Song) -> URL?,
@@ -204,6 +220,9 @@ final class PlayerEngine {
 
     /// Plays `songs` from the song at `from`.
     func play(_ songs: [String], from: Int, context: PlayQueue.Context) {
+        // A new list ends the play before it, even of the same song.
+        tally()
+        endHearing()
         queue = PlayQueue(songs: songs, from: from, context: context)
         note = nil
         unsent = []
@@ -285,6 +304,11 @@ final class PlayerEngine {
 
     /// Starts again from `frame` of the song at queue place `place`: what's scheduled is dropped and read anew.
     private func restart(place: Int, frame: Int64) {
+        // What was heard so far counts before the schedule goes; another song ends the play, a jump within it doesn't.
+        tally()
+        if let hearing, hearing.place != place {
+            endHearing()
+        }
         node.stop()
         schedule = Schedule()
         feeding = nil
@@ -293,6 +317,7 @@ final class PlayerEngine {
         dry = false
         heard = 0
         lastPlayed = 0
+        tallied = 0
         topUp()
         shown = nil
         if playing {
@@ -320,7 +345,67 @@ final class PlayerEngine {
             playing = false
             node.pause()
             follow()
+            endHearing()
         }
+    }
+
+    /// Counts what was heard since the last look into the plays, song by song: a new song ends the play before it.
+    private func tally() {
+        let to = played
+        guard to > tallied else {
+            return
+        }
+        for piece in schedule.heard(from: tallied, to: to) {
+            hear(place: piece.place, frames: piece.frames, reached: piece.reached)
+        }
+        tallied = to
+    }
+
+    private func hear(place: Int, frames: Int64, reached: Int64) {
+        if let hearing, hearing.place != place {
+            endHearing()
+        }
+        if hearing == nil {
+            guard let queue, queue.songs.indices.contains(place), let song = library().song(queue.songs[place]) else {
+                return
+            }
+            let started = Date(timeIntervalSinceNow: -Double(frames) / Self.rate)
+            hearing = Hearing(place: place, song: song, started: started)
+        }
+        guard var hearing else {
+            return
+        }
+        hearing.frames += frames
+        // String's rule: a play counts once the song is past half its length, or 30 seconds.
+        let half = hearing.song.duration > 0 ? hearing.song.duration / 2 : 30
+        if Double(reached) / Self.rate > min(30, half) {
+            hearing.counted = true
+        }
+        let due = hearing.frames - hearing.reported >= Self.reportEvery
+        if due {
+            hearing.reported = hearing.frames
+        }
+        self.hearing = hearing
+        if due {
+            say(hearing, ended: false)
+        }
+    }
+
+    private func say(_ hearing: Hearing, ended: Bool) {
+        let song = hearing.song
+        report?(
+            .heard(
+                song: song.id, title: song.title, artist: song.artist, seconds: Double(hearing.frames) / Self.rate,
+                counted: hearing.counted),
+            hearing.started, ended)
+    }
+
+    /// The play ends: the song changed, the list ended or a new one started.
+    private func endHearing() {
+        if let hearing {
+            say(hearing, ended: true)
+        }
+        hearing = nil
     }
 
     /// Frames played since the node started.
@@ -453,6 +538,7 @@ final class PlayerEngine {
 
     /// Moves the queue to the song now heard and refreshes `now`.
     private func follow() {
+        tally()
         guard var queue else {
             now = nil
             return

@@ -37,7 +37,9 @@ struct StringPhoneApp: App {
             initialValue: PlayerEngine(
                 library: { store.library ?? .empty },
                 file: { song in song.navidrome.flatMap { songs.store.file(navidrome: $0) } },
-                fetch: { song in await songs.fetchNow(song) }))
+                fetch: { song in await songs.fetchNow(song) },
+                // What was heard goes to String's Stats with the phone's other changes.
+                heard: { kind, started, ended in store.changes.play(kind, started: started, ended: ended) }))
     }
 
     var body: some Scene {

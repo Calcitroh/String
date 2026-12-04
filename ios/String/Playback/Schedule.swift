@@ -50,6 +50,26 @@ struct Schedule: Sendable {
         return (piece.place, piece.from + max(0, played) - piece.at)
     }
 
+    /// What was heard from `from` to `to` played frames, song by song in order: each queue place, the frames of it
+    /// heard, and the furthest frame of the song reached. Silence after the last piece is no one's.
+    func heard(from: Int64, to: Int64) -> [(place: Int, frames: Int64, reached: Int64)] {
+        var out: [(place: Int, frames: Int64, reached: Int64)] = []
+        for piece in list {
+            let start = max(from, piece.at)
+            let stop = min(to, piece.at + piece.frames)
+            guard stop > start else {
+                continue
+            }
+            let reached = piece.from + stop - piece.at
+            if let last = out.last, last.place == piece.place {
+                out[out.count - 1] = (piece.place, last.frames + stop - start, max(last.reached, reached))
+            } else {
+                out.append((piece.place, stop - start, reached))
+            }
+        }
+        return out
+    }
+
     /// Lets go of pieces wholly played before `played`.
     mutating func forget(before played: Int64) {
         list.removeAll { $0.at + $0.frames <= played }
