@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -15,10 +16,12 @@ FIXTURE = HERE.parent / "StringTests" / "Fixtures" / "snapshot-v1.json"
 class FakeHubTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        start = time.monotonic()
         cls.hub = subprocess.Popen(
             [sys.executable, str(HERE / "fake-hub.py"), str(FIXTURE), "0"],
             stdout=subprocess.PIPE, text=True)
         line = cls.hub.stdout.readline()
+        cls.ready_after = time.monotonic() - start
         cls.base = "http://" + line.split("listening on ", 1)[1].strip()
 
     @classmethod
@@ -40,6 +43,11 @@ class FakeHubTest(unittest.TestCase):
         status, _, body = self.call("POST", "/v1/pair", {"code": "abcd-2345", "name": "iPhone"})
         self.assertEqual(status, 200)
         return json.loads(body)["token"]
+
+    def test_it_is_ready_within_seconds(self):
+        # The screenshots wait for it; Python's HTTPServer looks up the machine's name as it starts, which took over
+        # ten seconds on GitHub's Macs.
+        self.assertLess(self.ready_after, 5)
 
     def test_pairing_hands_out_a_token(self):
         self.assertTrue(self.pair())

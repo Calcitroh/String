@@ -4,6 +4,7 @@ with or without the dash); the snapshot answers with an ETag and 304 like String
 "listening on <host>:<port>" once it is ready (port 0 picks a free one)."""
 import hashlib
 import json
+import socketserver
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -54,10 +55,18 @@ def make_handler(body):
     return Hub
 
 
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer would look up this machine's name here, which can take half a minute on a build machine; the
+        # name is never used.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def main(fixture, port):
     with open(fixture, "rb") as f:
         body = f.read()
-    server = ThreadingHTTPServer(("127.0.0.1", int(port)), make_handler(body))
+    server = Server(("127.0.0.1", int(port)), make_handler(body))
     host, port = server.server_address[:2]
     print(f"listening on {host}:{port}", flush=True)
     server.serve_forever()

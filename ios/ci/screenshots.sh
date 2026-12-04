@@ -79,7 +79,7 @@ port=47533
 python3 "$here/fake-hub.py" "$here/../StringTests/Fixtures/snapshot-v1.json" "$port" > "$out/../fake-hub.log" 2>&1 &
 hub=$!
 trap 'kill "$hub" 2> /dev/null || true' EXIT
-for _ in $(seq 1 50); do
+for _ in $(seq 1 150); do
   grep -q "listening on" "$out/../fake-hub.log" 2> /dev/null && break
   sleep 0.2
 done
