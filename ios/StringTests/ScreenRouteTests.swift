@@ -9,7 +9,7 @@ final class ScreenRouteTests: XCTestCase {
         XCTAssertEqual(
             ScreenRoute.allCases.map(\.rawValue),
             ["home", "albums", "artists", "songs", "liked", "playlist", "album", "nowplaying", "queue", "search",
-             "settings", "pair", "fonts"])
+             "settings", "pair"])
     }
 
     func test_unknownOrMissingOpensHome() {

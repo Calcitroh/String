@@ -3,26 +3,22 @@ import UIKit
 import XCTest
 
 final class TypefaceTests: XCTestCase {
-    func test_headingFromArguments() {
-        XCTAssertEqual(Heading.from(arguments: ["app", "-heading", "barlow"]), .barlow)
-        XCTAssertEqual(Heading.from(arguments: ["app", "-heading", "ddin"]), .ddin)
-        XCTAssertEqual(Heading.from(arguments: ["app", "-heading", "sf"]), .sf)
-        XCTAssertEqual(Heading.from(arguments: ["app"]), .sf)
-        XCTAssertEqual(Heading.from(arguments: ["app", "-heading", "comic"]), .sf)
-        XCTAssertEqual(Heading.from(arguments: ["app", "-heading"]), .sf)
-        XCTAssertEqual(Heading.allCases.map(\.rawValue), ["sf", "barlow", "ddin"])
-    }
-
-    /// The PostScript names, read from each file's name table when it was downloaded.
-    func test_bundledFontsLoad() {
-        for name in ["BarlowSemiCondensed-SemiBold", "D-DIN-Bold", "CascadiaMono-Regular"] {
-            XCTAssertNotNil(UIFont(name: name, size: 17), "\(name) is not in the app")
+    /// Headings are SF Pro, built into the phone; the one font the app carries is Cascadia Mono, for numbers.
+    func test_theAppCarriesOnlyCascadiaMono() {
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "UIAppFonts") as? [String], ["CascadiaMono-Regular.ttf"])
+        for name in ["BarlowSemiCondensed-SemiBold.ttf", "D-DIN-Bold.otf", "Barlow-OFL.txt", "D-DIN-OFL.txt"] {
+            XCTAssertNil(Bundle.main.url(forResource: name, withExtension: nil), "\(name) is still in the app")
         }
     }
 
-    /// Each bundled font travels with its licence, as the SIL Open Font License asks.
+    /// The PostScript name, read from the file's name table when it was downloaded.
+    func test_cascadiaMonoLoads() {
+        XCTAssertNotNil(UIFont(name: "CascadiaMono-Regular", size: 17), "Cascadia Mono is not in the app")
+    }
+
+    /// The bundled font travels with its licence, as the SIL Open Font License asks.
     func test_everyFontHasItsLicence() throws {
-        for name in ["Barlow-OFL", "D-DIN-OFL", "CascadiaMono-OFL"] {
+        for name in ["CascadiaMono-OFL"] {
             let url = try XCTUnwrap(Bundle.main.url(forResource: name, withExtension: "txt"), "\(name).txt is missing")
             let text = try String(contentsOf: url, encoding: .utf8)
             XCTAssertTrue(text.contains("SIL OPEN FONT LICENSE Version 1.1"), "\(name).txt is not the OFL")
