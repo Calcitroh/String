@@ -187,6 +187,95 @@ final class PlayerEngineTests: XCTestCase {
         XCTAssertEqual(player.now?.position ?? -1, (960 + 100) / 48_000, accuracy: 1e-9)
     }
 
+    /// One report of listening, as String's Stats get it.
+    struct Report: Equatable {
+        let song: String
+        let seconds: Double
+        let counted: Bool
+        let ended: Bool
+    }
+
+    final class Reports {
+        var list: [Report] = []
+    }
+
+    /// Every song a 1 s tone of 48,000 frames (or `frames`), and what the player says was heard kept in `reports`.
+    private func listening(_ reports: Reports, frames: Int64 = 48_000) -> PlayerEngine {
+        PlayerEngine(
+            library: { [library] in library },
+            file: { song in URL(filePath: "/made-up/\(song.id)") },
+            open: { _ in Tone(frames: frames, value: 0.5) },
+            heard: { kind, _, ended in
+                if case .heard(let song, _, _, let seconds, let counted) = kind {
+                    reports.list.append(Report(song: song, seconds: seconds, counted: counted, ended: ended))
+                }
+            },
+            output: .offline)
+    }
+
+    func test_aPlayHeardToTheEndIsReported() {
+        let reports = Reports()
+        let player = listening(reports)
+        player.play(["s1"], from: 0, context: .album("A"))
+        _ = heard(player, 50_000)
+        XCTAssertEqual(reports.list, [Report(song: "s1", seconds: 1, counted: true, ended: true)])
+    }
+
+    func test_aShortListenIsNoPlay() {
+        let reports = Reports()
+        let player = listening(reports)
+        player.play(["s1", "s2"], from: 0, context: .album("A"))
+        _ = heard(player, 12_000)
+        player.next()
+        XCTAssertEqual(reports.list, [Report(song: "s1", seconds: 0.25, counted: false, ended: true)])
+    }
+
+    func test_pausedTimeIsntHeard() {
+        let reports = Reports()
+        let player = listening(reports)
+        player.play(["s1"], from: 0, context: .album("A"))
+        _ = heard(player, 24_000)
+        player.toggle()
+        _ = heard(player, 24_000)
+        player.toggle()
+        _ = heard(player, 30_000)
+        XCTAssertEqual(reports.list.first, Report(song: "s1", seconds: 1, counted: true, ended: true))
+        XCTAssertEqual(reports.list.count, 1)
+    }
+
+    /// A jump forward isn't heard; the play counts by where the song got to, as on the PC.
+    func test_skippedRangesArentHeard() {
+        let reports = Reports()
+        let player = listening(reports)
+        player.play(["s1"], from: 0, context: .album("A"))
+        _ = heard(player, 6_000)
+        player.seek(to: 0.75)
+        _ = heard(player, 20_000)
+        XCTAssertEqual(reports.list.first, Report(song: "s1", seconds: 0.375, counted: true, ended: true))
+        XCTAssertEqual(reports.list.count, 1)
+    }
+
+    /// A new list ends the play before it, even of the same song.
+    func test_aNewListEndsThePlay() {
+        let reports = Reports()
+        let player = listening(reports)
+        player.play(["s1"], from: 0, context: .album("A"))
+        _ = heard(player, 12_000)
+        player.play(["s1"], from: 0, context: .songs)
+        XCTAssertEqual(reports.list, [Report(song: "s1", seconds: 0.25, counted: false, ended: true)])
+    }
+
+    func test_aLongPlayIsReportedEveryTenSeconds() {
+        let reports = Reports()
+        let player = listening(reports, frames: 1_440_000)
+        player.play(["s1"], from: 0, context: .album("A"))
+        _ = heard(player, 528_000)
+        XCTAssertEqual(reports.list.count, 1)
+        XCTAssertEqual(reports.list.first?.ended, false)
+        XCTAssertGreaterThanOrEqual(reports.list.first?.seconds ?? 0, 10)
+        XCTAssertLessThan(reports.list.first?.seconds ?? 99, 11)
+    }
+
     func test_nextAndPreviousMoveThroughTheList() {
         let player = engine()
         player.play(["s1", "s2", "s3"], from: 0, context: .album("A"))

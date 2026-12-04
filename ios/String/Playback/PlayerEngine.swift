@@ -74,15 +74,20 @@ final class PlayerEngine {
     private static let ahead: Int64 = 96_000
     private static let piece: AVAudioFrameCount = 12_000
 
+    /// Stand-in until the listening is counted: never called.
+    private let report: (@MainActor (Change.Kind, Date, Bool) -> Void)?
+
     init(
         library: @escaping @MainActor () -> Library, file: @escaping @MainActor (Song) -> URL?,
         open: @escaping @MainActor (URL) throws -> SoundSource = { try SongDecoder(url: $0) },
-        fetch: (@MainActor (Song) async -> Bool)? = nil, output: Output = .device
+        fetch: (@MainActor (Song) async -> Bool)? = nil,
+        heard: (@MainActor (Change.Kind, Date, Bool) -> Void)? = nil, output: Output = .device
     ) {
         self.library = library
         self.file = file
         self.open = open
         self.fetch = fetch
+        report = heard
         self.output = output
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: SongDecoder.format)
