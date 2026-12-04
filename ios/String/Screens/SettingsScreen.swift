@@ -11,23 +11,12 @@ struct SettingsScreen: View {
     var navidromeSaved: () -> Void = {}
     @State private var unpairAsked = false
 
+    /// The version and build, and for a TestFlight build the day it was made and the day it stops opening.
     private var version: String {
         let info = Bundle.main.infoDictionary ?? [:]
-        let short = info["CFBundleShortVersionString"] as? String ?? "?"
-        let build = info["CFBundleVersion"] as? String ?? "?"
-        return "Version \(short) (\(build))"
-    }
-
-    /// A test build stops opening 90 days after it was made.
-    private var goodUntil: String {
-        let made = Bundle.main.executableURL
-            .flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
-            ?? Date()
-        let until = Calendar.current.date(byAdding: .day, value: 90, to: made) ?? made
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_GB")
-        format.dateFormat = "d MMM yyyy"
-        return format.string(from: until)
+        return BuildLife.versionLine(
+            version: info["CFBundleShortVersionString"] as? String ?? "?",
+            build: info["CFBundleVersion"] as? String ?? "?", life: BuildLife.current)
     }
 
     var body: some View {
@@ -90,7 +79,7 @@ struct SettingsScreen: View {
                             Text("String")
                                 .font(Typeface.ui(16, .semibold))
                                 .foregroundStyle(Palette.text.color)
-                            Text("\(version) · good until \(goodUntil)")
+                            Text(version)
                                 .font(Typeface.mono(11))
                                 .foregroundStyle(Palette.muted.color)
                             Text("Logo by awepollyon")

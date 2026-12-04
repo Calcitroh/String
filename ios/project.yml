@@ -64,6 +64,8 @@ targets:
         # No encryption of its own: HTTPS is iOS's, and CryptoKit only hashes (Navidrome's sign-in token, file
         # names), which export rules leave out. Without this, every TestFlight build waits for that answer.
         ITSAppUsesNonExemptEncryption: false
+        # The day the build machine made a TestFlight build (yyyy-MM-dd), for its 90 days; empty in other builds.
+        StringBuildDate: $(STRING_BUILD_DATE)
   StringPhoneTests:
     type: bundle.unit-test
     platform: iOS

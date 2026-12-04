@@ -81,6 +81,9 @@ struct HomeScreen: View {
                         Text(verbatim: "\(library.songs.count) SONGS · \(length(total, short: false).uppercased())")
                             .font(Typeface.mono(11))
                             .foregroundStyle(Palette.faint.color)
+                        if let line = BuildLife.current?.warning(now: Date()) {
+                            AwayLine(text: line)
+                        }
                         if let line = hub?.awayLine {
                             AwayLine(text: line)
                         }

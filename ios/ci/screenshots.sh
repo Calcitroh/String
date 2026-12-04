@@ -52,6 +52,10 @@ xcrun simctl spawn "$udid" defaults write "$keyboard" DidShowContinuousPathIntro
 for route in $routes; do
   shot "dark-$route.png" -screen "$route" -library sample
 done
+# A TestFlight build 80 days old: Home warns that it stops working soon, Settings says when.
+old=$(date -u -v-80d +%Y-%m-%d)
+shot dark-home-expiring.png -screen home -library sample -build-date "$old"
+shot dark-settings-build.png -screen settings -library sample -build-date "$old"
 xcrun simctl ui "$udid" content_size extra-extra-extra-large
 shot dark-home-xxxl.png -screen home -library sample
 xcrun simctl ui "$udid" content_size large

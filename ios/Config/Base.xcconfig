@@ -7,6 +7,8 @@ IPHONEOS_DEPLOYMENT_TARGET = 26.0
 TARGETED_DEVICE_FAMILY = 1
 
 STRING_BUNDLE_ID = app.string.phone.dev
+// Set by the TestFlight build (yyyy-MM-dd): the app counts its 90 days from it.
+STRING_BUILD_DATE =
 PRODUCT_BUNDLE_IDENTIFIER = $(STRING_BUNDLE_ID)
 
 // Simulator builds are signed to run locally only: no Apple account needed.
