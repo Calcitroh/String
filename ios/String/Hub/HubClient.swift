@@ -1,0 +1,120 @@
+import Foundation
+
+/// What pairing hands the phone: the token it sends with every call, and the id String gave this phone.
+struct Paired: Equatable, Sendable, Decodable {
+    let token: String
+    let phone: String
+}
+
+enum SnapshotFetch: Equatable, Sendable {
+    /// The phone's copy is still current (304).
+    case unchanged
+    case new(Data, etag: String)
+}
+
+/// Why a call to String on the PC didn't work, in terms the screens can put into plain words.
+enum HubError: Error, Equatable, Sendable {
+    /// String on the PC doesn't know this phone (it was removed there).
+    case unpaired
+    /// String refused, in its own words (a wrong or expired code, or a phone outside Tailscale).
+    case refused(String)
+    /// String is still reading its library.
+    case notReady
+    /// The PC answered but nothing listens on String's port: String isn't open.
+    case stringClosed
+    /// No answer at all: the PC is off, or Tailscale is off on one side.
+    case unreachable
+    /// String on the PC sends a newer wire format than this app reads.
+    case newerString
+    case unexpected(Int)
+}
+
+/// The calls String on the PC answers (`phone_link/serve.rs`), over the person's own Tailscale network.
+struct HubClient: Sendable {
+    let host: String
+    let port: Int
+    let session: URLSession
+
+    init(host: String, port: Int, session: URLSession) {
+        self.host = host
+        self.port = port
+        self.session = session
+    }
+
+    /// A session for talking to String: no cache, so a 304 reaches the app as it is.
+    static func session() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }
+
+    func pair(code: String, name: String) async throws(HubError) -> Paired {
+        var request = URLRequest(url: url("/v1/pair"), timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(["code": code, "name": name])
+        let (data, response) = try await send(request)
+        guard response.statusCode == 200 else {
+            throw Self.error(response.statusCode, data)
+        }
+        guard let paired = try? JSONDecoder().decode(Paired.self, from: data) else {
+            throw .unexpected(response.statusCode)
+        }
+        return paired
+    }
+
+    /// The library, unless the phone's copy (`etag`) is still current.
+    func snapshot(token: String, etag: String?) async throws(HubError) -> SnapshotFetch {
+        var request = URLRequest(url: url("/v1/snapshot"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let etag {
+            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+        let (data, response) = try await send(request)
+        switch response.statusCode {
+        case 200:
+            return .new(data, etag: response.value(forHTTPHeaderField: "ETag") ?? "")
+        case 304:
+            return .unchanged
+        default:
+            throw Self.error(response.statusCode, data)
+        }
+    }
+
+    private func url(_ path: String) -> URL {
+        let host = host.contains(":") ? "[\(host)]" : host
+        return URL(string: "http://\(host):\(port)\(path)")!
+    }
+
+    private func send(_ request: URLRequest) async throws(HubError) -> (Data, HTTPURLResponse) {
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError {
+            throw error.code == .cannotConnectToHost ? HubError.stringClosed : HubError.unreachable
+        } catch {
+            throw .unreachable
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw .unexpected(0)
+        }
+        return (data, http)
+    }
+
+    static func error(_ status: Int, _ body: Data) -> HubError {
+        switch status {
+        case 401:
+            return .unpaired
+        case 403:
+            let words = (try? JSONDecoder().decode([String: String].self, from: body))?["error"]
+            return .refused(words ?? "String on your PC only answers your own devices on Tailscale.")
+        case 503:
+            return .notReady
+        default:
+            return .unexpected(status)
+        }
+    }
+}
