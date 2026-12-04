@@ -132,6 +132,7 @@ impl PhoneLink {
             *self.shared.source.lock().unwrap() = Some(Arc::new(Source::from_session(s, complete)));
             self.made = Some(made);
         }
+        // Answered only now: a phone asks for the library next, and gets the copy that has its changes.
         replies.send();
         if Instant::now() < self.next_check {
             return;

@@ -290,8 +290,6 @@ pub(crate) fn drain(shared: &Shared, s: &mut Session, log: &ErrorLog) -> Replies
         for (seq, why) in &out.skipped {
             log.write("phone link", format!("A change from a phone (number {seq}) was skipped: {why}"));
         }
-        // Stand-in: still answers at once.
-        let _ = answer.send(Outcome { applied: out.applied, skipped: out.skipped.clone() });
         replies.push((answer, out));
     }
     Replies(replies)
