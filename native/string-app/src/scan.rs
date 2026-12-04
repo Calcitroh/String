@@ -19,6 +19,8 @@ pub struct Scanner {
     pub(crate) recycling: bool,
     pub requested: bool,
     pub completed: usize,
+    /// Whether the last scan whose result was taken had no issues (None before the first one).
+    pub(crate) last_clean: Option<bool>,
     reread: HashSet<String>,
 }
 impl Scanner {
@@ -70,6 +72,7 @@ impl Scanner {
                         if !self.requested {
                             crate::playlist_add::resolve_folders(s, &report.complete_folders);
                         }
+                        self.last_clean = Some(report.issues.is_empty());
                         errors.extend(
                             report
                                 .issues

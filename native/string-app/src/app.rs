@@ -427,6 +427,11 @@ impl eframe::App for App {
         }
         self.platform.genres.ctx.get_or_insert_with(|| ctx.clone());
         self.platform.genres.tick(&s);
+        let complete = crate::integration::phone_link::snapshot::complete(
+            self.scan.running(),
+            self.scan.last_clean,
+        );
+        self.platform.phone_link.tick(&s, complete, ctx);
         if let Some(msg) = self.platform.phone.backup_warning.take() {
             rt.store.feedback.backup(msg);
         }

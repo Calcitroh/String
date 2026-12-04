@@ -95,6 +95,9 @@ pub fn complete(scan_running: bool, last_clean: Option<bool>) -> bool {
 }
 
 impl Source {
+    pub fn complete(&self) -> bool {
+        self.complete
+    }
     pub fn from_session(s: &Session, complete: bool) -> Source {
         let m = &s.models;
         let visible: HashSet<&str> = m.songs.iter().map(String::as_str).collect();

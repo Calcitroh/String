@@ -108,6 +108,8 @@ pub struct Platform {
     transport: Transport,
     pub log: Arc<ErrorLog>,
     pub phone: Phone,
+    /// The phone link: String's library for the person's phone, over Tailscale (off unless `set.phoneLink`).
+    pub phone_link: crate::integration::phone_link::PhoneLink,
     /// Genres from Last.fm for the genre shuffle.
     pub genres: crate::integration::genre_lookup::Genres,
     pub(crate) picker: Option<crate::integration::files::LibraryPicker>,
@@ -143,8 +145,9 @@ impl Platform {
             taskbar: None,
             live_check: Default::default(),
             transport: Transport::default(),
-            log,
+            log: log.clone(),
             phone: Phone::new(&args.root, smoke),
+            phone_link: crate::integration::phone_link::PhoneLink::new(&args.root, smoke, log.clone()),
             genres: crate::integration::genre_lookup::Genres::new(
                 &args.root,
                 smoke.then(|| crate::screens::lyrics::fixture_url("STRING_SMOKE_LASTFM_PORT")),
