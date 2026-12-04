@@ -178,3 +178,31 @@ fn reads_multiple_pages_in_id_order() {
     assert_eq!(choose(&mut p, &db, "u1").unwrap().added, 5004);
     assert_eq!(p.listening.value.phone_import().unwrap().after["u1"], 5005);
 }
+
+#[test]
+fn media_ids_match_string_ids_by_lowercased_path() {
+    let (_tmp, db, media, _folder) = fixture();
+    let ids = navidrome_media_ids(&db).unwrap();
+    let con = Connection::open(&db).unwrap();
+    let rows = con
+        .prepare("SELECT id, path FROM media_file")
+        .unwrap()
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(ids.len(), rows.len());
+    for (id, rel) in rows {
+        let full = media.join(rel.replace('/', r"\"));
+        let key = string_core::library::track_id(&full.to_string_lossy());
+        assert_eq!(ids.get(&key), Some(&id), "{key}");
+    }
+    assert!(ids.keys().any(|k| k.ends_with(r"ärger\big song.mp3")));
+}
+
+#[test]
+fn media_ids_absent_database_is_empty() {
+    let tmp = tempdir().unwrap();
+    let ids = navidrome_media_ids(&tmp.path().join("missing.db")).unwrap();
+    assert!(ids.is_empty());
+}

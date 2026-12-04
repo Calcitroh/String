@@ -115,26 +115,10 @@ pub fn navidrome_plays(db: &Path, after: i64, requested: &str) -> Result<Plays, 
     )?;
     page.plays = songs
         .query_map(params![id, after, PAGE as i64], |r| {
-            let rel = r.get::<_, String>(2)?.replace('/', r"\");
-            let library = r.get::<_, String>(3)?;
-            let rel_path = Path::new(&rel);
-            let path = if rel.is_empty() {
-                library
-            } else if library.is_empty()
-                || rel_path.has_root()
-                || matches!(
-                    rel_path.components().next(),
-                    Some(std::path::Component::Prefix(_))
-                )
-            {
-                rel
-            } else {
-                Path::new(&library).join(rel).to_string_lossy().into_owned()
-            };
             Ok(Play {
                 n: r.get(0)?,
                 at: r.get(1)?,
-                path,
+                path: full_path(&r.get::<_, String>(2)?, r.get::<_, String>(3)?),
                 title: r.get(4)?,
                 artist: r.get(5)?,
                 duration: r.get(6)?,
@@ -142,6 +126,53 @@ pub fn navidrome_plays(db: &Path, after: i64, requested: &str) -> Result<Plays, 
         })?
         .collect::<Result<_, _>>()?;
     Ok(page)
+}
+
+/// A song's full path from Navidrome's `media_file.path` and its library's folder: the path alone when it's already
+/// absolute, the folder alone when the path is empty.
+fn full_path(rel: &str, library: String) -> String {
+    let rel = rel.replace('/', r"\");
+    let rel_path = Path::new(&rel);
+    if rel.is_empty() {
+        library
+    } else if library.is_empty()
+        || rel_path.has_root()
+        || matches!(
+            rel_path.components().next(),
+            Some(std::path::Component::Prefix(_))
+        )
+    {
+        rel
+    } else {
+        Path::new(&library).join(rel).to_string_lossy().into_owned()
+    }
+}
+
+/// Navidrome's id for every song it knows, keyed by String's id for the same file (the full path, lowercased as
+/// `track_id` does). No database is an empty map.
+pub fn navidrome_media_ids(db: &Path) -> Result<HashMap<String, String>, Error> {
+    if !db.try_exists()? {
+        return Ok(HashMap::new());
+    }
+    let con = Connection::open_with_flags(
+        db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    con.busy_timeout(Duration::from_secs(5))?;
+    let mut rows = con.prepare(
+        "SELECT m.id, COALESCE(m.path,''), COALESCE(l.path,'')
+           FROM media_file m LEFT JOIN library l ON l.id = m.library_id",
+    )?;
+    let ids = rows
+        .query_map([], |r| {
+            let path = full_path(&r.get::<_, String>(1)?, r.get::<_, String>(2)?);
+            Ok((
+                string_core::library::track_id(&path),
+                r.get::<_, String>(0)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(ids)
 }
 
 #[derive(Debug, Default)]

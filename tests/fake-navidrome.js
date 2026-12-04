@@ -20,6 +20,8 @@ const song = db.prepare('INSERT INTO media_file (id, path, title, album, artist,
 song.run('m1', 'glass orbit.mp3', 'Navidrome Title', 'Synthetic Weather', 'Test Signal', 24);
 song.run('m2', 'low tide.flac', 'Low Tide', 'Synthetic Weather', '', 18);
 song.run('m3', 'Gone/old song.mp3', 'Old Song', '', 'Someone Else', 200);
+// Never played: capitals and a letter beyond ASCII, for matching song ids by lowercased path.
+song.run('m4', 'Ärger/Big Song.mp3', 'Big Song', 'Ärger', 'Test Signal', 30);
 const now = Math.floor(Date.now() / 1000), play = db.prepare('INSERT INTO scrobbles (media_file_id, user_id, submission_time) VALUES (?, ?, ?)');
 play.run('m1', 'u1', now - 240);
 play.run('m2', 'u1', now - 180);
