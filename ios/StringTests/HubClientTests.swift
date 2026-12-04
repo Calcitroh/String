@@ -11,7 +11,8 @@ final class HubClientTests: XCTestCase {
         HubClient(host: host, port: 47533, session: StubProtocol.session())
     }
 
-    private func error(_ work: () async throws(HubError) -> Void) async -> HubError? {
+    /// A closure passed in throws `any Error` (Swift doesn't infer a typed throw for it); the client's are HubErrors.
+    private func error(_ work: () async throws -> Void) async -> HubError? {
         do {
             try await work()
             return nil
