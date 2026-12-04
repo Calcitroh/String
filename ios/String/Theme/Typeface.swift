@@ -1,10 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// The heading face. Only SF Pro until the fonts step brings the other candidates; the screenshot run picks one with
-/// `-heading <name>`.
+/// The heading face: the three candidates the person picks from on the review page. The screenshot run picks one with
+/// `-heading <name>`; anything else is SF Pro.
 enum Heading: String, CaseIterable {
-    case sf
+    case sf, barlow, ddin
 
     static func from(arguments: [String]) -> Heading {
         guard let flag = arguments.firstIndex(of: "-heading"), flag + 1 < arguments.count else {
@@ -18,19 +18,23 @@ enum Heading: String, CaseIterable {
         let size = Typeface.scaled(size)
         return switch self {
         case .sf: .system(size: size, weight: .semibold).width(.condensed)
+        case .barlow: .custom("BarlowSemiCondensed-SemiBold", fixedSize: size)
+        case .ddin: .custom("D-DIN-Bold", fixedSize: size)
         }
     }
 
     var label: String {
         switch self {
         case .sf: "SF Pro Condensed Semibold · Apple's, built in"
+        case .barlow: "Barlow Semi Condensed SemiBold · SIL OFL"
+        case .ddin: "D-DIN Bold · SIL OFL"
         }
     }
 }
 
 /// String's type on the phone: headings in capitals with wide spacing, like the PC's labels; text in SF Pro; numbers
-/// in a monospaced face (the system's until Cascadia Mono comes with the fonts step). Sizes follow the phone's Text
-/// Size setting.
+/// in Cascadia Mono, as on the PC. Sizes follow the phone's Text Size setting. The bundled fonts and their licences
+/// are in Resources/Fonts.
 enum Typeface {
     static let heading = Heading.from(arguments: ProcessInfo.processInfo.arguments)
 
@@ -39,10 +43,11 @@ enum Typeface {
     }
 
     @MainActor static func mono(_ size: CGFloat) -> Font {
-        .system(size: scaled(size), weight: .regular, design: .monospaced)
+        .custom("CascadiaMono-Regular", fixedSize: scaled(size))
     }
 
     /// A size as the phone's Text Size setting would have it: 17 points of body text become 23 at the largest.
+    /// Fonts are made with `fixedSize` from it, so the setting isn't applied twice.
     @MainActor static func scaled(_ size: CGFloat) -> CGFloat {
         UIFontMetrics.default.scaledValue(for: size)
     }

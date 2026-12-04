@@ -28,6 +28,11 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UIUserInterfaceStyle: Dark
+        # Bundled fonts (SIL OFL; licences in String/Resources/Fonts/licenses).
+        UIAppFonts:
+          - BarlowSemiCondensed-SemiBold.ttf
+          - D-DIN-Bold.otf
+          - CascadiaMono-Regular.ttf
         UILaunchScreen:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:

@@ -7,8 +7,8 @@ app=$1
 out=$2
 udid=$3
 routes="home albums artists songs liked playlist album nowplaying queue search settings"
-# The heading faces bundled so far; the fonts step adds the others.
-faces="sf"
+# The heading candidates (Typeface.swift's Heading).
+faces="sf barlow ddin"
 
 mkdir -p "$out"
 xcrun simctl bootstatus "$udid" -b
