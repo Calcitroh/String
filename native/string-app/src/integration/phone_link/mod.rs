@@ -99,7 +99,7 @@ impl PhoneLink {
     }
 
     /// Once a frame. While `set.phoneLink` is off and nothing listens, it does nothing.
-    pub fn tick(&mut self, s: &Session, complete: bool, ctx: &egui::Context) {
+    pub fn tick(&mut self, s: &mut Session, complete: bool, ctx: &egui::Context) {
         if *s.setting("phoneLink") != true {
             if self.status != LinkStatus::Off {
                 self.stop();
@@ -267,7 +267,7 @@ mod tests {
     fn off_by_default() {
         let dir = tempdir().unwrap();
         let mut l = link(dir.path(), true);
-        l.tick(&fixture::session(json!({})), true, &egui::Context::default());
+        l.tick(&mut fixture::session(json!({})), true, &egui::Context::default());
         assert_eq!(l.status(), &LinkStatus::Off);
     }
 
@@ -275,7 +275,7 @@ mod tests {
     fn stops_listening_when_dropped() {
         let dir = tempdir().unwrap();
         let mut l = link(dir.path(), true);
-        l.tick(&fixture::session(json!({"set": {"phoneLink": true}})), true, &egui::Context::default());
+        l.tick(&mut fixture::session(json!({"set": {"phoneLink": true}})), true, &egui::Context::default());
         let LinkStatus::Listening(addr) = l.status().clone() else {
             panic!("{:?}", l.status())
         };
@@ -296,10 +296,39 @@ mod tests {
         let mut l = link(dir.path(), false);
         l.find = || None;
         let ctx = egui::Context::default();
-        l.tick(&fixture::session(json!({"set": {"phoneLink": true}})), true, &ctx);
+        l.tick(&mut fixture::session(json!({"set": {"phoneLink": true}})), true, &ctx);
         assert_eq!(l.status(), &LinkStatus::NoTailscale);
-        l.tick(&fixture::session(json!({})), true, &ctx);
+        l.tick(&mut fixture::session(json!({})), true, &ctx);
         assert_eq!(l.status(), &LinkStatus::Off);
+    }
+
+    /// The main loop applies what phones handed in, answers each, and writes what it skipped to errors.log.
+    #[test]
+    fn tick_applies_the_inbox_and_logs_skips() {
+        let dir = tempdir().unwrap();
+        let mut l = link(dir.path(), true);
+        let ctx = egui::Context::default();
+        let mut s = fixture::session(json!({"set": {"phoneLink": true, "phoneChanges": true}}));
+        l.tick(&mut s, true, &ctx);
+        assert!(l.shared.writes.load(std::sync::atomic::Ordering::Relaxed));
+        let one = r"d:\music\a\b\01 one.flac";
+        let batch = serde_json::from_value(json!({"device": "phone-a", "changes": [
+            {"seq": 1, "at": 100, "kind": "add", "playlist": "gone", "song": one},
+            {"seq": 2, "at": 200, "kind": "like", "song": one},
+        ]}))
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        l.shared.inbox.lock().unwrap().push((batch, tx));
+        l.tick(&mut s, true, &ctx);
+        let out = rx.try_recv().unwrap();
+        assert_eq!(out.applied, 2);
+        assert_eq!(out.skipped, [(1, "That playlist is gone from String.".to_string())]);
+        assert_eq!(s.field("liked")[one], 200);
+        let log = std::fs::read_to_string(dir.path().join("errors.log")).unwrap();
+        assert!(log.contains("That playlist is gone from String."), "{log}");
+        let mut off = fixture::session(json!({"set": {"phoneLink": true}}));
+        l.tick(&mut off, true, &ctx);
+        assert!(!l.shared.writes.load(std::sync::atomic::Ordering::Relaxed), "off by default");
     }
 
     #[test]
@@ -307,7 +336,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let mut l = link(dir.path(), true);
         assert!(l.pairing().is_none());
-        l.tick(&fixture::session(json!({"set": {"phoneLink": true}})), true, &egui::Context::default());
+        l.tick(&mut fixture::session(json!({"set": {"phoneLink": true}})), true, &egui::Context::default());
         let code = l.start_pairing();
         let (shown, _, qr) = l.pairing().unwrap();
         assert_eq!(shown, code);

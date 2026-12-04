@@ -431,7 +431,7 @@ impl eframe::App for App {
             self.scan.running(),
             self.scan.last_clean,
         );
-        self.platform.phone_link.tick(&s, complete, ctx);
+        self.platform.phone_link.tick(&mut s, complete, ctx);
         if let Some(msg) = self.platform.phone.backup_warning.take() {
             rt.store.feedback.backup(msg);
         }

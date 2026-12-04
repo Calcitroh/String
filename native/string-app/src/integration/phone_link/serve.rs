@@ -2,16 +2,22 @@
 //! around it.
 use super::{
     addr::allowed,
+    changes::{Batch, Outcome},
     phones::{PairError, Phones},
     snapshot::{Built, Source, build},
 };
+use crate::playback::Session;
 use serde_json::json;
 use std::{
     collections::{HashMap, HashSet},
     io::Read,
     net::{IpAddr, Ipv4Addr},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -72,6 +78,12 @@ pub struct Shared {
     log: Arc<ErrorLog>,
     logged: Mutex<HashSet<&'static str>>,
     pub(crate) ctx: Mutex<Option<egui::Context>>,
+    /// Whether String takes changes from phones (`set.phoneChanges`), set by `PhoneLink::tick`.
+    pub writes: AtomicBool,
+    /// Batches of changes handed to String's main loop, each with where its answer goes.
+    pub inbox: Mutex<Vec<(Batch, mpsc::Sender<Outcome>)>>,
+    /// How long a request waits for the main loop's answer.
+    pub(crate) wait: Duration,
 }
 
 impl Shared {
@@ -86,6 +98,9 @@ impl Shared {
             log,
             logged: Mutex::new(HashSet::new()),
             ctx: Mutex::new(None),
+            writes: AtomicBool::new(false),
+            inbox: Mutex::new(Vec::new()),
+            wait: Duration::from_secs(5),
         }
     }
 
@@ -208,6 +223,9 @@ fn pair(req: &Req, shared: &Shared, now: i64) -> Reply {
         Err(e) => Reply::error(403, e),
     }
 }
+
+/// Applies the batches phones handed in, answering each; String's main loop calls it once a frame.
+pub(crate) fn drain(_shared: &Shared, _s: &mut Session, _log: &ErrorLog) {}
 
 /// Serves until `server.unblock()`. Each request gets a thread of its own, so a phone that stalls mid-download
 /// never holds up another, or String closing.
@@ -452,6 +470,170 @@ mod tests {
             .call()
             .unwrap();
         assert_eq!(second.status().as_u16(), 304);
+        server.unblock();
+    }
+
+    const ONE: &str = r"d:\music\a\b\01 one.flac";
+
+    fn post_changes(token: &str, changes: Value) -> Req {
+        let mut r = req("POST", "/v1/changes", Some(token));
+        r.body = serde_json::to_vec(&json!({"device": "phone-a", "changes": changes})).unwrap();
+        r
+    }
+    fn likes() -> Value {
+        json!([
+            {"seq": 1, "at": 100, "kind": "like", "song": ONE},
+            {"seq": 2, "at": 200, "kind": "unlike", "song": r"d:\music\a\b\02 two.flac"},
+        ])
+    }
+    /// Answers `ask` on a thread of its own while this one plays String's main loop with `s`.
+    fn answered(sh: &Arc<Shared>, s: &mut Session, ask: Req, dir: &Path) -> Reply {
+        let worker = sh.clone();
+        let asking = thread::spawn(move || route(&ask, &worker, NOW));
+        let log = ErrorLog::new(dir);
+        let start = Instant::now();
+        while !asking.is_finished() {
+            drain(sh, s, &log);
+            assert!(start.elapsed() < Duration::from_secs(10), "no answer");
+            thread::sleep(Duration::from_millis(5));
+        }
+        asking.join().unwrap()
+    }
+    fn reply_json(reply: &Reply) -> Value {
+        serde_json::from_slice(&reply.body).unwrap()
+    }
+
+    #[test]
+    fn changes_need_a_token() {
+        let dir = tempdir().unwrap();
+        let sh = shared(dir.path());
+        paired(&sh);
+        let mut r = post_changes("made-up", likes());
+        assert_eq!(route(&r, &sh, NOW).status, 401);
+        r.token = None;
+        assert_eq!(route(&r, &sh, NOW).status, 401);
+    }
+
+    #[test]
+    fn changes_are_post_only() {
+        let dir = tempdir().unwrap();
+        let sh = shared(dir.path());
+        let token = paired(&sh);
+        assert_eq!(route(&req("GET", "/v1/changes", Some(&token)), &sh, NOW).status, 405);
+    }
+
+    #[test]
+    fn changes_over_a_mebibyte_are_413() {
+        let dir = tempdir().unwrap();
+        let sh = shared(dir.path());
+        let token = paired(&sh);
+        let mut r = req("POST", "/v1/changes", Some(&token));
+        r.body = vec![b' '; 1024 * 1024 + 1];
+        assert_eq!(route(&r, &sh, NOW).status, 413);
+    }
+
+    #[test]
+    fn unreadable_changes_are_400() {
+        let dir = tempdir().unwrap();
+        let sh = shared(dir.path());
+        let token = paired(&sh);
+        let mut r = req("POST", "/v1/changes", Some(&token));
+        r.body = b"not json".to_vec();
+        assert_eq!(route(&r, &sh, NOW).status, 400);
+        let r = post_changes(&token, json!([{"seq": 1, "at": 1, "kind": "rename", "playlist": "p"}]));
+        assert_eq!(route(&r, &sh, NOW).status, 400);
+    }
+
+    #[test]
+    fn changes_wait_while_the_switch_is_off() {
+        let dir = tempdir().unwrap();
+        let sh = shared(dir.path());
+        let token = paired(&sh);
+        let reply = route(&post_changes(&token, likes()), &sh, NOW);
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply_json(&reply), json!({"applied": 0, "waiting": true, "skipped": []}));
+        assert!(sh.inbox.lock().unwrap().is_empty(), "nothing is handed on");
+    }
+
+    #[test]
+    fn changes_are_applied_by_the_main_loop() {
+        let dir = tempdir().unwrap();
+        let sh = Arc::new(shared(dir.path()));
+        sh.writes.store(true, Ordering::Relaxed);
+        let token = paired(&sh);
+        let mut s = fixture::session(json!({}));
+        let reply = answered(&sh, &mut s, post_changes(&token, likes()), dir.path());
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply_json(&reply), json!({"applied": 2, "waiting": false, "skipped": []}));
+        assert_eq!(s.field("liked")[ONE], 100);
+        let gone = post_changes(&token, json!([{"seq": 3, "at": 300, "kind": "add", "playlist": "gone", "song": ONE}]));
+        let reply = answered(&sh, &mut s, gone, dir.path());
+        let why = "That playlist is gone from String.";
+        assert_eq!(reply_json(&reply), json!({"applied": 3, "waiting": false, "skipped": [{"seq": 3, "why": why}]}));
+    }
+
+    #[test]
+    fn a_silent_main_loop_is_503() {
+        let dir = tempdir().unwrap();
+        let mut sh = shared(dir.path());
+        sh.wait = Duration::from_millis(100);
+        sh.writes.store(true, Ordering::Relaxed);
+        let token = paired(&sh);
+        assert_eq!(route(&post_changes(&token, likes()), &sh, NOW).status, 503);
+    }
+
+    /// Weeks of listening come in parts far bigger than a pairing request: the socket takes all of one.
+    #[test]
+    fn big_changes_over_a_real_socket() {
+        let dir = tempdir().unwrap();
+        let sh = Arc::new(shared(dir.path()));
+        sh.writes.store(true, Ordering::Relaxed);
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let (srv, w) = (server.clone(), sh.clone());
+        thread::spawn(move || run(srv, w));
+        let code = sh.phones.lock().unwrap().new_code(chrono::Utc::now().timestamp_millis());
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(10)))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let v: Value = agent
+            .post(format!("{base}/v1/pair"))
+            .send_json(json!({"code": code, "name": "Socket phone"}))
+            .unwrap()
+            .body_mut()
+            .read_json()
+            .unwrap();
+        let token = v["token"].as_str().unwrap().to_string();
+        let heard: Vec<Value> = (1..=500)
+            .map(|seq| {
+                json!({"seq": seq, "at": NOW + seq * 1000, "kind": "heard", "song": ONE,
+                    "title": "One, a long name for a song so the batch is big", "artist": "Artist",
+                    "seconds": 1.0, "counted": false})
+            })
+            .collect();
+        let body = json!({"device": "phone-a", "changes": heard});
+        assert!(body.to_string().len() > 50_000);
+        let asking = thread::spawn(move || {
+            let mut answer = agent
+                .post(format!("{base}/v1/changes"))
+                .header("Authorization", format!("Bearer {token}"))
+                .send_json(body)
+                .unwrap();
+            (answer.status().as_u16(), answer.body_mut().read_json::<Value>().unwrap())
+        });
+        let mut s = fixture::session(json!({}));
+        let log = ErrorLog::new(dir.path());
+        let start = Instant::now();
+        while !asking.is_finished() {
+            drain(&sh, &mut s, &log);
+            assert!(start.elapsed() < Duration::from_secs(15), "no answer");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let (status, answer) = asking.join().unwrap();
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["applied"], 500);
         server.unblock();
     }
 }
