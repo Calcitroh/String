@@ -34,7 +34,7 @@ snapshot, which carries each song's Navidrome id).
   (headphones out pauses).
 - The first fill runs while the app is open, on Wi-Fi, with its progress shown; later syncs fetch new songs. A song is
   removed from the phone only when a snapshot marked `complete` lacks it; more than 20 at once asks first.
-- Until a song is on the phone it streams from Navidrome when the PC answers; otherwise it shows as not yet downloaded.
+- Until a song is on the phone it is fetched whole from Navidrome, then plays, when the PC answers; otherwise it shows as not yet downloaded.
 - Secrets (Navidrome password, hub token) only in the Keychain. Song files and covers excluded from iCloud backup.
 - Not in this milestone: crossfade, seek-bar loops, writing likes or listening back (milestone 4).
 - No build tool or Rust target is installed on the person's PC; iOS builds happen on the build machine only.
@@ -158,5 +158,5 @@ snapshot, which carries each song's Navidrome id).
   the front of the line, played as soon as it's whole; otherwise "Not on your phone yet" and skipped)
 - Test: `PlayerEngineTests.swift`
 
-- [ ] Ruling to confirm with the person in the morning summary: playing waits for the whole file (a few seconds on
-  Tailscale) rather than streaming part of it, so the decoder always reads a complete file.
+- [x] Decided by the person (2026-12-04): playing waits for the whole file (a few seconds on Tailscale) rather than
+  streaming part of it, so the decoder always reads a complete file.
