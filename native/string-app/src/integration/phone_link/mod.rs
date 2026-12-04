@@ -68,6 +68,9 @@ pub struct PhoneLink {
     status: LinkStatus,
     next_check: Instant,
     made: Option<Made>,
+    /// Phones' changes were applied since String last saved for them: it saves at once rather than after the usual
+    /// wait, since the phone has let them go.
+    pub(crate) applied: bool,
 }
 
 fn now_ms() -> i64 {
@@ -95,6 +98,7 @@ impl PhoneLink {
             status: LinkStatus::Off,
             next_check: Instant::now(),
             made: None,
+            applied: false,
         }
     }
 
@@ -115,7 +119,7 @@ impl PhoneLink {
         // follow as usual. Off by default.
         let writes = *s.setting("phoneChanges") == true;
         self.shared.writes.store(writes, std::sync::atomic::Ordering::Relaxed);
-        serve::drain(&self.shared, s, &self.log);
+        self.applied |= serve::drain(&self.shared, s, &self.log);
         let made = Made {
             generation: s.generation,
             complete,
@@ -316,6 +320,7 @@ mod tests {
         let mut s = fixture::session(json!({"set": {"phoneLink": true, "phoneChanges": true}}));
         l.tick(&mut s, true, &ctx);
         assert!(l.shared.writes.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!l.applied, "nothing came in yet");
         let one = r"d:\music\a\b\01 one.flac";
         let batch = serde_json::from_value(json!({"device": "phone-a", "changes": [
             {"seq": 1, "at": 100, "kind": "add", "playlist": "gone", "song": one},
@@ -329,6 +334,7 @@ mod tests {
         assert_eq!(out.applied, 2);
         assert_eq!(out.skipped, [(1, "That playlist is gone from String.".to_string())]);
         assert_eq!(s.field("liked")[one], 200);
+        assert!(l.applied, "String saves at once: the phone has let these go");
         let log = std::fs::read_to_string(dir.path().join("errors.log")).unwrap();
         assert!(log.contains("That playlist is gone from String."), "{log}");
         let mut off = fixture::session(json!({"set": {"phoneLink": true}}));

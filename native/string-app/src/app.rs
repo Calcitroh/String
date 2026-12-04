@@ -432,6 +432,12 @@ impl eframe::App for App {
             self.scan.last_clean,
         );
         self.platform.phone_link.tick(&mut s, complete, ctx);
+        if self.platform.phone_link.applied && !self.platform.phone.busy() {
+            // The phone has let its changes go: they are written now, not after the usual wait (unless the phone
+            // listening worker holds saving back, as it does for autosave).
+            self.platform.phone_link.applied = false;
+            rt.store.schedule(&mut s);
+        }
         if let Some(msg) = self.platform.phone.backup_warning.take() {
             rt.store.feedback.backup(msg);
         }

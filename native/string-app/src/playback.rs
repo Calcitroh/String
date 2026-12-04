@@ -781,7 +781,9 @@ impl Session {
     pub fn count_play(&mut self, id: &str, at: i64) {
         let plays = object(&mut self.state.fields, "plays");
         let n = plays.get(id).and_then(|p| p[0].as_u64()).unwrap_or(0);
-        plays.insert(id.to_owned(), json!([n + 1, at]));
+        // A phone's play can come in after a later one here: the last played stays the latest.
+        let last = plays.get(id).and_then(|p| p[1].as_i64()).unwrap_or(i64::MIN);
+        plays.insert(id.to_owned(), json!([n + 1, at.max(last)]));
         self.plays_revision += 1;
         self.state_dirty = true;
     }
@@ -2192,5 +2194,15 @@ mod player_tests {
         s.count_play(id, 2_000);
         assert_eq!(s.field("plays")[id], json!([2, 2_000]));
         assert_eq!(s.plays_revision, revision + 2);
+    }
+
+    /// A phone's Monday play synced after Tuesday's play here counts, and Tuesday stays the last played.
+    #[test]
+    fn an_older_play_keeps_the_latest_time() {
+        let id = "c:/m/a.flac";
+        let mut s = session(&["C:/m/a.flac"]);
+        s.count_play(id, 2_000);
+        s.count_play(id, 1_000);
+        assert_eq!(s.field("plays")[id], json!([2, 2_000]));
     }
 }

@@ -264,8 +264,10 @@ fn changes(req: &Req, shared: &Shared, now: i64) -> Reply {
 }
 
 /// Applies the batches phones handed in, answering each; String's main loop calls it once a frame.
-pub(crate) fn drain(shared: &Shared, s: &mut Session, log: &ErrorLog) {
+/// True when there was a batch.
+pub(crate) fn drain(shared: &Shared, s: &mut Session, log: &ErrorLog) -> bool {
     let batches = std::mem::take(&mut *shared.inbox.lock().unwrap());
+    let any = !batches.is_empty();
     for (batch, answer) in batches {
         let out = super::changes::apply(s, &batch);
         for (seq, why) in &out.skipped {
@@ -274,6 +276,7 @@ pub(crate) fn drain(shared: &Shared, s: &mut Session, log: &ErrorLog) {
         // The phone may have stopped waiting; it is told next time.
         let _ = answer.send(out);
     }
+    any
 }
 
 /// Serves until `server.unblock()`. Each request gets a thread of its own, so a phone that stalls mid-download
