@@ -1,0 +1,97 @@
+@testable import StringPhone
+import XCTest
+
+/// The list playing and what comes after it, as String on the PC does in the common cases: Previous goes back a song
+/// within three seconds and starts the song again after; at the end of a list play goes on with the next album or
+/// artist, Songs from the top, and after Liked or a playlist the library's other songs, same artist first.
+final class PlayQueueTests: XCTestCase {
+    private let library: Library = {
+        func song(_ id: String, _ artist: String, _ album: String) -> Song {
+            Song(
+                id: id, title: id, artist: artist, album: album, albumKey: album, artistKey: artist, duration: 60,
+                number: 1, disc: 1, year: 2020)
+        }
+        let songs = [
+            song("a1", "ash", "A"), song("a2", "ash", "A"), song("b1", "birch", "B"), song("b2", "birch", "B"),
+            song("c1", "ash", "C"),
+        ]
+        return Library(
+            songs: songs,
+            albums: [
+                Album(key: "A", name: "A", artist: "ash", year: 2020, songs: ["a1", "a2"]),
+                Album(key: "B", name: "B", artist: "birch", year: 2020, songs: ["b1", "b2"]),
+                Album(key: "C", name: "C", artist: "ash", year: 2020, songs: ["c1"]),
+            ],
+            artists: [Artist(key: "ash", name: "ash", songs: ["a1", "a2", "c1"]),
+                      Artist(key: "birch", name: "birch", songs: ["b1", "b2"])],
+            liked: [], playlists: [], tint: .mono, art: .tinted)
+    }()
+
+    func test_previousWithinThreeSecondsGoesBackASong() {
+        var queue = PlayQueue(songs: ["a1", "a2"], from: 1, context: .album("A"))
+        queue.previous(at: 2.9)
+        XCTAssertEqual(queue.current, "a1")
+    }
+
+    func test_previousAfterThreeSecondsStartsTheSongAgain() {
+        var queue = PlayQueue(songs: ["a1", "a2"], from: 1, context: .album("A"))
+        XCTAssertEqual(queue.previous(at: 3.1), .restart)
+        XCTAssertEqual(queue.current, "a2")
+    }
+
+    func test_previousOnTheFirstSongStartsItAgain() {
+        var queue = PlayQueue(songs: ["a1", "a2"], from: 0, context: .album("A"))
+        XCTAssertEqual(queue.previous(at: 1), .restart)
+        XCTAssertEqual(queue.current, "a1")
+    }
+
+    func test_theEndOfAnAlbumGoesOnToTheNextAlbum() {
+        var queue = PlayQueue(songs: ["a1", "a2"], from: 1, context: .album("A"))
+        XCTAssertTrue(queue.next(in: library))
+        XCTAssertEqual(queue.current, "b1")
+        XCTAssertEqual(queue.context, .album("B"))
+    }
+
+    func test_theEndOfTheLastAlbumGoesBackToTheFirst() {
+        var queue = PlayQueue(songs: ["c1"], from: 0, context: .album("C"))
+        XCTAssertTrue(queue.next(in: library))
+        XCTAssertEqual(queue.current, "a1")
+    }
+
+    func test_theEndOfAnArtistGoesOnToTheNextArtist() {
+        var queue = PlayQueue(songs: ["a1", "a2", "c1"], from: 2, context: .artist("ash"))
+        XCTAssertTrue(queue.next(in: library))
+        XCTAssertEqual(queue.current, "b1")
+        XCTAssertEqual(queue.context, .artist("birch"))
+    }
+
+    func test_theEndOfSongsStartsFromTheTop() {
+        var queue = PlayQueue(songs: ["a1", "a2", "b1", "b2", "c1"], from: 4, context: .songs)
+        XCTAssertTrue(queue.next(in: library))
+        XCTAssertEqual(queue.current, "a1")
+        XCTAssertEqual(queue.context, .songs)
+    }
+
+    func test_theEndOfLikedGoesOnWithTheSameArtistFirst() {
+        var queue = PlayQueue(songs: ["b2", "a1"], from: 1, context: .liked)
+        XCTAssertTrue(queue.next(in: library))
+        XCTAssertEqual(queue.songs.suffix(3), ["a2", "c1", "b1"], "the library's other songs, ash's first")
+        XCTAssertEqual(queue.current, "a2")
+        XCTAssertEqual(queue.context, .songs)
+    }
+
+    /// Previous still reaches the list that played before the continuation.
+    func test_previousGoesBackAcrossTheContinuation() {
+        var queue = PlayQueue(songs: ["a1", "a2"], from: 1, context: .album("A"))
+        queue.next(in: library)
+        queue.previous(at: 0)
+        XCTAssertEqual(queue.current, "a2")
+    }
+
+    func test_nextWithinTheListMovesOn() {
+        var queue = PlayQueue(songs: ["a1", "a2"], from: 0, context: .album("A"))
+        XCTAssertTrue(queue.next(in: library))
+        XCTAssertEqual(queue.current, "a2")
+        XCTAssertEqual(queue.upNext(in: library), "b1", "what plays after a2, for the hand-over")
+    }
+}
