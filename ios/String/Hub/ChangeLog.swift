@@ -30,12 +30,16 @@ final class ChangeLog {
         self.now = now
         let saved = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
         device = saved?.device ?? UUID().uuidString
-        pending = saved?.changes ?? []
-        next = max(saved?.next ?? 1, (pending.last?.seq ?? 0) + 1)
+        // Worked out apart first: the stored ones can't be read until every one is set.
+        var pending = saved?.changes ?? []
+        var next = max(saved?.next ?? 1, (pending.last?.seq ?? 0) + 1)
         if let open = saved?.playing {
             pending.append(Change(seq: next, at: open.at, kind: open.kind))
             next += 1
         }
+        self.pending = pending
+        self.next = next
+        playing = nil
         if saved == nil || saved?.playing != nil {
             save()
         }
