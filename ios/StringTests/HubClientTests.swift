@@ -56,6 +56,36 @@ final class HubClientTests: XCTestCase {
         XCTAssertEqual(fetched, .unchanged)
     }
 
+    func test_sendingChanges() async throws {
+        StubProtocol.answer(
+            200, #"{"applied":2,"waiting":false,"skipped":[{"seq":2,"why":"That playlist is gone from String."}]}"#)
+        let changes = [
+            Change(seq: 1, at: 1_764_849_600_000, kind: .like(song: "s1")),
+            Change(seq: 2, at: 1_764_849_601_000, kind: .add(playlist: "gone", song: "s1")),
+        ]
+        let reply = try await client().send(token: "tok", device: "dev-1", changes: changes)
+        let skipped = ChangesReply.Skipped(seq: 2, why: "That playlist is gone from String.")
+        XCTAssertEqual(reply, ChangesReply(applied: 2, waiting: false, skipped: [skipped]))
+        let request = try XCTUnwrap(StubProtocol.requests.first)
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.absoluteString, "http://100.101.102.103:47533/v1/changes")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+        struct Sent: Decodable {
+            let device: String
+            let changes: [Change]
+        }
+        let sent = try JSONDecoder().decode(Sent.self, from: StubProtocol.body(of: request))
+        XCTAssertEqual(sent.device, "dev-1")
+        XCTAssertEqual(sent.changes, changes)
+    }
+
+    func test_changesFromAPhoneStringForgot() async {
+        StubProtocol.answer(401)
+        let e = await error { _ = try await self.client().send(token: "tok", device: "dev-1", changes: []) }
+        XCTAssertEqual(e, .unpaired)
+    }
+
     func test_eachAnswerInPlainTerms() async {
         let cases: [(Int, HubError)] = [(401, .unpaired), (503, .notReady), (500, .unexpected(500)), (404, .unexpected(404))]
         for (status, expected) in cases {

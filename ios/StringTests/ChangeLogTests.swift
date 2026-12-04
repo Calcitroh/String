@@ -40,6 +40,13 @@ final class ChangeLogTests: XCTestCase {
         XCTAssertNotNil(UUID(uuidString: changes.device))
     }
 
+    /// A phone restored from an older backup would number new changes String already counted from it, and String
+    /// would pass them over: the list stays out of the backup, so a restored phone starts as a new install.
+    func test_keptOutOfThePhonesBackup() throws {
+        log().record(.like(song: "s1"))
+        XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+    }
+
     func test_appliedChangesLeave() {
         let changes = log()
         for song in ["s1", "s2", "s3"] {

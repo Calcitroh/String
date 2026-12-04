@@ -26,6 +26,11 @@ final class LibraryStore {
     /// String had read its whole library when it sent this copy: only then may songs leave the phone.
     private(set) var complete = false
 
+    /// The changes made on this phone that String hasn't had yet.
+    let changes: ChangeLog
+    /// The sync a change started, for the tests to wait on.
+    @ObservationIgnored private(set) var changeSync: Task<Void, Never>?
+
     private let pairings: PairingStore
     private let cache: SnapshotCache
     private let session: URLSession
@@ -33,8 +38,12 @@ final class LibraryStore {
     @ObservationIgnored private var etag: String?
     @ObservationIgnored private var running = false
 
-    init(pairings: PairingStore, cache: SnapshotCache, session: URLSession, now: @escaping () -> Date = Date.init) {
+    init(
+        pairings: PairingStore, cache: SnapshotCache, session: URLSession, changes: ChangeLog,
+        now: @escaping () -> Date = Date.init
+    ) {
         self.pairings = pairings
+        self.changes = changes
         self.cache = cache
         self.session = session
         self.now = now
@@ -139,6 +148,20 @@ final class LibraryStore {
         pairing = nil
         status = .forgotten
     }
+
+    func like(_ song: String) {}
+
+    func unlike(_ song: String) {}
+
+    /// Makes a playlist named `name` and returns its id.
+    func newPlaylist(named name: String) -> String { "" }
+
+    func add(_ song: String, to playlist: String) {}
+
+    func remove(_ song: String, from playlist: String) {}
+
+    /// What Home says about the phone's changes, or nil when there's nothing to say.
+    var changesLine: String? { nil }
 
     /// The quiet sentence Home shows when the phone can't sync, or nil when all is well.
     var awayLine: String? {

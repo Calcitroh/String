@@ -21,7 +21,8 @@ struct StringPhoneApp: App {
             try? KeychainNavidromeLoginStore().save(login)
         }
         let store = LibraryStore(
-            pairings: KeychainPairingStore(), cache: SnapshotCache.standard(), session: HubClient.session())
+            pairings: KeychainPairingStore(), cache: SnapshotCache.standard(), session: HubClient.session(),
+            changes: ChangeLog.standard())
         let songs = SongSync.standard()
         _store = State(initialValue: store)
         _songs = State(initialValue: songs)

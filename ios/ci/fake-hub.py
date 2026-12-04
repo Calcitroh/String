@@ -1,19 +1,25 @@
-"""fake-hub.py <snapshot.json> <port>: a stand-in for String's phone link (phone_link/serve.rs) on the build machine,
-so the simulator can pair and fetch a made-up library. Loopback only. Pairing takes the code ABCD-2345 (any case,
-with or without the dash); the snapshot answers with an ETag and 304 like String does. Prints
+"""fake-hub.py <snapshot.json> <port> [--changes <file>] [--hold-changes]: a stand-in for String's phone link
+(phone_link/serve.rs) on the build machine, so the simulator can pair, fetch a made-up library and send its changes.
+Loopback only. Pairing takes the code ABCD-2345 (any case, with or without the dash); the snapshot answers with an
+ETag and 304 like String does. Each batch of changes is added to <file> as one JSON line and answered as dealt with;
+with --hold-changes it is answered as by a String whose switch for the phone's changes is off. Prints
 "listening on <host>:<port>" once it is ready (port 0 picks a free one)."""
+import argparse
 import hashlib
 import json
 import socketserver
-import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CODE = "ABCD2345"
 TOKEN = "fake-token-for-the-simulator"
+MOST = 1024 * 1024
 
 
-def make_handler(body):
+def make_handler(body, changes_file=None, hold=False):
     etag = '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
+    applied = {}
+    lock = threading.Lock()
 
     class Hub(BaseHTTPRequestHandler):
         def answer(self, status, payload=b"", headers=()):
@@ -28,6 +34,8 @@ def make_handler(body):
             self.answer(status, json.dumps(value).encode(), [("Content-Type", "application/json")])
 
         def do_POST(self):
+            if self.path == "/v1/changes":
+                return self.changes()
             if self.path != "/v1/pair":
                 return self.answer(404)
             length = int(self.headers.get("Content-Length") or 0)
@@ -39,6 +47,30 @@ def make_handler(body):
             if code != CODE:
                 return self.answer_json(403, {"error": "That code isn't right. Check it in String on your PC."})
             self.answer_json(200, {"token": TOKEN, "phone": "phone-1"})
+
+        def changes(self):
+            if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+                return self.answer_json(401, {"error": "This phone isn't paired with String."})
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MOST:
+                return self.answer_json(413, {"error": "Too many changes at once."})
+            try:
+                batch = json.loads(self.rfile.read(length))
+                device = batch["device"]
+                seqs = [int(change["seq"]) for change in batch["changes"]]
+                if not isinstance(device, str):
+                    raise TypeError
+            except (ValueError, TypeError, KeyError):
+                return self.answer_json(400, {"error": "Send the changes as {\"device\": ..., \"changes\": [...]}."})
+            with lock:
+                if hold:
+                    return self.answer_json(200, {"applied": applied.get(device, 0), "waiting": True, "skipped": []})
+                applied[device] = max([applied.get(device, 0), *seqs])
+                if changes_file:
+                    with open(changes_file, "a", encoding="utf-8") as f:
+                        f.write(json.dumps(batch) + "\n")
+                done = applied[device]
+            self.answer_json(200, {"applied": done, "waiting": False, "skipped": []})
 
         def do_GET(self):
             if self.path.split("?")[0] != "/v1/snapshot":
@@ -63,14 +95,20 @@ class Server(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
-def main(fixture, port):
-    with open(fixture, "rb") as f:
+def main():
+    parser = argparse.ArgumentParser(description="A stand-in for String's phone link.")
+    parser.add_argument("snapshot")
+    parser.add_argument("port", type=int)
+    parser.add_argument("--changes", help="file each batch of the phone's changes is added to, one JSON line each")
+    parser.add_argument("--hold-changes", action="store_true", help="answer as a String not taking changes yet")
+    args = parser.parse_args()
+    with open(args.snapshot, "rb") as f:
         body = f.read()
-    server = Server(("127.0.0.1", int(port)), make_handler(body))
+    server = Server(("127.0.0.1", args.port), make_handler(body, args.changes, args.hold_changes))
     host, port = server.server_address[:2]
     print(f"listening on {host}:{port}", flush=True)
     server.serve_forever()
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    main()

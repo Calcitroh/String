@@ -12,6 +12,19 @@ enum SnapshotFetch: Equatable, Sendable {
     case new(Data, etag: String)
 }
 
+/// String's answer to the phone's changes: the last one it has dealt with (those leave the phone), whether it's
+/// waiting (its switch for the phone's changes is off), and the ones it passed over, with why.
+struct ChangesReply: Decodable, Equatable, Sendable {
+    struct Skipped: Decodable, Equatable, Sendable {
+        let seq: Int
+        let why: String
+    }
+
+    let applied: Int
+    let waiting: Bool
+    let skipped: [Skipped]
+}
+
 /// Why a call to String on the PC didn't work, in terms the screens can put into plain words.
 enum HubError: Error, Equatable, Sendable {
     /// String on the PC doesn't know this phone (it was removed there).
@@ -83,6 +96,11 @@ struct HubClient: Sendable {
         default:
             throw Self.error(response.statusCode, data)
         }
+    }
+
+    /// Hands String the phone's changes, oldest first.
+    func send(token: String, device: String, changes: [Change]) async throws(HubError) -> ChangesReply {
+        throw .unexpected(0)
     }
 
     private func url(_ path: String) -> URL {

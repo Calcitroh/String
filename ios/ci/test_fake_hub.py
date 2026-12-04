@@ -1,8 +1,10 @@
 """Checks fake-hub.py answers like String's phone link (phone_link/serve.rs): pairing, the snapshot with its ETag,
-304, and the refusals. Run: python ios/ci/test_fake_hub.py"""
+304, the refusals, and the phone's changes. Run: python ios/ci/test_fake_hub.py"""
 import json
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import urllib.error
@@ -13,22 +15,22 @@ HERE = Path(__file__).resolve().parent
 FIXTURE = HERE.parent / "StringTests" / "Fixtures" / "snapshot-v1.json"
 
 
-class FakeHubTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        start = time.monotonic()
-        cls.hub = subprocess.Popen(
-            [sys.executable, str(HERE / "fake-hub.py"), str(FIXTURE), "0"],
-            stdout=subprocess.PIPE, text=True)
-        line = cls.hub.stdout.readline()
-        cls.ready_after = time.monotonic() - start
-        cls.base = "http://" + line.split("listening on ", 1)[1].strip()
+class Hub:
+    """A fake hub on a free port, started with `extra` arguments."""
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.hub.terminate()
-        cls.hub.wait(5)
-        cls.hub.stdout.close()
+    def __init__(self, *extra):
+        start = time.monotonic()
+        self.process = subprocess.Popen(
+            [sys.executable, str(HERE / "fake-hub.py"), str(FIXTURE), "0", *extra],
+            stdout=subprocess.PIPE, text=True)
+        line = self.process.stdout.readline()
+        self.ready_after = time.monotonic() - start
+        self.base = "http://" + line.split("listening on ", 1)[1].strip()
+
+    def stop(self):
+        self.process.terminate()
+        self.process.wait(5)
+        self.process.stdout.close()
 
     def call(self, method, path, body=None, headers=None):
         data = json.dumps(body).encode() if body is not None else None
@@ -41,8 +43,25 @@ class FakeHubTest(unittest.TestCase):
 
     def pair(self):
         status, _, body = self.call("POST", "/v1/pair", {"code": "abcd-2345", "name": "iPhone"})
-        self.assertEqual(status, 200)
+        assert status == 200, status
         return json.loads(body)["token"]
+
+
+class FakeHubTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.hub = Hub()
+        cls.ready_after = cls.hub.ready_after
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.hub.stop()
+
+    def call(self, method, path, body=None, headers=None):
+        return self.hub.call(method, path, body, headers)
+
+    def pair(self):
+        return self.hub.pair()
 
     def test_it_is_ready_within_seconds(self):
         # The screenshots wait for it; Python's HTTPServer looks up the machine's name as it starts, which took over
@@ -74,6 +93,54 @@ class FakeHubTest(unittest.TestCase):
 
     def test_anything_else_is_not_found(self):
         self.assertEqual(self.call("GET", "/v2/x")[0], 404)
+
+
+class FakeHubChangesTest(unittest.TestCase):
+    """The phone's changes: logged one batch a line for the screenshot run to check, or held as by a String whose
+    switch for them is off."""
+
+    BATCH = {
+        "device": "dev-1",
+        "changes": [
+            {"seq": 1, "at": 1764849600000, "kind": "like", "song": "s1"},
+            {"seq": 2, "at": 1764849601000, "kind": "newPlaylist", "playlist": "00000000000000a1", "name": "Road trip"},
+        ],
+    }
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.log = self.folder / "changes.jsonl"
+        self.hubs = []
+
+    def tearDown(self):
+        for hub in self.hubs:
+            hub.stop()
+        shutil.rmtree(self.folder)
+
+    def hub(self, *extra):
+        hub = Hub("--changes", str(self.log), *extra)
+        self.hubs.append(hub)
+        return hub
+
+    def test_changes_are_logged(self):
+        hub = self.hub()
+        auth = {"Authorization": f"Bearer {hub.pair()}"}
+        status, _, body = hub.call("POST", "/v1/changes", self.BATCH, auth)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"applied": 2, "waiting": False, "skipped": []})
+        self.assertEqual([json.loads(line) for line in self.log.read_text().splitlines()], [self.BATCH])
+        # Sent again because the answer was lost: still dealt with up to 2.
+        self.assertEqual(json.loads(hub.call("POST", "/v1/changes", self.BATCH, auth)[2])["applied"], 2)
+        self.assertEqual(hub.call("POST", "/v1/changes", self.BATCH)[0], 401)
+        self.assertEqual(hub.call("POST", "/v1/changes", ["not", "a", "batch"], auth)[0], 400)
+
+    def test_held_changes_wait(self):
+        hub = self.hub("--hold-changes")
+        auth = {"Authorization": f"Bearer {hub.pair()}"}
+        status, _, body = hub.call("POST", "/v1/changes", self.BATCH, auth)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"applied": 0, "waiting": True, "skipped": []})
+        self.assertFalse(self.log.exists())
 
 
 if __name__ == "__main__":
