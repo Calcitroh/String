@@ -35,6 +35,8 @@ jobs:
             native-${{ runner.os }}-
       # The toolchain file pins stable MSVC; rustup installs it on first use.
       - run: rustup show
+      # The tag reader's parity tests make their songs with FFmpeg (as on a person's PC, see DEVELOPING.md).
+      - run: choco install ffmpeg --no-progress -y
       - run: cargo test --release -p string-core -p string-app --no-run
       - uses: actions/cache/save@v4
         if: always()
