@@ -22,6 +22,20 @@ final class ChangeLogTests: XCTestCase {
     private let heard = Change.Kind.heard(
         song: "s1", title: "Lantern", artist: "Morrow Lane", seconds: 12.5, counted: false)
 
+    /// A saved list the app can't read (a later version's, a damaged one) is set aside, not written over.
+    func test_anUnreadableListIsSetAside() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let unreadable = Data(#"{"device": 7}"#.utf8)
+        try unreadable.write(to: file)
+        let changes = log()
+        changes.record(.like(song: "s1"))
+        let kept = try FileManager.default.contentsOfDirectory(atPath: folder.path())
+            .filter { $0.hasPrefix("changes-unreadable-") }
+        XCTAssertEqual(kept.count, 1)
+        XCTAssertEqual(try Data(contentsOf: folder.appending(path: kept[0])), unreadable)
+        XCTAssertEqual(log().pending.map(\.seq), [1])
+    }
+
     func test_changesAreNumberedAndKept() {
         let changes = log()
         changes.record(.like(song: "s1"))
