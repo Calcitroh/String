@@ -17,11 +17,19 @@ bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist"
 
 # shot <file> <launch arguments...>: opens the app fresh and saves the screen once it has drawn. A picture of the
 # black launch screen is small (about 70 KB, where every drawn screen is over 100 KB), so a small one means the app
-# was still starting on this slower machine: wait and take it again, up to four times.
+# was still starting on this slower machine: wait and take it again, up to four times. With `seen` (a pattern) and
+# `in_log` (a file) set, it first waits up to a minute for the app to have done that much: the next shot restarts the
+# app, and would cut off a request still on its way.
 shot() {
   local file=$1
   shift
   xcrun simctl launch --terminate-running-process "$udid" "$bundle" "$@" > /dev/null
+  if [ -n "${seen:-}" ]; then
+    for _ in $(seq 1 300); do
+      grep -q "$seen" "$in_log" 2> /dev/null && break
+      sleep 0.2
+    done
+  fi
   sleep 6
   local tries=0
   while :; do
@@ -79,7 +87,8 @@ shot hub-empty-home.png
 shot hub-pair.png -screen pair
 # What the iPhone's Camera does with String's QR code: opens its link in the app, which pairs and fetches. Handed
 # over at launch: iOS asks "Open in String?" before it passes a link from simctl openurl, and no script can answer.
-shot hub-paired-home.png -open "string-phone://pair?h=127.0.0.1&p=$port&c=ABCD2345"
+seen="GET /v1/snapshot" in_log="$out/../fake-hub.log" \
+  shot hub-paired-home.png -open "string-phone://pair?h=127.0.0.1&p=$port&c=ABCD2345"
 shot hub-paired-library.png -screen albums
 shot hub-settings.png -screen settings
 grep -q "POST /v1/pair" "$out/../fake-hub.log" || { echo "the phone never asked to pair"; cat "$out/../fake-hub.log"; exit 1; }
