@@ -263,20 +263,38 @@ fn changes(req: &Req, shared: &Shared, now: i64) -> Reply {
     }
 }
 
-/// Applies the batches phones handed in, answering each; String's main loop calls it once a frame.
-/// True when there was a batch.
-pub(crate) fn drain(shared: &Shared, s: &mut Session, log: &ErrorLog) -> bool {
+/// Answers for the phones whose changes were applied, held back until String's copy of the library has them: a
+/// phone asks for that copy as soon as it hears back.
+#[must_use]
+pub(crate) struct Replies(Vec<(mpsc::Sender<Outcome>, Outcome)>);
+
+impl Replies {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn send(self) {
+        for (answer, out) in self.0 {
+            // The phone may have stopped waiting; it is told next time.
+            let _ = answer.send(out);
+        }
+    }
+}
+
+/// Applies the batches phones handed in; String's main loop calls it once a frame, and sends the replies once its
+/// copy of the library is out.
+pub(crate) fn drain(shared: &Shared, s: &mut Session, log: &ErrorLog) -> Replies {
     let batches = std::mem::take(&mut *shared.inbox.lock().unwrap());
-    let any = !batches.is_empty();
+    let mut replies = Vec::with_capacity(batches.len());
     for (batch, answer) in batches {
         let out = super::changes::apply(s, &batch);
         for (seq, why) in &out.skipped {
             log.write("phone link", format!("A change from a phone (number {seq}) was skipped: {why}"));
         }
-        // The phone may have stopped waiting; it is told next time.
-        let _ = answer.send(out);
+        // Stand-in: still answers at once.
+        let _ = answer.send(Outcome { applied: out.applied, skipped: out.skipped.clone() });
+        replies.push((answer, out));
     }
-    any
+    Replies(replies)
 }
 
 /// Serves until `server.unblock()`. Each request gets a thread of its own, so a phone that stalls mid-download
@@ -546,7 +564,7 @@ mod tests {
         let log = ErrorLog::new(dir);
         let start = Instant::now();
         while !asking.is_finished() {
-            drain(sh, s, &log);
+            drain(sh, s, &log).send();
             assert!(start.elapsed() < Duration::from_secs(10), "no answer");
             thread::sleep(Duration::from_millis(5));
         }
@@ -680,7 +698,7 @@ mod tests {
         let log = ErrorLog::new(dir.path());
         let start = Instant::now();
         while !asking.is_finished() {
-            drain(&sh, &mut s, &log);
+            drain(&sh, &mut s, &log).send();
             assert!(start.elapsed() < Duration::from_secs(15), "no answer");
             thread::sleep(Duration::from_millis(5));
         }

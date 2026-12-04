@@ -119,7 +119,8 @@ impl PhoneLink {
         // follow as usual. Off by default.
         let writes = *s.setting("phoneChanges") == true;
         self.shared.writes.store(writes, std::sync::atomic::Ordering::Relaxed);
-        self.applied |= serve::drain(&self.shared, s, &self.log);
+        let replies = serve::drain(&self.shared, s, &self.log);
+        self.applied |= !replies.is_empty();
         let made = Made {
             generation: s.generation,
             complete,
@@ -131,6 +132,7 @@ impl PhoneLink {
             *self.shared.source.lock().unwrap() = Some(Arc::new(Source::from_session(s, complete)));
             self.made = Some(made);
         }
+        replies.send();
         if Instant::now() < self.next_check {
             return;
         }
@@ -340,6 +342,38 @@ mod tests {
         let mut off = fixture::session(json!({"set": {"phoneLink": true}}));
         l.tick(&mut off, true, &ctx);
         assert!(!l.shared.writes.load(std::sync::atomic::Ordering::Relaxed), "off by default");
+    }
+
+    /// A phone asks for the library as soon as it hears back: the answer waits until String's copy has its changes.
+    #[test]
+    fn a_phone_hears_back_once_the_library_copy_has_its_changes() {
+        let dir = tempdir().unwrap();
+        let mut l = link(dir.path(), true);
+        let ctx = egui::Context::default();
+        let mut s = fixture::session(json!({"set": {"phoneLink": true, "phoneChanges": true}}));
+        l.tick(&mut s, true, &ctx);
+        let one = r"d:\music\a\b\01 one.flac";
+        let batch = |seq: u64, kind: &str, at: i64| {
+            serde_json::from_value(json!({"device": "phone-a", "changes": [
+                {"seq": seq, "at": at, "kind": kind, "song": one},
+            ]}))
+            .unwrap()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        l.shared.inbox.lock().unwrap().push((batch(1, "like", 200), tx));
+        let replies = serve::drain(&l.shared, &mut s, &l.log);
+        assert!(rx.try_recv().is_err(), "answered before String's copy has the like");
+        assert!(!replies.is_empty());
+        replies.send();
+        assert_eq!(rx.try_recv().unwrap().applied, 1);
+        // Through the main loop: answered, with a new copy of the library out.
+        let before = l.shared.source.lock().unwrap().clone().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        l.shared.inbox.lock().unwrap().push((batch(2, "unlike", 300), tx));
+        l.tick(&mut s, true, &ctx);
+        assert_eq!(rx.try_recv().unwrap().applied, 2);
+        let after = l.shared.source.lock().unwrap().clone().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&before, &after), "String's copy wasn't made again");
     }
 
     #[test]
