@@ -1,25 +1,101 @@
 import Foundation
 import Observation
 
-/// The phone's saved list of changes waiting for String on the PC. Placeholder, to see its tests fail first.
+/// The phone's saved list of changes waiting for String on the PC, in `changes.json`: each numbered as it's made and
+/// kept until String says it has it, however many days later. A play in progress is kept apart and takes its number
+/// only when it ends, so a change made meanwhile never overtakes it. A play cut short by iOS closing the app ends at
+/// its last update, the next time the app starts.
 @MainActor
 @Observable
 final class ChangeLog {
-    let device = ""
-    private(set) var pending: [Change] = []
+    /// This install's own name for String, so String counts each phone's changes once.
+    let device: String
+    /// Changes not yet applied by String, oldest first.
+    private(set) var pending: [Change]
 
-    init(file: URL, now: @escaping () -> Date = Date.init) {}
+    private let file: URL
+    private let now: () -> Date
+    @ObservationIgnored private var next: Int
+    @ObservationIgnored private var playing: Change?
 
+    private struct Saved: Codable {
+        var device: String
+        var next: Int
+        var changes: [Change]
+        var playing: Change?
+    }
+
+    init(file: URL, now: @escaping () -> Date = Date.init) {
+        self.file = file
+        self.now = now
+        let saved = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
+        device = saved?.device ?? UUID().uuidString
+        pending = saved?.changes ?? []
+        next = max(saved?.next ?? 1, (pending.last?.seq ?? 0) + 1)
+        if let open = saved?.playing {
+            pending.append(Change(seq: next, at: open.at, kind: open.kind))
+            next += 1
+        }
+        if saved == nil || saved?.playing != nil {
+            save()
+        }
+    }
+
+    /// Where the app keeps it.
     static func standard() -> ChangeLog {
         ChangeLog(file: URL.applicationSupportDirectory.appending(path: "String/changes.json"))
     }
 
+    /// Adds a change, numbered after the last.
     @discardableResult
     func record(_ kind: Change.Kind) -> Change {
-        Change(seq: 0, at: 0, kind: kind)
+        let change = Change(seq: next, at: Self.ms(now()), kind: kind)
+        next += 1
+        pending.append(change)
+        save()
+        return change
     }
 
-    func play(_ kind: Change.Kind, started: Date, ended: Bool) {}
+    /// The play in progress, as heard so far (`ended` false), or as it ended.
+    func play(_ kind: Change.Kind, started: Date, ended: Bool) {
+        let at = Self.ms(started)
+        if let open = playing, open.at != at {
+            // A new play before the last one was ended: the last one ends as it was.
+            pending.append(Change(seq: next, at: open.at, kind: open.kind))
+            next += 1
+        }
+        if ended {
+            pending.append(Change(seq: next, at: at, kind: kind))
+            next += 1
+            playing = nil
+        } else {
+            playing = Change(seq: 0, at: at, kind: kind)
+        }
+        save()
+    }
 
-    func drop(through seq: Int) {}
+    /// String has applied everything up to `seq`: those leave the phone.
+    func drop(through seq: Int) {
+        let before = pending.count
+        pending.removeAll { $0.seq <= seq }
+        if pending.count != before {
+            save()
+        }
+    }
+
+    private static func ms(_ date: Date) -> Int64 {
+        Int64((date.timeIntervalSince1970 * 1000).rounded())
+    }
+
+    private func save() {
+        let saved = Saved(device: device, next: next, changes: pending, playing: playing)
+        do {
+            let folder = file.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            // Kept in the phone's backup (it's small): a phone restored from it still sends what String hasn't had.
+            try JSONEncoder().encode(saved).write(to: file, options: .atomic)
+        } catch {
+            // A full phone: the change stays in memory and is tried again with the next save.
+        }
+    }
 }

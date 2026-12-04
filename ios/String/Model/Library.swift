@@ -82,7 +82,41 @@ struct Library: Sendable {
     /// last, a song added at a playlist's end (once) or taken out. Changes to a playlist it doesn't have, and
     /// listening, change nothing shown.
     func applying(_ changes: [Change]) -> Library {
-        self
+        guard !changes.isEmpty else {
+            return self
+        }
+        var liked = self.liked
+        var playlists = self.playlists
+        func edit(_ id: String, _ songs: ([String]) -> [String]) {
+            if let i = playlists.firstIndex(where: { $0.id == id }) {
+                let list = playlists[i]
+                playlists[i] = Playlist(id: list.id, name: list.name, songs: songs(list.songs))
+            }
+        }
+        for change in changes {
+            switch change.kind {
+            case .like(let song):
+                if !liked.contains(where: { $0.song == song }) {
+                    liked.insert(Like(song: song, at: Date(timeIntervalSince1970: Double(change.at) / 1000)), at: 0)
+                }
+            case .unlike(let song):
+                liked.removeAll { $0.song == song }
+            case .newPlaylist(let id, let name):
+                if !playlists.contains(where: { $0.id == id }) {
+                    playlists.append(Playlist(id: id, name: name, songs: []))
+                }
+            case .add(let playlist, let song):
+                edit(playlist) { $0.contains(song) ? $0 : $0 + [song] }
+            case .remove(let playlist, let song):
+                edit(playlist) { $0.filter { $0 != song } }
+            case .heard:
+                break
+            }
+        }
+        var shown = self
+        shown.liked = liked
+        shown.playlists = playlists
+        return shown
     }
 }
 

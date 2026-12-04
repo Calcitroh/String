@@ -30,11 +30,58 @@ struct Change: Codable, Equatable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
-        throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "placeholder"))
+        let c = try decoder.container(keyedBy: Key.self)
+        seq = try c.decode(Int.self, forKey: .seq)
+        at = try c.decode(Int64.self, forKey: .at)
+        func text(_ key: Key) throws -> String {
+            try c.decode(String.self, forKey: key)
+        }
+        switch try text(.kind) {
+        case "like": kind = .like(song: try text(.song))
+        case "unlike": kind = .unlike(song: try text(.song))
+        case "newPlaylist": kind = .newPlaylist(id: try text(.playlist), name: try text(.name))
+        case "add": kind = .add(playlist: try text(.playlist), song: try text(.song))
+        case "remove": kind = .remove(playlist: try text(.playlist), song: try text(.song))
+        case "heard":
+            kind = .heard(
+                song: try text(.song), title: try text(.title), artist: try text(.artist),
+                seconds: try c.decode(Double.self, forKey: .seconds),
+                counted: try c.decode(Bool.self, forKey: .counted))
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "No change called \(other)")
+        }
     }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Key.self)
         try c.encode(seq, forKey: .seq)
+        try c.encode(at, forKey: .at)
+        switch kind {
+        case .like(let song):
+            try c.encode("like", forKey: .kind)
+            try c.encode(song, forKey: .song)
+        case .unlike(let song):
+            try c.encode("unlike", forKey: .kind)
+            try c.encode(song, forKey: .song)
+        case .newPlaylist(let id, let name):
+            try c.encode("newPlaylist", forKey: .kind)
+            try c.encode(id, forKey: .playlist)
+            try c.encode(name, forKey: .name)
+        case .add(let playlist, let song):
+            try c.encode("add", forKey: .kind)
+            try c.encode(playlist, forKey: .playlist)
+            try c.encode(song, forKey: .song)
+        case .remove(let playlist, let song):
+            try c.encode("remove", forKey: .kind)
+            try c.encode(playlist, forKey: .playlist)
+            try c.encode(song, forKey: .song)
+        case .heard(let song, let title, let artist, let seconds, let counted):
+            try c.encode("heard", forKey: .kind)
+            try c.encode(song, forKey: .song)
+            try c.encode(title, forKey: .title)
+            try c.encode(artist, forKey: .artist)
+            try c.encode(seconds, forKey: .seconds)
+            try c.encode(counted, forKey: .counted)
+        }
     }
 }
