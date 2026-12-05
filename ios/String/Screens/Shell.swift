@@ -110,7 +110,13 @@ struct Shell: View {
                     NowPlayingScreen(
                         library: library, now: now, liked: liked.contains(now.song.id),
                         close: { overlay = nil }, queue: { overlay = .queue },
-                        addToPlaylist: { overlay = .addToPlaylist(now.song) })
+                        addToPlaylist: { overlay = .addToPlaylist(now.song) },
+                        goToAlbum: {
+                            overlay = nil
+                            if stack.last != .album(now.song.albumKey) {
+                                stack.append(.album(now.song.albumKey))
+                            }
+                        })
                     if case .addToPlaylist(let song)? = overlay {
                         PlaylistPicker(library: library, song: song, close: { overlay = .nowPlaying })
                     }
