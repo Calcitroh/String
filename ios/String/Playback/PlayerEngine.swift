@@ -34,6 +34,8 @@ final class PlayerEngine {
     private(set) var now: NowPlaying?
     /// A song coming from the PC before it can play.
     private(set) var fetching: Song?
+    /// The phone's sound is running: only while something plays, so a paused String lets iOS put it to sleep.
+    private(set) var soundOn = false
 
     /// Waits for the song coming from the PC (the tests).
     func settled() async {

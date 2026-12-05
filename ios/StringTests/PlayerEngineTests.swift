@@ -112,6 +112,7 @@ final class PlayerEngineTests: XCTestCase {
         XCTAssertEqual(out.filter { $0 != 0 }.count, 0)
         XCTAssertEqual(player.note, "None of these songs are on this phone yet.")
         XCTAssertEqual(player.now?.playing, false)
+        XCTAssertFalse(player.soundOn, "nothing to play: the sound rests")
     }
 
     /// What came from the PC, as the fetch leaves it: s4's file once it has arrived whole.
@@ -176,6 +177,29 @@ final class PlayerEngineTests: XCTestCase {
         let out = heard(player, 100)
         XCTAssertEqual(out.filter { $0 != 0.75 }.count, 0)
         XCTAssertEqual(player.now?.position ?? -1, 600 / 48_000, accuracy: 1e-9)
+    }
+
+    /// A paused String lets the phone's sound rest, so iOS can put it to sleep in the background; playing starts it
+    /// again.
+    func test_pausingLetsTheSoundRest() {
+        let player = engine()
+        player.play(["s3"], from: 0, context: .album("A"))
+        _ = heard(player, 500)
+        XCTAssertTrue(player.soundOn, "the sound runs while a song plays")
+        player.toggle()
+        XCTAssertFalse(player.soundOn, "paused, the sound rests")
+        player.toggle()
+        XCTAssertTrue(player.soundOn, "playing again starts it")
+        XCTAssertEqual(heard(player, 100).filter { $0 != 0.75 }.count, 0)
+    }
+
+    /// When the list ends, the sound rests too.
+    func test_theListEndingLetsTheSoundRest() {
+        let player = engine()
+        player.play(["s1"], from: 0, context: .album("A"))
+        _ = heard(player, 3_000)
+        XCTAssertEqual(player.now?.playing, false)
+        XCTAssertFalse(player.soundOn)
     }
 
     func test_seekingMovesWithinTheSong() {
