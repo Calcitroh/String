@@ -1,18 +1,37 @@
 import SwiftUI
 
-/// The queue: what plays now, then what comes up next (the rest of the album, then a playlist), as the PC's queue
-/// drawer lists it.
+/// The queue: what plays now, then Up next (what the player will really play, as the PC's queue drawer lists it) or
+/// Recent (what this phone played lately; a tap plays from there).
 struct QueueScreen: View {
     let library: Library
     let now: NowPlaying
     let liked: Set<String>
+    /// What this phone played lately, newest first.
+    var recent: [Song] = []
     var close: () -> Void = {}
+    @Environment(PlayerEngine.self) private var player: PlayerEngine?
+    @State private var showing = Tab.next
 
+    private enum Tab {
+        case next, recent
+    }
+
+    /// The most Up next shows: a shuffled library can queue thousands.
+    private static let most = 200
+
+    /// The songs after the one playing, as the player will play them; for the mockup, the rest of its album.
     private var upNext: [Song] {
-        let album = library.album(now.song.albumKey)?.songs ?? []
-        let after = album.drop(while: { $0 != now.song.id }).dropFirst()
-        let more = library.playlists.first?.songs ?? []
-        return (Array(after) + more).compactMap { library.song($0) }
+        guard let player else {
+            let album = library.album(now.song.albumKey)?.songs ?? []
+            return album.drop(while: { $0 != now.song.id }).dropFirst().compactMap { library.song($0) }
+        }
+        guard let queue = player.queue else { return [] }
+        let songs = queue.songs.dropFirst(queue.index + 1).prefix(Self.most).compactMap { library.song($0) }
+        // At a list's end, what String plays after it.
+        if songs.isEmpty, let next = queue.upNext(in: library).flatMap({ library.song($0) }), next.id != now.song.id {
+            return [next]
+        }
+        return songs
     }
 
     var body: some View {
@@ -29,33 +48,48 @@ struct QueueScreen: View {
                 HeadingText("Queue", size: 22)
                     .padding(.bottom, 12)
                 HStack(spacing: 20) {
-                    HeadingText("Up next", size: 12)
-                        .padding(.vertical, 10)
-                        .overlay(alignment: .bottom) {
-                            Rectangle()
-                                .fill(library.tint.rgba.color)
-                                .frame(height: 1.5)
-                                .shadow(color: library.tint.rgba.color.opacity(0.6), radius: 4)
-                        }
-                    HeadingText("Recent", size: 12, color: Palette.muted)
-                        .padding(.vertical, 10)
+                    tab("Up next", .next)
+                    tab("Recent", .recent)
                 }
                 Rule(color: Palette.hair)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         HeadingText("Now playing", size: 11, color: Palette.faint)
                             .padding(.top, 16)
                             .padding(.bottom, 4)
                         SongRow(
                             song: now.song, lead: .cover, liked: liked.contains(now.song.id), current: true,
                             tint: library.tint, coverTint: coverTint)
-                        SectionHeading("Up next", count: "\(next.count)")
-                            .padding(.top, 18)
-                            .padding(.bottom, 4)
-                        ForEach(Array(next.enumerated()), id: \.offset) { _, song in
-                            SongRow(
-                                song: song, lead: .cover, liked: liked.contains(song.id), tint: library.tint,
-                                coverTint: coverTint)
+                        switch showing {
+                        case .next:
+                            if player?.repeatMode == .one {
+                                Words("Repeat One is on: this song plays again when it ends.")
+                            }
+                            HeadingText("Then", size: 11, color: Palette.faint)
+                                .padding(.top, 18)
+                                .padding(.bottom, 4)
+                            if next.isEmpty {
+                                Words("Nothing after this song.")
+                            }
+                            ForEach(Array(next.enumerated()), id: \.offset) { _, song in
+                                SongRow(
+                                    song: song, lead: .cover, liked: liked.contains(song.id), tint: library.tint,
+                                    coverTint: coverTint)
+                            }
+                        case .recent:
+                            HeadingText("Played lately", size: 11, color: Palette.faint)
+                                .padding(.top, 18)
+                                .padding(.bottom, 4)
+                            if recent.isEmpty {
+                                Words("Songs you play on this phone show here.")
+                            }
+                            let ids = recent.map(\.id)
+                            ForEach(Array(recent.enumerated()), id: \.element.id) { i, song in
+                                SongRow(
+                                    song: song, lead: .cover, liked: liked.contains(song.id), tint: library.tint,
+                                    coverTint: coverTint)
+                                .plays(ids, from: i, context: .songs)
+                            }
                         }
                     }
                     .padding(.bottom, 20)
@@ -64,5 +98,42 @@ struct QueueScreen: View {
             }
             .padding(.horizontal, 18)
         }
+    }
+
+    private func tab(_ title: String, _ which: Tab) -> some View {
+        let on = showing == which
+        return Button {
+            showing = which
+        } label: {
+            HeadingText(title, size: 12, color: on ? Palette.text : Palette.muted)
+                .padding(.vertical, 10)
+                .overlay(alignment: .bottom) {
+                    if on {
+                        Rectangle()
+                            .fill(library.tint.rgba.color)
+                            .frame(height: 1.5)
+                            .shadow(color: library.tint.rgba.color.opacity(0.6), radius: 4)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// A quiet sentence in the queue.
+private struct Words: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text)
+            .font(Typeface.ui(14))
+            .foregroundStyle(Palette.muted.color)
+            .padding(.vertical, 8)
     }
 }

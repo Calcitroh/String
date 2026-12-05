@@ -12,6 +12,8 @@ struct HomeScreen: View {
     var open: (Place) -> Void = { _ in }
     /// Asks for a new playlist's name (the shell's prompt).
     var newPlaylist: () -> Void = {}
+    /// Opens Library's Liked songs.
+    var openLiked: () -> Void = {}
     @Environment(PlayerEngine.self) private var player: PlayerEngine?
 
     private var coverTint: Tint? {
@@ -114,21 +116,29 @@ struct HomeScreen: View {
                     .offset(x: 8, y: -6)
                 }
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                    Shortcut(title: "Shuffle everything") {
-                        Image(systemName: "shuffle")
-                            .font(.system(size: 17, weight: .medium))
-                            .foregroundStyle(Palette.secondary.color)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(Palette.raised.color)
+                    Button {
+                        player?.playShuffled(library.songs.map(\.id), context: .songs)
+                    } label: {
+                        Shortcut(title: "Shuffle everything") {
+                            Image(systemName: "shuffle")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(Palette.secondary.color)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .background(Palette.raised.color)
+                        }
                     }
-                    Shortcut(title: "Liked songs") {
-                        Image(systemName: "heart.fill")
-                            .font(.system(size: 16))
-                            .foregroundStyle(Palette.text.color)
-                            .shadow(color: .white.opacity(0.35), radius: 6)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(Palette.panel2.color)
+                    .buttonStyle(.plain)
+                    Button(action: openLiked) {
+                        Shortcut(title: "Liked songs") {
+                            Image(systemName: "heart.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(Palette.text.color)
+                                .shadow(color: .white.opacity(0.35), radius: 6)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .background(Palette.panel2.color)
+                        }
                     }
+                    .buttonStyle(.plain)
                     ForEach(tiles) { tile in
                         switch tile {
                         case .playlist(let playlist):

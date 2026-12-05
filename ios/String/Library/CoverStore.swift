@@ -117,7 +117,8 @@ private actor CoverFiles {
                 guard !Task.isCancelled else { throw NavidromeError.cancelled }
                 guard Covers.thumbnail(file: incoming, pixels: 1) != nil else { continue }
                 return try keep(incoming, for: album)
-            } catch .failed(70, _) {
+            } catch .failed(let code, _) where code == 70 {
+                // Navidrome doesn't know this song (yet): not a sign the album has no picture.
                 allAbsent = false
             }
         }

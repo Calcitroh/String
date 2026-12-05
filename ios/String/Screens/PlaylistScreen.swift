@@ -5,7 +5,8 @@ import SwiftUI
 struct PlaylistScreen: View {
     let library: Library
     let playlist: Playlist
-    let now: NowPlaying?
+    /// The song playing, by id: the page redraws only when the song changes, not as it plays on.
+    let playing: String?
     let liked: Set<String>
     var back: () -> Void = {}
 
@@ -48,7 +49,7 @@ struct PlaylistScreen: View {
                 .padding(.top, 6)
                 ForEach(Array(songs.enumerated()), id: \.offset) { i, song in
                     SongRow(
-                        song: song, lead: .cover, liked: liked.contains(song.id), current: song == now?.song,
+                        song: song, lead: .cover, liked: liked.contains(song.id), current: song.id == playing,
                         tint: library.tint, coverTint: coverTint)
                     .plays(ids, from: i, context: .playlist(playlist.id))
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {

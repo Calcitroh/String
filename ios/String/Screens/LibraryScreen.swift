@@ -116,22 +116,28 @@ struct LibraryScreen: View {
         case .artists:
             LazyVStack(alignment: .leading, spacing: 4) {
                 ForEach(library.artists, id: \.key) { artist in
-                    HStack(spacing: 14) {
-                        CoverView(seed: artist.key, tint: coverTint)
-                            .frame(width: 48, height: 48)
-                            .clipShape(Circle())
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(artist.name)
-                                .font(Typeface.ui(15, .medium))
-                                .foregroundStyle(Palette.text.color)
-                                .lineLimit(1)
-                            Text(songCount(artist.songs.count))
-                                .font(Typeface.mono(11))
-                                .foregroundStyle(Palette.faint.color)
+                    Button {
+                        open(.artist(artist.key))
+                    } label: {
+                        HStack(spacing: 14) {
+                            CoverView(seed: artist.key, tint: coverTint)
+                                .frame(width: 48, height: 48)
+                                .clipShape(Circle())
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(artist.name)
+                                    .font(Typeface.ui(15, .medium))
+                                    .foregroundStyle(Palette.text.color)
+                                    .lineLimit(1)
+                                Text(songCount(artist.songs.count))
+                                    .font(Typeface.mono(11))
+                                    .foregroundStyle(Palette.faint.color)
+                            }
+                            Spacer()
                         }
-                        Spacer()
+                        .padding(.vertical, 5)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.vertical, 5)
+                    .buttonStyle(.plain)
                 }
             }
         case .songs:

@@ -7,18 +7,18 @@ struct SearchScreen: View {
     /// Why there's nothing to search yet, while the library is empty.
     let emptyLine: String?
     var open: (Place) -> Void = { _ in }
-    @State private var query: String
+    /// What's typed, kept by the shell: opening a result and coming Back finds it still there.
+    @Binding var query: String
 
-    /// `start` is what the field holds at first: empty, or a word for the mockup.
     init(
-        library: Library, liked: Set<String>, start: String = "", emptyLine: String? = nil,
+        library: Library, liked: Set<String>, query: Binding<String>, emptyLine: String? = nil,
         open: @escaping (Place) -> Void = { _ in }
     ) {
         self.library = library
         self.liked = liked
         self.emptyLine = emptyLine
         self.open = open
-        _query = State(initialValue: start)
+        _query = query
     }
 
     var body: some View {
@@ -109,9 +109,27 @@ struct SearchScreen: View {
                         VStack(alignment: .leading, spacing: 10) {
                             SectionHeading("Artists", count: "\(artists.count)")
                             ForEach(artists, id: \.key) { artist in
-                                Text(artist.name)
-                                    .font(Typeface.ui(15, .medium))
-                                    .foregroundStyle(Palette.text.color)
+                                Button {
+                                    open(.artist(artist.key))
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        CoverView(seed: artist.key, tint: coverTint)
+                                            .frame(width: 42, height: 42)
+                                            .clipShape(Circle())
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(artist.name)
+                                                .font(Typeface.ui(15, .medium))
+                                                .foregroundStyle(Palette.text.color)
+                                                .lineLimit(1)
+                                            Text(songCount(artist.songs.count))
+                                                .font(Typeface.mono(11))
+                                                .foregroundStyle(Palette.faint.color)
+                                        }
+                                        Spacer()
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                     }
