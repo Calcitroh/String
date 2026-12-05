@@ -82,7 +82,14 @@ struct NowPlayingScreen: View {
                     .padding(.horizontal, 24)
                     .padding(.top, 8)
                 HStack(spacing: 0) {
-                    GlyphButton(symbol: "shuffle", size: 17, color: Palette.muted, label: "Shuffle")
+                    let shuffled = player?.shuffled == true
+                    let repeatMode = player?.repeatMode ?? .off
+                    GlyphButton(
+                        symbol: "shuffle", size: 17, color: shuffled ? Palette.text : Palette.muted, label: "Shuffle"
+                    ) {
+                        player?.toggleShuffle()
+                    }
+                    .accessibilityValue(shuffled ? "On" : "Off")
                     Spacer()
                     GlyphButton(symbol: "backward.end.fill", size: 21, color: Palette.text, label: "Previous") {
                         player?.previous()
@@ -94,7 +101,13 @@ struct NowPlayingScreen: View {
                         player?.next()
                     }
                     Spacer()
-                    GlyphButton(symbol: "repeat", size: 17, color: Palette.muted, label: "Repeat")
+                    GlyphButton(
+                        symbol: repeatMode == .one ? "repeat.1" : "repeat", size: 17,
+                        color: repeatMode == .off ? Palette.muted : Palette.text, label: "Repeat"
+                    ) {
+                        player?.cycleRepeat()
+                    }
+                    .accessibilityValue(repeatMode.rawValue.capitalized)
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 10)

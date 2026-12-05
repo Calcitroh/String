@@ -27,7 +27,9 @@ struct PlaylistScreen: View {
                             ? "No songs yet"
                             : "\(songCount(songs.count)) · \(length(total, short: false))",
                         tint: library.tint, canPlay: !songs.isEmpty,
-                        play: { player?.play(songs.map(\.id), from: 0, context: .playlist(playlist.id)) }
+                        play: { player?.play(songs.map(\.id), from: 0, context: .playlist(playlist.id)) },
+                        shuffled: player?.shuffled == true && player?.queue?.context == .playlist(playlist.id),
+                        shuffle: { player?.playShuffled(songs.map(\.id), context: .playlist(playlist.id)) }
                     ) {
                         PlaylistCover(playlist: playlist, library: library)
                     }
