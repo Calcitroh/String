@@ -125,7 +125,7 @@ struct Shell: View {
                 case .queue?:
                     QueueScreen(library: library, now: now, liked: liked, close: { overlay = nil })
                 case .lyrics?:
-                    LyricsScreen(song: now.song, hub: hub, stillPosition: given?.position ?? 0,
+                    LyricsScreen(song: now.song, hub: hub, stillPosition: given?.position ?? 0, coverTint: coverTint,
                                  close: { overlay = .nowPlaying })
                         .id(now.song.id)
                 case nil:

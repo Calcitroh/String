@@ -14,6 +14,8 @@ struct LyricsScreen: View {
     let song: Song
     let hub: LibraryStore?
     let stillPosition: Double
+    /// The covers' tint, as on Now Playing: nil when covers show in their own colours.
+    var coverTint: Tint?
     let close: () -> Void
     @Environment(\.scenePhase) private var phase
     @State private var answer: SongLyrics?
@@ -44,7 +46,7 @@ struct LyricsScreen: View {
             }
             .padding(.horizontal, 8)
             HStack(spacing: 18) {
-                Record(seed: song.albumKey, tint: .mono)
+                LyricsRecord(seed: song.albumKey, tint: coverTint)
                     .frame(width: 78, height: 78)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
@@ -113,6 +115,18 @@ struct LyricsScreen: View {
             default: problem = away
             }
         }
+    }
+}
+
+/// Now Playing's record, smaller, still turning while the song plays: it reads only whether the player plays, never
+/// its position, so it doesn't redraw four times a second.
+private struct LyricsRecord: View {
+    let seed: String
+    let tint: Tint?
+    @Environment(PlayerEngine.self) private var player: PlayerEngine?
+
+    var body: some View {
+        Record(seed: seed, tint: tint, turning: player?.playing == true)
     }
 }
 
