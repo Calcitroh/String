@@ -1,12 +1,19 @@
-# A test String for a PC, with the phone link, built on GitHub's Windows machines so a person's own PC stays free.
-# Started by hand (gh workflow run pc-build.yml --ref iphone) or when this file changes. No secrets. The download is
-# String.exe alone, kept for 7 days: a loose copy that is never installed, so it never updates itself.
+# A String for a PC, with the phone link, built on GitHub's Windows machines so a person's own PC stays free.
+# Started by hand (gh workflow run pc-build.yml --ref iphone [-f profile=release]) or when this file changes. No
+# secrets. The download is String.exe alone, kept for 7 days: a loose copy that is never installed, so it never
+# updates itself. `dist` (the default) is the build to use day to day; `release` builds sooner.
 name: PC test build
 on:
   push:
     branches: [iphone]
     paths: ['.github/workflows/pc-build.yml']
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Cargo profile (dist or release)
+        default: dist
+        type: choice
+        options: [dist, release]
 permissions:
   contents: read
 concurrency:
@@ -36,10 +43,10 @@ jobs:
             native-${{ runner.os }}-
       # The toolchain file pins stable MSVC; rustup installs it on first use.
       - run: rustup show
-      - run: cargo build --release -p string-app
+      - run: cargo build --profile ${{ inputs.profile || 'dist' }} -p string-app
       - uses: actions/upload-artifact@v4
         with:
-          name: String-pc-test-${{ github.run_number }}
-          path: native/target/release/String.exe
+          name: String-pc-${{ inputs.profile || 'dist' }}-${{ github.run_number }}
+          path: native/target/${{ inputs.profile || 'dist' }}/String.exe
           retention-days: 7
           if-no-files-found: error
