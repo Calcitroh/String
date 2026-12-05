@@ -94,16 +94,18 @@ struct PlayQueue: Equatable, Sendable {
     }
 
     @discardableResult
-    mutating func previous(at position: Double) -> Back {
+    mutating func previous(at position: Double, playable: (String) -> Bool = { _ in true }) -> Back {
         guard position <= 3.5 else { return .restart }
-        if index > 0 {
-            index -= 1
-        } else if repeatMode == .all, !songs.isEmpty {
-            index = end(of: listIndex) - 1
-        } else {
-            return .restart
+        if let previous = (0..<index).reversed().first(where: { playable(songs[$0]) }) {
+            index = previous
+            return .previous
         }
-        return .previous
+        if repeatMode == .all,
+            let wrap = (index..<end(of: listIndex)).reversed().first(where: { playable(songs[$0]) }) {
+            index = wrap
+            return .previous
+        }
+        return .restart
     }
 
     @discardableResult

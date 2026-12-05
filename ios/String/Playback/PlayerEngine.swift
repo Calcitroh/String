@@ -1,6 +1,8 @@
 @preconcurrency import AVFoundation
 import MediaPlayer
 import Observation
+import UIKit
+import Darwin
 
 /// Something the player reads sound from: a song through String's decoder, or a made-up tone in the tests.
 protocol SoundSource: AnyObject {
@@ -13,7 +15,7 @@ protocol SoundSource: AnyObject {
 
 extension SongDecoder: SoundSource {}
 
-/// The phone's player: one AVAudioEngine with one player node at 48 kHz stereo, kept about two seconds ahead, with the
+/// The phone's player: one AVAudioEngine with one player node at 48 kHz stereo, with the
 /// next song's first buffers scheduled right after the current one's last, so songs join sample for sample. A song
 /// that won't open or isn't on the phone is skipped with a quiet note. What is heard of each song is reported for
 /// String's Stats.
@@ -50,18 +52,29 @@ final class PlayerEngine {
 
     /// Waits for the song coming from the PC (the tests).
     func settled() async {
-        await fetchTask?.value
+        while let task = fetchTask { await task.value }
     }
 
     private let library: @MainActor () -> Library
     private let file: @MainActor (Song) -> URL?
     private let open: @MainActor (URL) throws -> SoundSource
     /// Brings a song not yet on the phone from the PC, whole; nil plays only what's here (the mockups, some tests).
-    private let fetch: (@MainActor (Song) async -> Bool)?
+    private let fetch: (@MainActor (Song) async -> PlaybackFetchResult)?
     @ObservationIgnored private var fetchTask: Task<Void, Never>?
     /// Songs the PC didn't send since the last list started: skipped, not asked for again.
     @ObservationIgnored private var unsent: Set<String> = []
+    @ObservationIgnored private var fetchPause: String?
+    @ObservationIgnored private var unreadable: Set<String> = []
+    private let wallTime: @MainActor () -> Date
     private let output: Output
+    @ObservationIgnored private var background = false
+    @ObservationIgnored private var setIOPreference = false
+    @ObservationIgnored private var spectrum: PlaybackSpectrum?
+    var measuredFrameCount: Int { spectrum?.measurements.count ?? 0 }
+    /// While true, read-ahead also measures the bands while Now Playing is in the foreground.
+    var wantsBands = false {
+        didSet { if wantsBands != oldValue { refreshSpectrum() } }
+    }
     private let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
     @ObservationIgnored private var schedule = Schedule()
@@ -90,7 +103,8 @@ final class PlayerEngine {
 
     static let rate = SongDecoder.rate
     /// How far ahead the player is kept, and the size of each buffer.
-    private static let ahead: Int64 = 96_000
+    private var ahead: Int64 { background ? 960_000 : 96_000 }
+    private var refillInterval: TimeInterval { background ? 4 : 0.25 }
     private static let piece: AVAudioFrameCount = 12_000
 
     /// Says what was heard, for String's Stats on the PC: the play, when it started, and whether it has ended.
@@ -100,10 +114,11 @@ final class PlayerEngine {
     private struct Hearing {
         let number: Int
         let song: Song
-        let started: Date
+        var started: Date
         var frames: Int64 = 0
         var reported: Int64 = 0
         var counted = false
+        var countedEarlier = false
     }
     @ObservationIgnored private var hearing: Hearing?
     /// How far `played` has been counted into the plays.
@@ -114,9 +129,9 @@ final class PlayerEngine {
     init(
         library: @escaping @MainActor () -> Library, file: @escaping @MainActor (Song) -> URL?,
         open: @escaping @MainActor (URL) throws -> SoundSource = { try SongDecoder(url: $0) },
-        fetch: (@MainActor (Song) async -> Bool)? = nil,
+        fetch: (@MainActor (Song) async -> PlaybackFetchResult)? = nil,
         heard: (@MainActor (Change.Kind, Date, Bool) -> Void)? = nil, output: Output = .device,
-        defaults: UserDefaults? = nil
+        defaults: UserDefaults? = nil, wallTime: @escaping @MainActor () -> Date = { Date() }
     ) {
         let settings = defaults ?? (output == .device ? UserDefaults.standard : nil)
         self.defaults = settings
@@ -128,6 +143,7 @@ final class PlayerEngine {
         self.fetch = fetch
         report = heard
         self.output = output
+        self.wallTime = wallTime
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: SongDecoder.format)
         if output == .offline {
@@ -136,6 +152,16 @@ final class PlayerEngine {
         } else {
             listen()
         }
+    }
+
+    convenience init(
+        library: @escaping @MainActor () -> Library, file: @escaping @MainActor (Song) -> URL?,
+        fetch: @escaping @MainActor (Song) async -> Bool,
+        heard: (@MainActor (Change.Kind, Date, Bool) -> Void)? = nil
+    ) {
+        self.init(library: library, file: file, fetch: { song -> PlaybackFetchResult in
+            await fetch(song) ? .ready : .unavailable
+        }, heard: heard)
     }
 
     /// Hears iOS's calls, route changes and the engine's own restarts, and answers the lock screen, Control Center
@@ -171,9 +197,16 @@ final class PlayerEngine {
                     self?.resumeAfterChange()
                 }
             })
+        background = UIApplication.shared.applicationState == .background
+        for (notification, value) in [(UIApplication.didEnterBackgroundNotification, true),
+                                      (UIApplication.willEnterForegroundNotification, false)] {
+            watchers.append(center.addObserver(forName: notification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setBackground(value) }
+            })
+        }
         let remote = MPRemoteCommandCenter.shared()
         // A drag on the lock screen's time bar sends a place: only that number goes on to the player, not iOS's event.
-        let commands: [(MPRemoteCommand, @MainActor (PlayerEngine, Double?) -> Void)] = [
+        let commands: [(MPRemoteCommand, @MainActor @Sendable (PlayerEngine, Double?) -> Void)] = [
             (remote.playCommand, { player, _ in player.resume() }),
             (remote.pauseCommand, { player, _ in player.pause() }),
             (remote.togglePlayPauseCommand, { player, _ in player.toggle() }),
@@ -187,9 +220,9 @@ final class PlayerEngine {
         ]
         for (command, action) in commands {
             command.isEnabled = true
-            command.addTarget { [weak self] event in
+            command.addTarget { @Sendable [weak self] event in
                 let at = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime
-                MainActor.assumeIsolated {
+                Task { @MainActor [weak self] in
                     if let self {
                         action(self, at)
                     }
@@ -215,7 +248,9 @@ final class PlayerEngine {
     }
 
     private func resumeAfterChange() {
-        if playing {
+        if playing && soundOn {
+            follow()
+            endInterval()
             restartHere()
         }
     }
@@ -245,6 +280,8 @@ final class PlayerEngine {
         guard !songs.isEmpty else { return }
         note = nil
         unsent = []
+        fetchPause = nil
+        unreadable = []
         playing = true
         let queue = PlayQueue(songs: songs, from: from, context: context, shuffled: shuffled, repeatMode: repeatMode)
         restart(newPlay(queue), frame: 0)
@@ -321,6 +358,7 @@ final class PlayerEngine {
         skippedBefore = []
         dry = false
         topUp()
+        if playing && !soundOn && schedule.end > played { play() }
         follow()
     }
 
@@ -348,13 +386,18 @@ final class PlayerEngine {
                 restart(newPlay(current.queue), frame: 0)
                 return
             }
+            if fetching != nil && played >= schedule.end {
+                follow()
+                return
+            }
             if output == .device && !engine.isRunning {
                 restartHere()
                 return
             }
             play()
         } else {
-            node.pause()
+            follow(at: pauseClock())
+            endInterval()
             rest()
         }
         follow()
@@ -367,10 +410,16 @@ final class PlayerEngine {
     }
 
     func previous() {
-        follow()
+        let clock = played
+        follow(at: clock)
         guard let current else { return }
         var queue = current.queue
-        let back = queue.previous(at: now?.position ?? 0)
+        let position = Double(schedule.position(at: clock)?.frame ?? feedFrom) / Self.rate
+        let lib = library()
+        let back = queue.previous(at: position) { id in
+            guard !unreadable.contains(id), let song = lib.song(id) else { return false }
+            return file(song) != nil
+        }
         restart(back == .previous ? newPlay(queue) : current, frame: 0)
     }
 
@@ -382,25 +431,25 @@ final class PlayerEngine {
     }
 
     /// Renders `frames` frames as the speaker would hear them (offline output only, for the tests).
-    func render(_ frames: Int) -> AVAudioPCMBuffer {
+    func render(_ frames: Int, servicingRefills: Bool = true) -> AVAudioPCMBuffer {
         let format = SongDecoder.format
         let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames))!
         let slice = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: engine.manualRenderingMaximumFrameCount)!
         var done = 0
         while done < frames {
-            tick()
+            if servicingRefills { tick() }
             let n = min(frames - done, Int(engine.manualRenderingMaximumFrameCount))
             _ = try? engine.renderOffline(AVAudioFrameCount(n), to: slice)
             for channel in 0..<2 {
                 (out.floatChannelData![channel] + done).update(from: slice.floatChannelData![channel], count: n)
             }
-            if playing {
+            if playing && soundOn {
                 heard += Int64(n)
             }
             done += n
         }
         out.frameLength = AVAudioFrameCount(frames)
-        tick()
+        if servicingRefills { tick() }
         return out
     }
 
@@ -413,8 +462,7 @@ final class PlayerEngine {
         let tail = clock.map { remainingBuffers(of: play.number, from: $0) } ?? []
         let reader = feeding
         node.stop()
-        schedule = Schedule()
-        audio = []
+        resetTimeline()
         buffered = []
         skippedBefore = []
         current = play
@@ -422,9 +470,6 @@ final class PlayerEngine {
         pending = play
         feedFrom = frame
         dry = false
-        heard = 0
-        lastPlayed = 0
-        tallied = 0
         if !tail.isEmpty {
             buffered = [play]
             pending = nil
@@ -475,31 +520,122 @@ final class PlayerEngine {
         let at = schedule.end
         node.scheduleBuffer(buffer, at: AVAudioTime(sampleTime: at, atRate: Self.rate))
         audio.append((at, buffer))
+        measure(buffer, at: at)
         schedule.add(play: play, from: from, frames: Int(buffer.frameLength))
+    }
+
+    private func refreshSpectrum() {
+        spectrum = wantsBands && !background ? PlaybackSpectrum() : nil
+        if spectrum != nil {
+            for (at, buffer) in audio { measure(buffer, at: at) }
+        }
+    }
+
+    private func measure(_ buffer: AVAudioPCMBuffer, at frame: Int64) {
+        guard let spectrum, let channels = buffer.floatChannelData else { return }
+        let n = Int(buffer.frameLength)
+        spectrum.feed(
+            left: UnsafeBufferPointer(start: channels[0], count: n),
+            right: UnsafeBufferPointer(start: channels[1], count: n), at: frame)
+    }
+
+    private var presentationDelay: TimeInterval {
+        output == .device ? node.outputPresentationLatency : 0
+    }
+
+    /// Date is the estimated presentation time of the first interval. Later measurements are 1/24 s apart.
+    /// A caller may receive fewer than requested at the end of the measured audio.
+    func bands(ahead count: Int) -> (start: Date, frames: [[Float]]) {
+        let date = wallTime()
+        guard count > 0, let spectrum, playing, soundOn else { return (date, []) }
+        var frame = played
+        var at = date
+        if output == .device, let render = node.lastRenderTime, render.isHostTimeValid,
+            let time = node.playerTime(forNodeTime: render) {
+            frame = time.sampleTime
+            let offset = AVAudioTime.seconds(forHostTime: render.hostTime)
+                - AVAudioTime.seconds(forHostTime: mach_absolute_time())
+            at = date.addingTimeInterval(offset + presentationDelay)
+        }
+        let audible = frame + Int64(date.timeIntervalSince(at) * Self.rate)
+        guard audible < schedule.end else { return (date, []) }
+        let measured = spectrum.read(at: max(0, audible), count: count)
+        return (at.addingTimeInterval(Double(measured.at - frame) / Self.rate), measured.frames)
     }
 
     /// Starts the node, once the sound can start; when it can't, the player stays paused and says so.
     private func play() {
+        guard played < schedule.end else {
+            restWhenDrained()
+            return
+        }
         guard startOutput() else {
             playing = false
             note = "The phone couldn't start the sound. Try again in a moment."
             return
         }
         node.play()
+        restWhenDrained()
     }
 
-    /// Keeps the player about two seconds ahead and `now` up to date.
+    func setBackground(_ value: Bool) {
+        guard background != value else { return }
+        background = value
+        refreshSpectrum()
+        if soundOn && output == .device { installTimer() }
+        if playing && soundOn { tick() } else { follow() }
+    }
+
     private func tick() {
         topUp()
         follow()
-        schedule.forget(before: played - Self.ahead)
-        if dry, feeding == nil, playing, played >= schedule.end {
-            playing = false
-            node.pause()
-            rest()
-            follow()
-            endHearing()
+        schedule.forget(before: played - ahead)
+        restWhenDrained()
+    }
+
+    private func restWhenDrained() {
+        guard playing, dry || fetching != nil else { return }
+        let remaining = schedule.end - played
+        if remaining > 0 {
+            // In the background the regular wake can be several seconds after the last audible frame.
+            if let timer {
+                let end = Date(timeIntervalSinceNow: Double(remaining) / Self.rate)
+                if end < timer.fireDate {
+                    timer.tolerance = 0
+                    timer.fireDate = end
+                }
+            }
+            return
         }
+        follow(at: pauseClock())
+        if dry {
+            playing = false
+            endHearing()
+        } else {
+            endInterval()
+        }
+        rest()
+        follow()
+    }
+
+    /// A refill delayed beyond its last sample must start a fresh node timeline at the decoder's next frame.
+    /// The cursor, decoder and pending fetch survive. Silence on the old clock is never credited to a song.
+    private func recoverClockIfLate() -> Bool {
+        guard playing, soundOn, schedule.end > 0, played > schedule.end else { return false }
+        follow(at: pauseClock())
+        endInterval()
+        node.stop()
+        resetTimeline()
+        return true
+    }
+
+    private func resetTimeline() {
+        schedule = Schedule()
+        audio = []
+        heard = 0
+        lastPlayed = 0
+        tallied = 0
+        spectrum?.reset()
     }
 
     /// Counts what was heard since the last look into the plays, song by song: a new song ends the play before it.
@@ -507,7 +643,7 @@ final class PlayerEngine {
         guard to > tallied else {
             return
         }
-        var started = Date(timeIntervalSinceNow: -Double(to - tallied) / Self.rate)
+        var started = wallTime().addingTimeInterval(-Double(to - tallied) / Self.rate)
         for piece in schedule.heard(from: tallied, to: to) {
             hear(number: piece.play, started: started, frames: piece.frames, reached: piece.reached)
             started.addTimeInterval(Double(piece.frames) / Self.rate)
@@ -530,6 +666,7 @@ final class PlayerEngine {
         guard var hearing else {
             return
         }
+        if hearing.frames == 0 { hearing.started = started }
         hearing.frames += frames
         // String's rule: a play counts once the song is past half its length, or 30 seconds.
         let half = hearing.song.duration > 0 ? hearing.song.duration / 2 : 30
@@ -551,13 +688,24 @@ final class PlayerEngine {
         report?(
             .heard(
                 song: song.id, title: song.title, artist: song.artist, seconds: Double(hearing.frames) / Self.rate,
-                counted: hearing.counted),
+                counted: hearing.counted && !hearing.countedEarlier),
             hearing.started, ended)
+    }
+
+    /// ChangeLog can represent a continuous interval with one start date. Close it before a pause, carrying the
+    /// count across to the next interval so a single traversal can increment the PC play count only once.
+    private func endInterval() {
+        guard var interval = hearing, interval.frames > 0 else { return }
+        say(interval, ended: true)
+        interval.countedEarlier = interval.countedEarlier || interval.counted
+        interval.frames = 0
+        interval.reported = 0
+        hearing = interval
     }
 
     /// The play ends: the song changed, the list ended or a new one started.
     private func endHearing() {
-        if let hearing {
+        if let hearing, hearing.frames > 0 {
             say(hearing, ended: true)
         }
         hearing = nil
@@ -584,11 +732,12 @@ final class PlayerEngine {
     }
 
     private func topUp() {
-        guard let current else { return }
+        guard let current, !dry, schedule.end - played < ahead else { return }
         let lib = library()
+        var rebased = false
         let limit = lib.songs.count + current.queue.songs.count
         var skipped = 0
-        while !dry, schedule.end - played < Self.ahead {
+        while !dry, schedule.end - played < ahead {
             if feeding == nil {
                 if pending == nil, var cursor = buffered.last?.queue, cursor.next(in: lib) {
                     pending = newPlay(cursor)
@@ -601,7 +750,6 @@ final class PlayerEngine {
                     break
                 }
                 if let id = candidate.queue.current, let song = lib.song(id), let source = source(for: song) {
-                    if feedFrom > 0 { _ = source.seek(to: feedFrom) }
                     feeding = (candidate, source, feedFrom)
                     pending = nil
                 } else if fetching != nil {
@@ -616,6 +764,7 @@ final class PlayerEngine {
                 let buffer = AVAudioPCMBuffer(pcmFormat: SongDecoder.format, frameCapacity: Self.piece)!
                 let n = source.read(into: buffer)
                 if n > 0 {
+                    if recoverClockIfLate() { rebased = true }
                     if buffered.last?.number != play.number {
                         var entry = play
                         entry.skippedBefore = skippedBefore
@@ -627,6 +776,7 @@ final class PlayerEngine {
                     skipped = 0
                 } else if buffered.last?.number != play.number {
                     // An empty or unreadable stream must not repeat forever without scheduling a frame.
+                    if at == 0, let id = play.queue.current { unreadable.insert(id) }
                     skip(play, in: lib)
                     skipped += 1
                 }
@@ -636,10 +786,12 @@ final class PlayerEngine {
                 }
             }
             if skipped > limit {
-                note = "None of these songs are on this phone yet."
+                let why = unreadable.isEmpty ? "None of these songs are on this phone yet." : "None of these songs could be played."
+                note = fetchPause ?? why
                 dry = true
             }
         }
+        if rebased { node.play() }
     }
 
     private func skip(_ play: Play, in library: Library) {
@@ -656,22 +808,40 @@ final class PlayerEngine {
         fetching = nil
     }
 
+    private func skippedNote(_ song: Song) -> String {
+        "Skipped \(song.title): it isn't on this phone and your PC couldn't send it."
+    }
+
     /// Wait for a missing file if the PC can supply it. Files that cannot be supplied or opened are skipped.
     private func source(for song: Song) -> SoundSource? {
         guard let url = file(song) else {
-            if fetch != nil, !unsent.contains(song.id) {
+            if let fetchPause {
+                note = fetchPause
+            } else if fetch != nil, song.navidrome != nil, !unsent.contains(song.id) {
                 if fetching?.id != song.id { startFetch(song) }
             } else {
-                note = unsent.contains(song.id)
-                    ? "\(song.title) isn't on this phone yet, and your PC didn't send it."
-                    : "\(song.title) isn't on this phone yet, so it was skipped."
+                note = skippedNote(song)
             }
             return nil
         }
-        guard let source = try? open(url) else {
+        guard var source = try? open(url) else {
+            unreadable.insert(song.id)
             note = "Couldn't play \(song.title), so it was skipped."
             return nil
         }
+        if source.frames > 0 { feedFrom = min(feedFrom, source.frames) }
+        if feedFrom > 0, !source.seek(to: feedFrom) {
+            // A failed seek may have moved the decoder. Only a newly opened stream confirms frame zero.
+            feedFrom = 0
+            guard let fresh = try? open(url) else {
+                unreadable.insert(song.id)
+                note = "Couldn't play \(song.title), so it was skipped."
+                return nil
+            }
+            source = fresh
+            note = "Couldn't seek in \(song.title). Playing from the start."
+        }
+        unreadable.remove(song.id)
         return source
     }
 
@@ -683,20 +853,23 @@ final class PlayerEngine {
         fetching = song
         fetchTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
-            let sent = await fetch(song)
+            let result = await fetch(song)
             guard !Task.isCancelled, let self, self.fetching?.id == song.id else {
                 return
             }
-            self.arrived(song, sent: sent)
+            self.arrived(song, result: result)
         }
     }
 
     /// The song asked for came (or didn't): reading goes on from it. When nothing was left to play meanwhile, it
     /// starts afresh there, so its first frame is the first heard.
-    private func arrived(_ song: Song, sent: Bool) {
+    private func arrived(_ song: Song, result: PlaybackFetchResult) {
         fetching = nil
         fetchTask = nil
-        if !sent {
+        if let reason = result.pauseReason {
+            fetchPause = result == .unavailable ? skippedNote(song) : reason
+            note = fetchPause
+        } else if result == .missing || file(song) == nil {
             unsent.insert(song.id)
         }
         guard let pending, pending.queue.current == song.id else { return }
@@ -715,7 +888,9 @@ final class PlayerEngine {
 
     private func follow(at clock: Int64) {
         tally(to: clock)
-        audio.removeAll { $0.at + Int64($0.buffer.frameLength) <= clock }
+        let keepFrom = background ? clock : clock - Int64(Self.rate * (presentationDelay + 0.05))
+        audio.removeAll { $0.at + Int64($0.buffer.frameLength) <= keepFrom }
+        spectrum?.discard(before: keepFrom)
         let at = schedule.position(at: clock)
         if let at, at.play != current?.number,
             let index = buffered.firstIndex(where: { $0.number == at.play }) {
@@ -725,24 +900,27 @@ final class PlayerEngine {
             // Another occurrence of the same song resets the lock-screen time as well.
             shown = nil
         }
-        guard let id = current?.queue.current, let song = library().song(id) else {
+        let audible = playing && soundOn
+        let id = current?.queue.current
+        if background, shown?.id == id, shown?.playing == audible, now?.playing == playing { return }
+        guard let id, let song = library().song(id) else {
             now = nil
             return
         }
         let frame = at?.frame ?? feedFrom
+        // A waiting play can still be paused with the in-app transport. The lock-screen clock needs the audible rate.
         now = NowPlaying(song: song, position: Double(frame) / Self.rate, playing: playing)
-        if shown?.id != song.id || shown?.playing != playing {
+        if shown?.id != song.id || shown?.playing != audible {
             publish()
         }
     }
 
     /// Tells the lock screen and Control Center the song, its length and place (it counts on from there itself).
     private func publish() {
-        guard output == .device else {
-            return
-        }
-        shown = now.map { ($0.song.id, $0.playing) }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = now.map(SessionEvents.nowPlayingInfo)
+        let lock = now.map { NowPlaying(song: $0.song, position: $0.position, playing: $0.playing && soundOn) }
+        shown = lock.map { ($0.song.id, $0.playing) }
+        guard output == .device else { return }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = lock.map(SessionEvents.nowPlayingInfo)
     }
 
     /// Readies the sound on the device: the playback session (it plays with the ring switch off and the screen
@@ -754,6 +932,10 @@ final class PlayerEngine {
         }
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default)
+        if !setIOPreference {
+            try? session.setPreferredIOBufferDuration(0.04)
+            setIOPreference = true
+        }
         try? session.setActive(true)
         if !engine.isRunning {
             do {
@@ -762,15 +944,19 @@ final class PlayerEngine {
                 return false
             }
         }
-        if timer == nil {
-            timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.tick()
-                }
-            }
-        }
+        if timer == nil { installTimer() }
         soundOn = true
         return true
+    }
+
+    private func installTimer() {
+        timer?.invalidate()
+        let timer = Timer(timeInterval: refillInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        timer.tolerance = background ? 0.5 : 0.025
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     /// Lets the sound rest while nothing plays: the engine pauses, which stops the phone's audio hardware, so iOS can
