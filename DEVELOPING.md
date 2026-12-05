@@ -346,6 +346,22 @@ at a time.
     with it. Turn the switch on in the copy only and make changes on the phone: the copy takes them and the phone
     lets them go, so they stay in the copy. When the String you use opens again, the phone shows its library again;
     with its switch still off, the phone keeps later changes until it's turned on.
+- **String for iPhone** (`ios/`): SwiftUI, made into a project by XcodeGen (`ios/project.yml`) on GitHub's Mac; no
+  Mac is needed anywhere. `ios.yml` (every push touching `ios/`) builds String's decoder for the phone, runs the unit
+  tests in a simulator, checks the privacy manifest (`ci/check-privacy.py`: every API Apple wants a reason for, found
+  in the app's imported symbols, must be declared in `String/Resources/PrivacyInfo.xcprivacy`), and takes
+  screenshots against a fake hub and a fake Navidrome, each one checked to be dark. `testflight.yml` puts it on
+  TestFlight: a push that changes it or its scripts makes a dry run (an unsigned archive for real iPhones, no
+  secrets); started by hand (`gh workflow run testflight.yml --ref <branch>`, or Run workflow once it's on `main`)
+  or monthly from `main`, it archives unsigned and `xcodebuild -exportArchive` has Apple sign it with the team's
+  cloud-managed certificate through an App Store Connect team API key (Admin), then uploads it for internal testers.
+  Secrets: `ASC_KEY` (the .p8 file's text), `ASC_KEY_ID`, `ASC_ISSUER_ID`, `APPLE_TEAM_ID`, `STRING_BUNDLE_ID`,
+  `SIGNER_NAME`. The signing certificate carries the membership holder's legal name and the repository's logs are
+  public, so every Apple tool runs under `ci/quiet.py` (its output kept on the build machine; only a done line or
+  error lines with certificate names, the team, e-mail addresses and the secrets blanked), and the workflow keeps no
+  artifacts. The build number is the workflow's run number: renaming the workflow starts it again at 1, so raise
+  `MARKETING_VERSION` in `ios/Config/Base.xcconfig` then. The app reads the build's date (`StringBuildDate`) to show
+  in Settings when it stops opening (90 days on) and warns on Home from 14 days before.
 - **Genres** (Home's Genres row, Settings → Genres, Edit info's Genre box): a song's genres are, in order, Edit info's
   (`edits[id].genre`, saved in String), its own genre tag when that is a real genre (`string-extras/src/genres/clean.rs`
   leaves out catch-all words like "Music" or "People & Blogs", piles of more than four keywords, and merges spellings),
