@@ -22,6 +22,7 @@ extension NavidromeLogin {
 /// The Navidrome login in the iPhone's Keychain, readable after the first unlock (so downloads can run in the
 /// background) and never carried to another phone by a backup.
 struct KeychainNavidromeLoginStore: Sendable {
+    static let didSave = Notification.Name("String.NavidromeLoginSaved")
     let service: String
 
     init(service: String = "string.navidrome") {
@@ -57,6 +58,7 @@ struct KeychainNavidromeLoginStore: Sendable {
         guard status == errSecSuccess else {
             throw KeychainError(status: status)
         }
+        NotificationCenter.default.post(name: Self.didSave, object: nil)
     }
 
     func clear() {

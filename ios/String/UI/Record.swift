@@ -31,9 +31,7 @@ struct Record: View {
                             ]),
                             center: .center, angle: .degrees(-30)))
                     .frame(width: disc, height: disc)
-                Image(decorative: CoverCache.image(seed: seed, tint: tint), scale: 1)
-                    .resizable()
-                    .interpolation(.medium)
+                CoverImage(seed: seed, tint: tint)
                     .frame(width: disc * 0.36, height: disc * 0.36)
                     .clipShape(Circle())
                     .overlay(Circle().strokeBorder(Color.black.opacity(0.6), lineWidth: 1))

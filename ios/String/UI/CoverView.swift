@@ -1,20 +1,77 @@
 import SwiftUI
 
-/// Covers made once per seed and tint, as String keeps its thumbnails.
-@MainActor
-enum CoverCache {
-    private static var images: [String: CGImage] = [:]
+/// Disk reads, thumbnail decoding, pattern generation and tinting share one worker off the main actor.
+actor CoverCache {
+    static let shared = CoverCache()
+    private let images: NSCache<NSString, CGImage>
 
-    /// The cover for `seed` (an album key): String's pattern, in the tint unless covers show in their own colours.
-    static func image(seed: String, tint: Tint?) -> CGImage {
-        let key = "\(tint.map { "\($0)" } ?? "colour")|\(seed)"
-        if let hit = images[key] {
-            return hit
+    init() {
+        let images = NSCache<NSString, CGImage>()
+        images.totalCostLimit = 24 * 1024 * 1024
+        images.countLimit = 256
+        self.images = images
+    }
+
+    func image(seed: String, file: URL?, pixels: Int, tint: Tint?) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        let tone = tint.map { String(describing: $0) } ?? "colour"
+        func keep(_ image: CGImage, as key: NSString) -> CGImage {
+            let made = tint.map { Covers.tinted(image, tint: $0) } ?? image
+            images.setObject(made, forKey: key, cost: made.bytesPerRow * made.height)
+            return made
         }
-        let pattern = Covers.pattern(seed: seed)
-        let made = tint.map { Covers.tinted(pattern, tint: $0) } ?? pattern
-        images[key] = made
-        return made
+        if let file {
+            let key = "cover|\(tone)|\(pixels)|\(file.path)" as NSString
+            if let hit = images.object(forKey: key) { return hit }
+            if let image = Covers.thumbnail(file: file, pixels: pixels) { return keep(image, as: key) }
+        }
+        let key = "pattern|\(tone)|\(seed)" as NSString
+        if let hit = images.object(forKey: key) { return hit }
+        return keep(Covers.pattern(seed: seed), as: key)
+    }
+}
+
+/// Both square sleeves and round record labels request their actual on-screen pixel size.
+struct CoverImage: View {
+    let seed: String
+    let tint: Tint?
+    @Environment(CoverStore.self) private var covers: CoverStore?
+    @Environment(\.displayScale) private var scale
+    @State private var shown: (request: Request, image: CGImage)?
+
+    private struct Request: Equatable {
+        let seed: String
+        let tint: Tint?
+        let file: URL?
+        let pixels: Int
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height)
+            let pixels = Int(min(CGFloat(Covers.coverPixels), max(1, (side * scale).rounded(.up))))
+            let request = Request(seed: seed, tint: tint, file: covers?.file(seed: seed), pixels: pixels)
+            ZStack {
+                Palette.deep.color
+                if let shown, shown.request.seed == seed, shown.request.tint == tint,
+                    shown.request.file == request.file || shown.request.file == nil
+                {
+                    Image(decorative: shown.image, scale: scale)
+                        .resizable()
+                        .interpolation(.medium)
+                        .scaledToFill()
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+            .task(id: request) {
+                if let image = await CoverCache.shared.image(seed: seed, file: request.file, pixels: pixels, tint: tint),
+                    !Task.isCancelled
+                {
+                    shown = (request, image)
+                }
+            }
+        }
     }
 }
 
@@ -24,9 +81,7 @@ struct CoverView: View {
     var tint: Tint?
 
     var body: some View {
-        Image(decorative: CoverCache.image(seed: seed, tint: tint), scale: 1)
-            .resizable()
-            .interpolation(.medium)
+        CoverImage(seed: seed, tint: tint)
             .aspectRatio(1, contentMode: .fit)
             .overlay(Rectangle().strokeBorder(Palette.hair.color, lineWidth: 1))
     }
@@ -42,6 +97,7 @@ struct PlaylistCover: View {
         for id in playlist.songs {
             if let key = library.song(id)?.albumKey, !seen.contains(key) {
                 seen.append(key)
+                if seen.count == 4 { break }
             }
         }
         return seen

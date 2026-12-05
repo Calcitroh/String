@@ -61,10 +61,10 @@ final class NavidromeClient: Sendable {
         self.salt = salt
     }
 
-    /// A session for songs and covers: on Wi-Fi only (iOS keeps the calls off mobile data and Low Data Mode) until the
-    /// first fill is done, then on any network.
+    /// Covers and the first song fill use the restricted session. Later song downloads can use mobile data.
     static func session(wifiOnly: Bool) -> URLSession {
         let config = URLSessionConfiguration.default
+        config.allowsCellularAccess = !wifiOnly
         config.allowsExpensiveNetworkAccess = !wifiOnly
         config.allowsConstrainedNetworkAccess = !wifiOnly
         config.httpMaximumConnectionsPerHost = 4
@@ -100,10 +100,21 @@ final class NavidromeClient: Sendable {
 
     /// Asks Navidrome whether it takes this login.
     func ping() async throws(NavidromeError) {
+        _ = try await answer("ping")
+    }
+
+    /// Navidrome omits coverArt when it knows there's no picture. Only a successful answer for this song counts.
+    func coverID(song id: String) async throws(NavidromeError) -> String? {
+        let reply = try await answer("getSong", [URLQueryItem(name: "id", value: id)])
+        guard let song = reply.song, song.id == id else { throw .unexpected(200) }
+        return song.coverArt.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    private func answer(_ endpoint: String, _ extra: [URLQueryItem] = []) async throws(NavidromeError) -> Envelope.Answer {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request("ping"))
+            (data, response) = try await session.data(for: request(endpoint, extra))
         } catch {
             throw Self.connection(error)
         }
@@ -113,21 +124,22 @@ final class NavidromeClient: Sendable {
         guard http.statusCode == 200 else {
             throw .unexpected(http.statusCode)
         }
-        try Self.check(data)
+        return try Self.check(data)
     }
 
     /// The song's original file, unchanged.
     func download(id: String, to file: URL) async throws(NavidromeError) {
-        try await fetch("download", [URLQueryItem(name: "id", value: id)], to: file)
+        _ = try await fetch("download", [URLQueryItem(name: "id", value: id)], to: file)
     }
 
-    /// The cover at `size` pixels a side.
-    func coverArt(id: String, size: Int, to file: URL) async throws(NavidromeError) {
+    /// False when Navidrome serves a transient placeholder with Cache-Control: no-store.
+    @discardableResult
+    func coverArt(id: String, size: Int, to file: URL) async throws(NavidromeError) -> Bool {
         try await fetch(
             "getCoverArt", [URLQueryItem(name: "id", value: id), URLQueryItem(name: "size", value: String(size))], to: file)
     }
 
-    private func fetch(_ endpoint: String, _ extra: [URLQueryItem], to file: URL) async throws(NavidromeError) {
+    private func fetch(_ endpoint: String, _ extra: [URLQueryItem], to file: URL) async throws(NavidromeError) -> Bool {
         let temporary: URL
         let response: URLResponse
         do {
@@ -147,8 +159,14 @@ final class NavidromeClient: Sendable {
         // Subsonic says no in JSON (or XML) where a file would be.
         let type = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
         if type.contains("json") || type.contains("xml") {
-            try Self.check((try? Data(contentsOf: temporary)) ?? Data())
+            _ = try Self.check((try? Data(contentsOf: temporary)) ?? Data())
             throw .unexpected(200)
+        }
+        if endpoint == "getCoverArt" {
+            let directives = http.value(forHTTPHeaderField: "Cache-Control")?.lowercased().split(separator: ",")
+            if directives?.contains(where: { $0.trimmingCharacters(in: .whitespaces) == "no-store" }) == true {
+                return false
+            }
         }
         do {
             let files = FileManager.default
@@ -158,6 +176,7 @@ final class NavidromeClient: Sendable {
             } else {
                 try files.moveItem(at: temporary, to: file)
             }
+            return true
         } catch {
             throw .couldNotSave
         }
@@ -182,7 +201,9 @@ final class NavidromeClient: Sendable {
         if error is CancellationError {
             return .cancelled
         }
-        if let reason = (error as? URLError)?.networkUnavailableReason, reason == .expensive || reason == .constrained {
+        if let reason = (error as? URLError)?.networkUnavailableReason,
+            reason == .expensive || reason == .constrained || reason == .cellular
+        {
             return .needsWiFi
         }
         switch (error as? URLError)?.code {
@@ -196,6 +217,12 @@ final class NavidromeClient: Sendable {
         struct Answer: Decodable {
             let status: String
             let error: Failure?
+            let song: SongInfo?
+        }
+
+        struct SongInfo: Decodable {
+            let id: String
+            let coverArt: String?
         }
 
         struct Failure: Decodable {
@@ -211,12 +238,12 @@ final class NavidromeClient: Sendable {
     }
 
     /// Subsonic's answer: "ok", or a failure with its code.
-    private static func check(_ data: Data) throws(NavidromeError) {
+    private static func check(_ data: Data) throws(NavidromeError) -> Envelope.Answer {
         guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else {
             throw .unexpected(200)
         }
         guard envelope.answer.status != "ok" else {
-            return
+            return envelope.answer
         }
         let code = envelope.answer.error?.code ?? 0
         if code == 40 {

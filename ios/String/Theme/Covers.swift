@@ -1,9 +1,26 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 
 /// Covers as String on the PC draws them (native/string-app/src/ui/covers.rs): the patterned stand-in for an album
 /// with no picture, and the tint that turns a cover into shades of the accent.
 enum Covers {
+    static let coverPixels = 600
+
+    /// Image I/O applies orientation and decodes a thumbnail directly from the saved file.
+    static func thumbnail(file: URL, pixels: Int) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+            CGImageSourceGetStatus(source) == .statusComplete
+        else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, min(pixels, coverPixels)),
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
     /// FNV-1a over the UTF-16 code units, as `pattern` seeds itself.
     static func seed(_ s: String) -> UInt32 {
         s.utf16.reduce(2_166_136_261 as UInt32) { ($0 ^ UInt32($1)) &* 16_777_619 }
@@ -76,10 +93,10 @@ enum Covers {
             let a = bytes[i + 3]
             guard a > 0 else { continue }
             // Back to plain colour first: the PC works on unpremultiplied pixels.
-            let plain = (0..<3).map { c -> Float in
+            func plain(_ c: Int) -> Float {
                 a == 255 ? Float(bytes[i + c]) : min(255, (Float(bytes[i + c]) * 255 / Float(a)).rounded())
             }
-            let v = (0.213 * plain[0] + 0.715 * plain[1] + 0.072 * plain[2]) / 242
+            let v = (0.213 * plain(0) + 0.715 * plain(1) + 0.072 * plain(2)) / 242
             for c in 0..<3 {
                 let out = min(255, (v * channels[c]).rounded(.towardZero))
                 bytes[i + c] = a == 255 ? UInt8(out) : UInt8((out * Float(a) / 255).rounded())

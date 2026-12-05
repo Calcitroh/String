@@ -40,6 +40,36 @@ final class CoversTests: XCTestCase {
         XCTAssertEqual(want, [126, 231, 255, 255])
     }
 
+    func test_savedSleeveUsesDisplaySizeAndTheSameTintAsThePattern() async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try coverTestPNG.write(to: url)
+        let cache = CoverCache()
+        let placeholder = await cache.image(seed: "album", file: nil, pixels: 6, tint: .arc)
+        XCTAssertEqual(placeholder?.width, 176)
+
+        let plain = await cache.image(seed: "album", file: url, pixels: 6, tint: nil)
+        let colour = try XCTUnwrap(plain)
+        XCTAssertEqual(colour.width, 6)
+        XCTAssertEqual(colour.height, 4)
+        var pixel = [UInt8](repeating: 0, count: 4)
+        try pixel.withUnsafeMutableBytes { raw in
+            let context = try XCTUnwrap(CGContext(
+                data: raw.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(colour, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        XCTAssertGreaterThan(Int(pixel[0]), 3 * Int(pixel[2]), "The original has much more red than blue")
+        let rendered = await cache.image(seed: "album", file: url, pixels: 6, tint: .arc)
+        let tinted = try XCTUnwrap(rendered)
+        XCTAssertEqual(pixels(tinted), pixels(Covers.tinted(colour, tint: .arc)))
+        let first = try XCTUnwrap(pixels(tinted).first)
+        XCTAssertGreaterThan(first[2], first[0])
+
+        let larger = await cache.image(seed: "album", file: url, pixels: 12, tint: nil)
+        XCTAssertEqual(larger?.width, 12)
+    }
+
     /// Each pixel's bytes, red, green, blue, alpha, as the image holds them.
     private func pixels(_ im: CGImage) -> [[UInt8]] {
         XCTAssertEqual(im.bitsPerPixel, 32)

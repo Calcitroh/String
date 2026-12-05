@@ -1,3 +1,4 @@
+import Network
 import SwiftUI
 
 @main
@@ -14,6 +15,7 @@ struct StringPhoneApp: App {
     private let playlist: String?
     @State private var store: LibraryStore
     @State private var songs: SongSync
+    @State private var covers = CoverStore()
     @State private var player: PlayerEngine
 
     init() {
@@ -54,7 +56,8 @@ struct StringPhoneApp: App {
                     Shell(
                         route: route, library: store.library ?? .empty, now: nil, recent: [], hub: store,
                         songs: songs, opening: opening, playlist: playlist)
-                        .modifier(KeepInStep(store: store, songs: songs))
+                        .modifier(KeepInStep(store: store, songs: songs, covers: covers))
+                        .environment(covers)
                         .environment(player)
                         .environment(store)
                         .task {
@@ -93,20 +96,57 @@ struct StringPhoneApp: App {
 /// Keeps the library in step with String on the PC while the app is open: a sync each time it comes to the front,
 /// then every five minutes until it leaves. After each sync the phone's copy of the songs follows the library.
 private struct KeepInStep: ViewModifier {
+    private static let coverSession = NavidromeClient.session(wifiOnly: true)
     let store: LibraryStore
     let songs: SongSync
+    let covers: CoverStore
     @Environment(\.scenePhase) private var phase
+    @State private var wifi = false
+    @State private var loginRevision = 0
+
+    private struct CoverPass: Equatable {
+        let active, wifi, paired: Bool
+        let synced: Date?
+        let loginRevision: Int
+    }
 
     func body(content: Content) -> some View {
-        content.task(id: phase) {
-            guard phase == .active else {
-                return
+        let pass = CoverPass(active: phase == .active, wifi: wifi, paired: store.pairing != nil,
+                             synced: store.syncedAt, loginRevision: loginRevision)
+        content
+            .task(id: phase) {
+                guard phase == .active else { return }
+                while !Task.isCancelled {
+                    await store.sync()
+                    songs.follow(store)
+                    try? await Task.sleep(for: .seconds(300))
+                }
             }
-            while !Task.isCancelled {
-                await store.sync()
-                songs.follow(store)
-                try? await Task.sleep(for: .seconds(300))
+            .task(id: phase) {
+                guard phase == .active else {
+                    wifi = false
+                    return
+                }
+                #if targetEnvironment(simulator)
+                // The screenshot stand-ins run on the Mac's loopback, sometimes reached over its virtual Ethernet.
+                let monitor = NWPathMonitor(prohibitedInterfaceTypes: [.cellular])
+                #else
+                let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+                #endif
+                defer { monitor.cancel() }
+                for await path in monitor {
+                    guard !Task.isCancelled else { return }
+                    wifi = path.status == .satisfied && !path.isExpensive && !path.isConstrained
+                }
             }
-        }
+            .onReceive(NotificationCenter.default.publisher(for: KeychainNavidromeLoginStore.didSave)) { _ in
+                loginRevision += 1
+            }
+            .task(id: pass) {
+                guard pass.active, let library = store.library else { return }
+                let login = pass.wifi && pass.paired ? KeychainNavidromeLoginStore().load() : nil
+                let client = login.flatMap { try? NavidromeClient(login: $0, session: Self.coverSession) }
+                await covers.follow(library, active: pass.active, wifi: pass.wifi, client: client)
+            }
     }
 }

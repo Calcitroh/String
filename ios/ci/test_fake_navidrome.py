@@ -36,7 +36,7 @@ class FakeNavidromeTest(unittest.TestCase):
         token = hashlib.md5((password + salt).encode()).hexdigest()
         ask = {"u": user, "t": token, "s": salt, "v": "1.16.1", "c": "String", "f": "json", **extra}
         with urllib.request.urlopen(f"{self.base}/rest/{endpoint}?{urlencode(ask)}", timeout=5) as response:
-            return response.headers.get("Content-Type"), response.read()
+            return response.headers, response.read()
 
     def subsonic(self, body):
         return json.loads(body)["subsonic-response"]
@@ -45,8 +45,8 @@ class FakeNavidromeTest(unittest.TestCase):
         self.assertLess(self.ready_after, 5)
 
     def test_the_login_is_taken(self):
-        kind, body = self.call("ping")
-        self.assertEqual(kind, "application/json")
+        headers, body = self.call("ping")
+        self.assertEqual(headers["Content-Type"], "application/json")
         self.assertEqual(self.subsonic(body)["status"], "ok")
 
     def test_a_wrong_password_is_error_40(self):
@@ -56,19 +56,39 @@ class FakeNavidromeTest(unittest.TestCase):
         self.assertEqual(self.subsonic(body)["error"]["code"], 40)
 
     def test_the_songs_are_the_tones_unchanged(self):
-        kind, body = self.call("download", id="nd0001")
-        self.assertEqual((kind, body), ("audio/flac", (TONES / "tone.flac").read_bytes()))
-        kind, body = self.call("download.view", id="nd0007")
-        self.assertEqual((kind, body), ("audio/mpeg", (TONES / "tone.mp3").read_bytes()))
+        headers, body = self.call("download", id="nd0001")
+        self.assertEqual((headers["Content-Type"], body), ("audio/flac", (TONES / "tone.flac").read_bytes()))
+        headers, body = self.call("download.view", id="nd0007")
+        self.assertEqual((headers["Content-Type"], body), ("audio/mpeg", (TONES / "tone.mp3").read_bytes()))
 
     def test_an_unknown_song_is_error_70(self):
         _, body = self.call("download", id="nd9999")
         self.assertEqual(self.subsonic(body)["error"]["code"], 70)
 
-    def test_a_cover_is_a_png(self):
-        kind, body = self.call("getCoverArt", id="al-1", size="600")
-        self.assertEqual(kind, "image/png")
+    def test_the_song_advertises_its_own_cover_id(self):
+        _, song = self.call("getSong", id="nd0007")
+        info = self.subsonic(song)["song"]
+        self.assertEqual(info["id"], "nd0007")
+        headers, body = self.call("getCoverArt", id=info["coverArt"], size="600")
+        self.assertEqual(headers["Content-Type"], "image/png")
+        self.assertNotIn("no-store", headers["Cache-Control"])
         self.assertTrue(body.startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_an_album_without_art_omits_it_and_serves_a_distinct_placeholder(self):
+        _, song = self.call("getSong", id="nd0001")
+        self.assertNotIn("coverArt", self.subsonic(song)["song"])
+        headers, placeholder = self.call("getCoverArt", id="nd0001", size="600")
+        self.assertEqual(headers["Content-Type"], "image/png")
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertTrue(placeholder.startswith(b"\x89PNG\r\n\x1a\n"))
+        _, real = self.call("getCoverArt", id="al-7", size="600")
+        self.assertNotEqual(placeholder, real)
+
+    def test_refused_metadata_is_a_failure(self):
+        _, body = self.call("getSong", id="nd0007", password="incorrect")
+        self.assertEqual(self.subsonic(body)["error"]["code"], 40)
+        _, body = self.call("getSong", id="nd9999")
+        self.assertEqual(self.subsonic(body)["error"]["code"], 70)
 
 
 if __name__ == "__main__":
