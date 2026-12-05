@@ -153,7 +153,7 @@ private struct LyricsWords: View, Equatable {
     @Environment(PlayerEngine.self) private var player: PlayerEngine?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.song == rhs.song && lhs.active == rhs.active && lhs.playing == rhs.playing && lhs.answer == rhs.answer
     }
 
