@@ -5,10 +5,16 @@ enum ScreenRoute: String, CaseIterable {
     case addtoplaylist, newplaylist
 
     static func from(arguments: [String]) -> ScreenRoute {
+        launch(arguments: arguments).screen
+    }
+
+    /// Lyrics is opened over Now Playing. Keep its return screen when launching directly into the overlay.
+    static func launch(arguments: [String]) -> (screen: ScreenRoute, lyricsOpen: Bool) {
         guard let flag = arguments.firstIndex(of: "-screen"), flag + 1 < arguments.count else {
-            return .home
+            return (.home, false)
         }
-        return ScreenRoute(rawValue: arguments[flag + 1]) ?? .home
+        let name = arguments[flag + 1]
+        return name == "lyrics" ? (.nowplaying, true) : (ScreenRoute(rawValue: name) ?? .home, false)
     }
 
     /// `-playlist <name>`: the playlist the `playlist` route opens.

@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct StringPhoneApp: App {
     private let route: ScreenRoute
+    private let lyricsOpen: Bool
     private let source: LibrarySource
     private let opening: PairLink?
     /// `-play`: the screenshot run starts the library playing, Songs from the top, once songs are on the phone.
@@ -18,7 +19,9 @@ struct StringPhoneApp: App {
 
     init() {
         let arguments = ProcessInfo.processInfo.arguments
-        route = ScreenRoute.from(arguments: arguments)
+        let launch = ScreenRoute.launch(arguments: arguments)
+        route = launch.screen
+        lyricsOpen = launch.lyricsOpen
         source = LibrarySource.from(arguments: arguments)
         opening = PairLink.from(arguments: arguments)
         playAtStart = arguments.contains("-play")
@@ -49,11 +52,11 @@ struct StringPhoneApp: App {
                 case .sample:
                     Shell(
                         route: route, library: SampleLibrary.library, now: SampleLibrary.nowPlaying,
-                        recent: SampleLibrary.recent, searchStart: "harbour")
+                        recent: SampleLibrary.recent, searchStart: "harbour", lyricsOpen: lyricsOpen)
                 case .hub:
                     Shell(
-                        route: route, library: store.library ?? .empty, now: nil, recent: [], hub: store,
-                        songs: songs, opening: opening, playlist: playlist)
+                        route: route, library: store.library ?? .empty, now: lyricsScreenshot, recent: [], hub: store,
+                        songs: songs, opening: opening, playlist: playlist, lyricsOpen: lyricsOpen)
                         .modifier(KeepInStep(store: store, songs: songs))
                         .environment(player)
                         .environment(store)
@@ -88,6 +91,12 @@ struct StringPhoneApp: App {
             .preferredColorScheme(.dark)
         }
     }
+
+    /// The simulator's short test tones finish before it can take a picture. Show a paused position on this route.
+    private var lyricsScreenshot: NowPlaying? {
+        guard lyricsOpen, let song = store.library?.songs.first(where: { $0.navidrome != nil }) else { return nil }
+        return NowPlaying(song: song, position: 12, playing: false)
+    }
 }
 
 /// Keeps the library in step with String on the PC while the app is open: a sync each time it comes to the front,
@@ -104,7 +113,9 @@ private struct KeepInStep: ViewModifier {
             }
             while !Task.isCancelled {
                 await store.sync()
+                guard !Task.isCancelled else { return }
                 songs.follow(store)
+                await store.fillLyrics(kept: songs.store.kept)
                 try? await Task.sleep(for: .seconds(300))
             }
         }

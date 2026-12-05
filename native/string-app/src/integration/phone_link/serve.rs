@@ -3,6 +3,7 @@
 use super::{
     addr::allowed,
     changes::{Batch, Outcome},
+    lyrics::PhoneLyrics,
     phones::{PairError, Phones},
     snapshot::{Built, Source, build},
 };
@@ -25,6 +26,8 @@ use string_platform::errors_log::ErrorLog;
 
 /// The most a pairing request may send.
 const BODY_MAX: usize = 4096;
+/// A song ID may be a long Windows path with escaped separators in JSON.
+const LYRICS_MAX: usize = 256 * 1024;
 /// The most one batch of a phone's changes may send.
 const CHANGES_MAX: usize = 1024 * 1024;
 /// How long Navidrome's song ids are used before they're read again.
@@ -49,14 +52,14 @@ impl Reply {
     fn empty(status: u16) -> Reply {
         Reply { status, headers: vec![], body: vec![] }
     }
-    fn json(status: u16, value: serde_json::Value) -> Reply {
+    pub(super) fn json(status: u16, value: serde_json::Value) -> Reply {
         Reply {
             status,
             headers: vec![("Content-Type", "application/json".into())],
             body: value.to_string().into_bytes(),
         }
     }
-    fn error(status: u16, words: impl ToString) -> Reply {
+    pub(super) fn error(status: u16, words: impl ToString) -> Reply {
         Reply::json(status, json!({ "error": words.to_string() }))
     }
 }
@@ -73,6 +76,7 @@ pub struct Shared {
     pub phones: Mutex<Phones>,
     /// The latest copy of the library, made by `PhoneLink::tick`. None until the first one.
     pub source: Mutex<Option<Arc<Source>>>,
+    lyrics: PhoneLyrics,
     built: Mutex<Option<(Arc<Source>, u64, Arc<Built>)>>,
     navidrome: Mutex<Option<Navidrome>>,
     db: PathBuf,
@@ -89,10 +93,11 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(phones: Phones, db: PathBuf, log: Arc<ErrorLog>) -> Shared {
+    pub fn new(phones: Phones, db: PathBuf, log: Arc<ErrorLog>, lyrics: string_lyrics::Lyrics) -> Shared {
         Shared {
             phones: Mutex::new(phones),
             source: Mutex::new(None),
+            lyrics: PhoneLyrics::new(lyrics),
             built: Mutex::new(None),
             navidrome: Mutex::new(None),
             db,
@@ -163,6 +168,20 @@ pub fn route(req: &Req, shared: &Shared, now: i64) -> Reply {
         "/v1/pair" => pair(req, shared, now),
         "/v1/changes" if req.method != "POST" => Reply::empty(405),
         "/v1/changes" => changes(req, shared, now),
+        "/v1/lyrics" if req.method != "POST" => Reply::empty(405),
+        "/v1/lyrics" => {
+            let phone = req.token.as_deref().and_then(|t| shared.phones.lock().unwrap().authorize(t, now));
+            if phone.is_none() {
+                return Reply::error(401, "This phone isn't paired with String.");
+            }
+            if req.body.len() > LYRICS_MAX {
+                return Reply::empty(413);
+            }
+            let Some(source) = shared.source.lock().unwrap().clone() else {
+                return Reply::error(503, "String is still opening the library.");
+            };
+            shared.lyrics.answer(source, &req.body)
+        }
         "/v1/hello" | "/v1/snapshot" if req.method != "GET" => Reply::empty(405),
         "/v1/hello" | "/v1/snapshot" => {
             let known = req
@@ -321,7 +340,11 @@ fn answer(mut request: tiny_http::Request, shared: &Shared) {
     let token = header("Authorization").and_then(|v| v.strip_prefix("Bearer ").map(|t| t.trim().to_string()));
     let if_none_match = header("If-None-Match");
     let gzip = header("Accept-Encoding").is_some_and(|v| v.contains("gzip"));
-    let most = if request.url().starts_with("/v1/changes") { CHANGES_MAX } else { BODY_MAX };
+    let most = match request.url().split('?').next() {
+        Some("/v1/changes") => CHANGES_MAX,
+        Some("/v1/lyrics") => LYRICS_MAX,
+        _ => BODY_MAX,
+    };
     let mut body = vec![];
     if allowed(peer) {
         let _ = request.as_reader().take(most as u64 + 1).read_to_end(&mut body);
@@ -358,7 +381,8 @@ mod tests {
 
     fn shared(dir: &Path) -> Shared {
         let (phones, _) = Phones::load(dir);
-        let shared = Shared::new(phones, dir.join("navidrome.db"), Arc::new(ErrorLog::new(dir)));
+        let lyrics = string_lyrics::Lyrics::with_base_url(dir, "http://127.0.0.1:0");
+        let shared = Shared::new(phones, dir.join("navidrome.db"), Arc::new(ErrorLog::new(dir)), lyrics);
         let s = fixture::session(json!({}));
         *shared.source.lock().unwrap() = Some(Arc::new(Source::from_session(&s, true)));
         shared
@@ -415,6 +439,14 @@ mod tests {
         assert_eq!(route(&req("GET", "/v1/snapshot", None), &sh, NOW).status, 401);
         assert_eq!(route(&req("GET", "/v1/snapshot", Some("made-up")), &sh, NOW).status, 401);
         assert_eq!(route(&req("GET", "/v1/hello", None), &sh, NOW).status, 401);
+        let mut request = req("POST", "/v1/lyrics", Some("made-up"));
+        assert_eq!(route(&request, &sh, NOW).status, 401);
+        request.token = Some(paired(&sh));
+        assert_eq!(route(&request, &sh, NOW).status, 400);
+        request.body = serde_json::to_vec(&json!({"song":"unknown","localOnly":false})).unwrap();
+        assert_eq!(route(&request, &sh, NOW).status, 404);
+        request.peer = "10.0.0.5".parse().unwrap();
+        assert_eq!(route(&request, &sh, NOW).status, 403);
     }
 
     #[test]

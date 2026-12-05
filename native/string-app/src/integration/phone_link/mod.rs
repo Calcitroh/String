@@ -2,6 +2,7 @@
 //! Off unless `set.phoneLink` is on. See DEVELOPING.md, "Phone link".
 pub mod addr;
 pub mod changes;
+mod lyrics;
 pub mod phones;
 pub mod serve;
 pub mod snapshot;
@@ -56,6 +57,7 @@ struct Made {
     tint: Value,
     art: Value,
     shift: Value,
+    lyrics_online: bool,
 }
 
 pub struct PhoneLink {
@@ -89,9 +91,15 @@ impl PhoneLink {
         } else {
             string_extras::phone::database_path()
         };
+        let lyrics = if smoke {
+            let base = crate::screens::lyrics::fixture_url("STRING_SMOKE_LRCLIB_PORT");
+            string_lyrics::Lyrics::with_base_url(root, &base)
+        } else {
+            string_lyrics::Lyrics::new(root)
+        };
         PhoneLink {
             smoke,
-            shared: Arc::new(Shared::new(phones, db, log.clone())),
+            shared: Arc::new(Shared::new(phones, db, log.clone(), lyrics)),
             log,
             find: addr::tailscale_v4,
             running: None,
@@ -127,6 +135,7 @@ impl PhoneLink {
             tint: s.setting("tint").clone(),
             art: s.setting("artMono").clone(),
             shift: s.field("lyricsShift").clone(),
+            lyrics_online: *s.setting("lyricsOnline") == true,
         };
         if self.made.as_ref() != Some(&made) {
             *self.shared.source.lock().unwrap() = Some(Arc::new(Source::from_session(s, complete)));

@@ -18,6 +18,8 @@ MOST = 1024 * 1024
 
 def make_handler(body, changes_file=None, hold=False):
     etag = '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
+    snapshot = json.loads(body)
+    songs = {song["id"]: song for song in snapshot["songs"]}
     applied = {}
     lock = threading.Lock()
 
@@ -34,6 +36,8 @@ def make_handler(body, changes_file=None, hold=False):
             self.answer(status, json.dumps(value).encode(), [("Content-Type", "application/json")])
 
         def do_POST(self):
+            if self.path == "/v1/lyrics":
+                return self.lyrics()
             if self.path == "/v1/changes":
                 return self.changes()
             if self.path != "/v1/pair":
@@ -47,6 +51,34 @@ def make_handler(body, changes_file=None, hold=False):
             if code != CODE:
                 return self.answer_json(403, {"error": "That code isn't right. Check it in String on your PC."})
             self.answer_json(200, {"token": TOKEN, "phone": "phone-1"})
+
+        def lyrics(self):
+            if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+                return self.answer(401)
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 256 * 1024:
+                return self.answer(413)
+            try:
+                ask = json.loads(self.rfile.read(length))
+                if not isinstance(ask["localOnly"], bool) or not isinstance(ask["song"], str):
+                    return self.answer(400)
+                song = songs.get(ask["song"])
+            except (KeyError, TypeError, ValueError):
+                return self.answer(400)
+            if song is None:
+                return self.answer(404)
+            lines = []
+            if song.get("navidrome") == "nd0007":
+                lines = [{"t": t, "text": text} for t, text in [
+                    (0, "A window wakes across the bay"),
+                    (5, "The last boat turns for home"),
+                    (10, "I count the lights along the water"),
+                    (15, "One by one they drift away"),
+                    (20, "A silver wake behind us"),
+                    (25, "A little further out to sea"),
+                ]]
+            self.answer_json(200, {"status": "synced" if lines else "none", "lines": lines,
+                                   "shift": snapshot["lyricsShift"].get(song["id"], 0)})
 
         def changes(self):
             if self.headers.get("Authorization") != f"Bearer {TOKEN}":

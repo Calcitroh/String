@@ -99,6 +99,7 @@ struct NowPlayingScreen: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
                 HStack(spacing: 28) {
+                    LyricsButton()
                     QuietWord(title: "Queue", action: queue)
                     QuietWord(title: "Add to playlist", action: addToPlaylist)
                 }
