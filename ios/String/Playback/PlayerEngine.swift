@@ -26,7 +26,18 @@ final class PlayerEngine {
         case offline
     }
 
-    private(set) var queue: PlayQueue?
+    /// Each traversal of a song has its own number, including another turn through the same queue place.
+    private struct Play {
+        let number: Int
+        var queue: PlayQueue
+        var skippedBefore: [String] = []
+    }
+
+    private var current: Play?
+    var queue: PlayQueue? { current?.queue }
+    private(set) var shuffled: Bool
+    private(set) var repeatMode: PlayQueue.Repeat
+    private let defaults: UserDefaults?
     private(set) var playing = false
     /// A quiet sentence about the last song skipped, or nil.
     private(set) var note: String?
@@ -54,10 +65,15 @@ final class PlayerEngine {
     private let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
     @ObservationIgnored private var schedule = Schedule()
-    /// The song being read into buffers: its queue place, its decoder and the next frame to read.
-    @ObservationIgnored private var feeding: (place: Int, source: SoundSource, at: Int64)?
-    /// The next place to open once `feeding` ends, and the frame to start it at.
-    @ObservationIgnored private var feedPlace = 0
+    /// The node already owns these buffers. Keep a reference until heard so an edited join can reuse the exact PCM.
+    @ObservationIgnored private var audio: [(at: Int64, buffer: AVAudioPCMBuffer)] = []
+    /// Queue cursors for the audible play and any successors already on the node.
+    @ObservationIgnored private var buffered: [Play] = []
+    @ObservationIgnored private var playNumber = 0
+    @ObservationIgnored private var feeding: (play: Play, source: SoundSource, at: Int64)?
+    /// The next song to open, retained while its file comes from the PC.
+    @ObservationIgnored private var pending: Play?
+    @ObservationIgnored private var skippedBefore: [String] = []
     @ObservationIgnored private var feedFrom: Int64 = 0
     /// No more songs to read: the list ended.
     @ObservationIgnored private var dry = false
@@ -79,10 +95,10 @@ final class PlayerEngine {
 
     /// Says what was heard, for String's Stats on the PC: the play, when it started, and whether it has ended.
     private let report: (@MainActor (Change.Kind, Date, Bool) -> Void)?
-    /// The play being heard: its queue place and song, when it started, the frames heard (pauses and jumps left
+    /// The play being heard: its number and song, when it started, the frames heard (pauses and jumps left
     /// out), the frames at the last report, and whether it counts as a play by String's rule.
     private struct Hearing {
-        let place: Int
+        let number: Int
         let song: Song
         let started: Date
         var frames: Int64 = 0
@@ -99,8 +115,13 @@ final class PlayerEngine {
         library: @escaping @MainActor () -> Library, file: @escaping @MainActor (Song) -> URL?,
         open: @escaping @MainActor (URL) throws -> SoundSource = { try SongDecoder(url: $0) },
         fetch: (@MainActor (Song) async -> Bool)? = nil,
-        heard: (@MainActor (Change.Kind, Date, Bool) -> Void)? = nil, output: Output = .device
+        heard: (@MainActor (Change.Kind, Date, Bool) -> Void)? = nil, output: Output = .device,
+        defaults: UserDefaults? = nil
     ) {
+        let settings = defaults ?? (output == .device ? UserDefaults.standard : nil)
+        self.defaults = settings
+        shuffled = settings?.bool(forKey: "player.shuffle") ?? false
+        repeatMode = PlayQueue.Repeat(rawValue: settings?.string(forKey: "player.repeat") ?? "") ?? .off
         self.library = library
         self.file = file
         self.open = open
@@ -201,11 +222,10 @@ final class PlayerEngine {
 
     /// Reads the song again from where it was heard: after iOS stopped the engine, nothing scheduled survives.
     private func restartHere() {
-        follow()
-        guard let queue else {
-            return
-        }
-        restart(place: queue.index, frame: Int64((now?.position ?? 0) * Self.rate))
+        let clock = played
+        follow(at: clock)
+        guard let current else { return }
+        restart(current, frame: schedule.position(at: clock)?.frame ?? feedFrom)
     }
 
     func pause() {
@@ -222,27 +242,110 @@ final class PlayerEngine {
 
     /// Plays `songs` from the song at `from`.
     func play(_ songs: [String], from: Int, context: PlayQueue.Context) {
-        // A new list ends the play before it, even of the same song. The old song's sound stops first, so no frame
-        // of it is counted again against the new list's songs.
-        tally()
-        node.stop()
-        tallied = played
-        endHearing()
-        queue = PlayQueue(songs: songs, from: from, context: context)
+        guard !songs.isEmpty else { return }
         note = nil
         unsent = []
         playing = true
-        restart(place: queue!.index, frame: 0)
+        let queue = PlayQueue(songs: songs, from: from, context: context, shuffled: shuffled, repeatMode: repeatMode)
+        restart(newPlay(queue), frame: 0)
+    }
+
+    /// The list's Shuffle button starts at a random entry, including when shuffle was already on.
+    func playShuffled(_ songs: [String], context: PlayQueue.Context) {
+        guard let from = songs.indices.randomElement() else { return }
+        shuffled = true
+        defaults?.set(true, forKey: "player.shuffle")
+        play(songs, from: from, context: context)
+    }
+
+    func toggleShuffle() {
+        shuffled.toggle()
+        defaults?.set(shuffled, forKey: "player.shuffle")
+        applyModes()
+    }
+
+    func cycleRepeat() {
+        repeatMode = repeatMode.next
+        defaults?.set(repeatMode.rawValue, forKey: "player.repeat")
+        applyModes()
+    }
+
+    private func withModes(_ play: Play) -> Play {
+        var result = play
+        result.queue.setShuffle(shuffled)
+        result.queue.repeatMode = repeatMode
+        return result
+    }
+
+    /// Keep every buffer whose song still agrees with the new order. The node can only discard its whole schedule.
+    private func applyModes() {
+        let clock = played
+        follow(at: clock)
+        guard let current else { return }
+        let updated = withModes(current)
+        var cursor = updated.queue
+        let lib = library()
+        if clock >= schedule.end, !buffered.isEmpty {
+            self.current = updated
+            if !playing && dry { return }
+            // The clock can pass the last buffer if the reader stalled or the successor is still downloading.
+            if let feeding, feeding.play.number == updated.number {
+                restart(updated, frame: feeding.at)
+            } else if cursor.next(in: lib) {
+                restart(newPlay(cursor), frame: 0)
+            } else {
+                cancelFetch()
+                pending = nil
+                dry = true
+                tick()
+            }
+            return
+        }
+        var revised = buffered.isEmpty ? [] : [updated]
+        for var play in buffered.dropFirst() {
+            guard matchesScheduled(play, after: &cursor, in: lib) else {
+                // Freeze the device clock before taking the frame to resume. A join may have passed during planning.
+                let clock = pauseClock()
+                follow(at: clock)
+                if let audible = self.current {
+                    restart(withModes(audible), frame: schedule.position(at: clock)?.frame ?? feedFrom, reuseFrom: clock)
+                }
+                return
+            }
+            play.queue = cursor
+            revised.append(play)
+        }
+        self.current = updated
+        buffered = revised
+        pending = revised.isEmpty ? updated : nil
+        skippedBefore = []
+        dry = false
+        topUp()
+        follow()
+    }
+
+    /// A file skipped on the way to this buffered play has no sound on the node to replace.
+    private func matchesScheduled(_ play: Play, after cursor: inout PlayQueue, in lib: Library) -> Bool {
+        guard cursor.next(in: lib) else { return false }
+        for _ in play.skippedBefore {
+            if cursor.current == play.queue.current { break }
+            guard let id = cursor.current, play.skippedBefore.contains(id), cursor.next(in: lib, userSkip: true)
+            else { return false }
+        }
+        return cursor.current == play.queue.current
+    }
+
+    private func newPlay(_ queue: PlayQueue) -> Play {
+        playNumber += 1
+        return Play(number: playNumber, queue: queue)
     }
 
     func toggle() {
-        guard queue != nil else {
-            return
-        }
+        guard let current else { return }
         playing.toggle()
         if playing {
             if dry && feeding == nil && played >= schedule.end {
-                restart(place: queue!.index, frame: 0)
+                restart(newPlay(current.queue), frame: 0)
                 return
             }
             if output == .device && !engine.isRunning {
@@ -258,31 +361,24 @@ final class PlayerEngine {
     }
 
     func next() {
-        guard var queue else {
-            return
-        }
-        if queue.next(in: library()) {
-            self.queue = queue
-            restart(place: queue.index, frame: 0)
-        }
+        follow()
+        guard var queue, queue.next(in: library(), userSkip: true) else { return }
+        restart(newPlay(queue), frame: 0)
     }
 
     func previous() {
         follow()
-        guard var queue else {
-            return
-        }
-        queue.previous(at: now?.position ?? 0)
-        self.queue = queue
-        restart(place: queue.index, frame: 0)
+        guard let current else { return }
+        var queue = current.queue
+        let back = queue.previous(at: now?.position ?? 0)
+        restart(back == .previous ? newPlay(queue) : current, frame: 0)
     }
 
     /// Moves to `seconds` into the song playing.
     func seek(to seconds: Double) {
-        guard let queue else {
-            return
-        }
-        restart(place: queue.index, frame: Int64(max(0, seconds) * Self.rate))
+        follow()
+        guard let current else { return }
+        restart(current, frame: Int64(max(0, seconds) * Self.rate))
     }
 
     /// Renders `frames` frames as the speaker would hear them (offline output only, for the tests).
@@ -308,28 +404,78 @@ final class PlayerEngine {
         return out
     }
 
-    /// Starts again from `frame` of the song at queue place `place`: what's scheduled is dropped and read anew.
-    private func restart(place: Int, frame: Int64) {
-        // What was heard so far counts before the schedule goes; another song ends the play, a jump within it doesn't.
-        tally()
-        if let hearing, hearing.place != place {
+    /// A seek or schedule rebuild retains the audible play's number. A skip or a fresh list ends its report.
+    private func restart(_ play: Play, frame: Int64, reuseFrom clock: Int64? = nil) {
+        tally(to: pauseClock())
+        if hearing?.number != play.number {
             endHearing()
         }
+        let tail = clock.map { remainingBuffers(of: play.number, from: $0) } ?? []
+        let reader = feeding
         node.stop()
         schedule = Schedule()
+        audio = []
+        buffered = []
+        skippedBefore = []
+        current = play
         feeding = nil
-        feedPlace = place
+        pending = play
         feedFrom = frame
         dry = false
         heard = 0
         lastPlayed = 0
         tallied = 0
+        if !tail.isEmpty {
+            buffered = [play]
+            pending = nil
+            feedFrom = 0
+            if let reader, reader.play.number == play.number {
+                feeding = (play, reader.source, reader.at)
+            }
+            var from = frame
+            for buffer in tail {
+                enqueue(buffer, play: play.number, from: from)
+                from += Int64(buffer.frameLength)
+            }
+            // The engine is already running. Resume the current song before opening its new successor.
+            if playing { node.play() }
+        }
         topUp()
         shown = nil
-        if playing {
-            play()
+        if playing && tail.isEmpty {
+            self.play()
         }
         follow()
+    }
+
+    /// Only the buffer under the playhead needs copying. Every later buffer of this play can be scheduled as-is.
+    private func remainingBuffers(of play: Int, from clock: Int64) -> [AVAudioPCMBuffer] {
+        var tail: [AVAudioPCMBuffer] = []
+        for (at, buffer) in audio {
+            let end = at + Int64(buffer.frameLength)
+            if end <= clock { continue }
+            guard schedule.position(at: at)?.play == play else { break }
+            if clock <= at {
+                tail.append(buffer)
+            } else {
+                let length = AVAudioFrameCount(end - clock)
+                let rest = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: length)!
+                for channel in 0..<Int(buffer.format.channelCount) {
+                    rest.floatChannelData![channel].update(
+                        from: buffer.floatChannelData![channel] + Int(clock - at), count: Int(length))
+                }
+                rest.frameLength = length
+                tail.append(rest)
+            }
+        }
+        return tail
+    }
+
+    private func enqueue(_ buffer: AVAudioPCMBuffer, play: Int, from: Int64) {
+        let at = schedule.end
+        node.scheduleBuffer(buffer, at: AVAudioTime(sampleTime: at, atRate: Self.rate))
+        audio.append((at, buffer))
+        schedule.add(play: play, from: from, frames: Int(buffer.frameLength))
     }
 
     /// Starts the node, once the sound can start; when it can't, the player stays paused and says so.
@@ -357,27 +503,29 @@ final class PlayerEngine {
     }
 
     /// Counts what was heard since the last look into the plays, song by song: a new song ends the play before it.
-    private func tally() {
-        let to = played
+    private func tally(to: Int64) {
         guard to > tallied else {
             return
         }
+        var started = Date(timeIntervalSinceNow: -Double(to - tallied) / Self.rate)
         for piece in schedule.heard(from: tallied, to: to) {
-            hear(place: piece.place, frames: piece.frames, reached: piece.reached)
+            hear(number: piece.play, started: started, frames: piece.frames, reached: piece.reached)
+            started.addTimeInterval(Double(piece.frames) / Self.rate)
         }
         tallied = to
     }
 
-    private func hear(place: Int, frames: Int64, reached: Int64) {
-        if let hearing, hearing.place != place {
+    private func hear(number: Int, started: Date, frames: Int64, reached: Int64) {
+        if let hearing, hearing.number != number {
             endHearing()
         }
         if hearing == nil {
-            guard let queue, queue.songs.indices.contains(place), let song = library().song(queue.songs[place]) else {
+            guard let id = buffered.first(where: { $0.number == number })?.queue.current,
+                let song = library().song(id)
+            else {
                 return
             }
-            let started = Date(timeIntervalSinceNow: -Double(frames) / Self.rate)
-            hearing = Hearing(place: place, song: song, started: started)
+            hearing = Hearing(number: number, song: song, started: started)
         }
         guard var hearing else {
             return
@@ -429,84 +577,102 @@ final class PlayerEngine {
         }
     }
 
-    private func topUp() {
-        guard var queue else {
-            return
-        }
-        let lib = library()
-        while !dry, schedule.end - played < Self.ahead {
-            if feeding == nil {
-                guard let opened = openNext(&queue, lib) else {
-                    dry = fetching == nil
-                    break
-                }
-                feeding = opened
-            }
-            guard let (place, source, at) = feeding else {
-                break
-            }
-            let buffer = AVAudioPCMBuffer(pcmFormat: SongDecoder.format, frameCapacity: Self.piece)!
-            let n = source.read(into: buffer)
-            if n > 0 {
-                node.scheduleBuffer(buffer, at: AVAudioTime(sampleTime: schedule.end, atRate: Self.rate))
-                schedule.add(place: place, from: at, frames: n)
-                feeding = (place, source, at + Int64(n))
-            }
-            if n < Int(Self.piece) {
-                feeding = nil
-                feedPlace = place + 1
-                feedFrom = 0
-            }
-        }
-        self.queue = queue
+    private func pauseClock() -> Int64 {
+        let before = played
+        if node.isPlaying { node.pause() }
+        return max(before, played)
     }
 
-    /// Opens the song at `feedPlace` (going on past the list's end), skipping those that won't play. When a whole
-    /// library's worth in a row won't, nothing here can play: it stops rather than go round for ever.
-    private func openNext(_ queue: inout PlayQueue, _ lib: Library) -> (place: Int, source: SoundSource, at: Int64)? {
-        // The queue grows as it goes on past the end, so the limit is set once: past it, every song was tried.
-        let limit = lib.songs.count + queue.songs.count
+    private func topUp() {
+        guard let current else { return }
+        let lib = library()
+        let limit = lib.songs.count + current.queue.songs.count
         var skipped = 0
-        while true {
+        while !dry, schedule.end - played < Self.ahead {
+            if feeding == nil {
+                if pending == nil, var cursor = buffered.last?.queue, cursor.next(in: lib) {
+                    pending = newPlay(cursor)
+                }
+                if fetching != nil, fetching?.id != pending?.queue.current {
+                    cancelFetch()
+                }
+                guard let candidate = pending else {
+                    dry = true
+                    break
+                }
+                if let id = candidate.queue.current, let song = lib.song(id), let source = source(for: song) {
+                    if feedFrom > 0 { _ = source.seek(to: feedFrom) }
+                    feeding = (candidate, source, feedFrom)
+                    pending = nil
+                } else if fetching != nil {
+                    break
+                } else {
+                    skip(candidate, in: lib)
+                    skipped += 1
+                }
+            }
+
+            if let (play, source, at) = feeding {
+                let buffer = AVAudioPCMBuffer(pcmFormat: SongDecoder.format, frameCapacity: Self.piece)!
+                let n = source.read(into: buffer)
+                if n > 0 {
+                    if buffered.last?.number != play.number {
+                        var entry = play
+                        entry.skippedBefore = skippedBefore
+                        buffered.append(entry)
+                        skippedBefore = []
+                    }
+                    enqueue(buffer, play: play.number, from: at)
+                    feeding = (play, source, at + Int64(n))
+                    skipped = 0
+                } else if buffered.last?.number != play.number {
+                    // An empty or unreadable stream must not repeat forever without scheduling a frame.
+                    skip(play, in: lib)
+                    skipped += 1
+                }
+                if n < Int(Self.piece) {
+                    feeding = nil
+                    feedFrom = 0
+                }
+            }
             if skipped > limit {
                 note = "None of these songs are on this phone yet."
-                return nil
+                dry = true
             }
-            if feedPlace >= queue.songs.count && !queue.extend(in: lib) {
-                return nil
-            }
-            let place = feedPlace
-            feedPlace += 1
-            skipped += 1
-            guard let song = lib.song(queue.songs[place]) else {
-                continue
-            }
-            guard let url = file(song) else {
-                if fetch != nil, !unsent.contains(song.id) {
-                    // Wait for it: the song comes from the PC whole, then plays from here.
-                    feedPlace = place
-                    if fetching?.id != song.id {
-                        startFetch(song)
-                    }
-                    return nil
-                }
+        }
+    }
+
+    private func skip(_ play: Play, in library: Library) {
+        var cursor = play.queue
+        if let id = cursor.current { skippedBefore.append(id) }
+        pending = cursor.next(in: library, userSkip: true) ? newPlay(cursor) : nil
+        feedFrom = 0
+        dry = pending == nil
+    }
+
+    private func cancelFetch() {
+        fetchTask?.cancel()
+        fetchTask = nil
+        fetching = nil
+    }
+
+    /// Wait for a missing file if the PC can supply it. Files that cannot be supplied or opened are skipped.
+    private func source(for song: Song) -> SoundSource? {
+        guard let url = file(song) else {
+            if fetch != nil, !unsent.contains(song.id) {
+                if fetching?.id != song.id { startFetch(song) }
+            } else {
                 note = unsent.contains(song.id)
                     ? "\(song.title) isn't on this phone yet, and your PC didn't send it."
                     : "\(song.title) isn't on this phone yet, so it was skipped."
-                feedFrom = 0
-                continue
             }
-            guard let source = try? open(url) else {
-                note = "Couldn't play \(song.title), so it was skipped."
-                feedFrom = 0
-                continue
-            }
-            feedPlace = place
-            if feedFrom > 0 {
-                _ = source.seek(to: feedFrom)
-            }
-            return (place, source, feedFrom)
+            return nil
         }
+        guard let source = try? open(url) else {
+            note = "Couldn't play \(song.title), so it was skipped."
+            return nil
+        }
+        return source
     }
 
     private func startFetch(_ song: Song) {
@@ -516,8 +682,9 @@ final class PlayerEngine {
         fetchTask?.cancel()
         fetching = song
         fetchTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             let sent = await fetch(song)
-            guard let self, self.fetching?.id == song.id else {
+            guard !Task.isCancelled, let self, self.fetching?.id == song.id else {
                 return
             }
             self.arrived(song, sent: sent)
@@ -532,11 +699,9 @@ final class PlayerEngine {
         if !sent {
             unsent.insert(song.id)
         }
-        guard queue != nil else {
-            return
-        }
+        guard let pending, pending.queue.current == song.id else { return }
         if feeding == nil && played >= schedule.end {
-            restart(place: feedPlace, frame: feedFrom)
+            restart(pending, frame: feedFrom)
         } else {
             topUp()
             follow()
@@ -545,21 +710,26 @@ final class PlayerEngine {
 
     /// Moves the queue to the song now heard and refreshes `now`.
     private func follow() {
-        tally()
-        guard var queue else {
+        follow(at: played)
+    }
+
+    private func follow(at clock: Int64) {
+        tally(to: clock)
+        audio.removeAll { $0.at + Int64($0.buffer.frameLength) <= clock }
+        let at = schedule.position(at: clock)
+        if let at, at.play != current?.number,
+            let index = buffered.firstIndex(where: { $0.number == at.play }) {
+            if hearing?.number != at.play { endHearing() }
+            current = buffered[index]
+            buffered.removeFirst(index)
+            // Another occurrence of the same song resets the lock-screen time as well.
+            shown = nil
+        }
+        guard let id = current?.queue.current, let song = library().song(id) else {
             now = nil
             return
         }
-        let at = schedule.position(at: played)
-        if let at, at.place != queue.index {
-            queue.move(to: at.place)
-            self.queue = queue
-        }
-        guard let id = queue.current, let song = library().song(id) else {
-            now = nil
-            return
-        }
-        let frame = at.map { $0.place == queue.index ? $0.frame : 0 } ?? feedFrom
+        let frame = at?.frame ?? feedFrom
         now = NowPlaying(song: song, position: Double(frame) / Self.rate, playing: playing)
         if shown?.id != song.id || shown?.playing != playing {
             publish()

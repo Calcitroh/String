@@ -2,7 +2,7 @@
 import XCTest
 
 /// The list playing and what comes after it, as String on the PC does in the common cases: Previous goes back a song
-/// within three seconds and starts the song again after; at the end of a list play goes on with the next album or
+/// within three and a half seconds and starts the song again after; at the end of a list play goes on with the next album or
 /// artist, Songs from the top, and after Liked or a playlist the library's other songs, same artist first.
 final class PlayQueueTests: XCTestCase {
     private let library: Library = {
@@ -27,15 +27,15 @@ final class PlayQueueTests: XCTestCase {
             liked: [], playlists: [], tint: .mono, art: .tinted)
     }()
 
-    func test_previousWithinThreeSecondsGoesBackASong() {
+    func test_previousAtThreeAndAHalfSecondsGoesBackASong() {
         var queue = PlayQueue(songs: ["a1", "a2"], from: 1, context: .album("A"))
-        queue.previous(at: 2.9)
+        queue.previous(at: 3.5)
         XCTAssertEqual(queue.current, "a1")
     }
 
-    func test_previousAfterThreeSecondsStartsTheSongAgain() {
+    func test_previousPastThreeAndAHalfSecondsStartsTheSongAgain() {
         var queue = PlayQueue(songs: ["a1", "a2"], from: 1, context: .album("A"))
-        XCTAssertEqual(queue.previous(at: 3.1), .restart)
+        XCTAssertEqual(queue.previous(at: 3.501), .restart)
         XCTAssertEqual(queue.current, "a2")
     }
 
@@ -93,5 +93,81 @@ final class PlayQueueTests: XCTestCase {
         XCTAssertTrue(queue.next(in: library))
         XCTAssertEqual(queue.current, "a2")
         XCTAssertEqual(queue.upNext(in: library), "b1", "what plays after a2, for the hand-over")
+    }
+
+    func test_shuffleKeepsThePrefixAndRestoresTheOriginalTailAtTheAudibleSong() throws {
+        let ids = library.songs.map(\.id)
+        for seed in UInt64(0)..<16 {
+            var queue = PlayQueue(songs: ids, from: 2, context: .songs, seed: seed)
+            queue.setShuffle(true)
+            XCTAssertEqual(Array(queue.songs.prefix(3)), Array(ids.prefix(3)))
+            XCTAssertEqual(queue.songs.dropFirst(3).sorted(), ids.filter { $0 != ids[2] }.sorted())
+            queue.next(in: library)
+            let current = try XCTUnwrap(queue.current)
+            let index = try XCTUnwrap(ids.firstIndex(of: current))
+            queue.setShuffle(false)
+            XCTAssertEqual(queue.current, current)
+            XCTAssertEqual(Array(queue.songs.dropFirst(queue.index + 1)), Array(ids.dropFirst(index + 1)))
+        }
+    }
+
+    func test_startingShuffledPinsTheSelectedOccurrenceAndKeepsDuplicateEntries() {
+        let ids = ["a1", "b1", "a1", "b2"]
+        let queue = PlayQueue(songs: ids, from: 1, context: .playlist("p"), shuffled: true)
+        XCTAssertEqual(queue.index, 0)
+        XCTAssertEqual(queue.current, "b1")
+        XCTAssertEqual(queue.songs.sorted(), ids.sorted())
+    }
+
+    func test_shuffledAlbumContinuationPrefersAGroupOutsideTheLast31Places() {
+        var queue = PlayQueue(songs: ["a1", "a2"], from: 1, context: .album("A"))
+        queue.next(in: library)
+        queue.next(in: library)
+        XCTAssertEqual(queue.current, "b2")
+        queue.setShuffle(true)
+        queue.next(in: library)
+        XCTAssertEqual(queue.current, "b1")
+        XCTAssertEqual(queue.upNext(in: library), "c1")
+        queue.next(in: library)
+        XCTAssertEqual(queue.context, .album("C"))
+    }
+
+    func test_shuffledPlaylistContinuationKeepsTheSameArtistFirstAndPreviewMatchesPlayback() {
+        var queue = PlayQueue(songs: ["b2", "a1"], from: 0, context: .playlist("p"), shuffled: true)
+        queue.next(in: library)
+        XCTAssertEqual(queue.current, "a1")
+        let preview = queue.upNext(in: library)
+        queue.next(in: library)
+        XCTAssertEqual(queue.current, preview)
+        XCTAssertEqual(queue.songs.suffix(3).dropLast().sorted(), ["a2", "c1"])
+        XCTAssertEqual(queue.songs.last, "b1")
+    }
+
+    func test_shuffledSongsPutTheJustFinishedSongLastInTheContinuation() {
+        var queue = PlayQueue(songs: ["b1"], from: 0, context: .songs, shuffled: true)
+        queue.next(in: library)
+        XCTAssertEqual(queue.songs.dropFirst().sorted(), library.songs.map(\.id).sorted())
+        XCTAssertEqual(queue.songs.last, "b1")
+    }
+
+    func test_repeatAllStaysInAnEarlierListAfterGoingBackAcrossAContinuation() {
+        var queue = PlayQueue(songs: ["a1", "a2"], from: 1, context: .album("A"))
+        queue.next(in: library)
+        queue.previous(at: 0)
+        queue.repeatMode = .all
+        queue.next(in: library, userSkip: true)
+        XCTAssertEqual(queue.current, "a1")
+        XCTAssertEqual(queue.previous(at: 0), .previous)
+        XCTAssertEqual(queue.current, "a2")
+        XCTAssertEqual(queue.context, .album("A"))
+    }
+
+    func test_repeatOneAtListEndAllowsManualNextIntoAContinuation() {
+        var queue = PlayQueue(songs: ["a1", "a2"], from: 1, context: .album("A"), repeatMode: .one)
+        XCTAssertEqual(queue.upNext(in: library), "a2")
+        queue.next(in: library, userSkip: true)
+        XCTAssertEqual(queue.current, "b1")
+        XCTAssertEqual(queue.previous(at: 0), .previous)
+        XCTAssertEqual(queue.current, "a2")
     }
 }

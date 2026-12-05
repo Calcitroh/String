@@ -1,13 +1,13 @@
 import Foundation
 
-/// What the player node has been given, in order: for each buffer, the queue place it belongs to and the song frame it
+/// What the player node has been given, in order: for each buffer, the play number it belongs to and the song frame it
 /// starts at. The node's sample clock counts frames played since it started, so the playing song and frame follow from
 /// it exactly, across a hand-over too.
 struct Schedule: Sendable {
     private struct Piece: Sendable {
         /// Frames scheduled before this piece.
         let at: Int64
-        let place: Int
+        let play: Int
         let from: Int64
         let frames: Int64
     }
@@ -20,21 +20,21 @@ struct Schedule: Sendable {
     /// Pieces still held.
     var pieces: Int { list.count }
 
-    mutating func add(place: Int, from: Int64, frames: Int) {
+    mutating func add(play: Int, from: Int64, frames: Int) {
         guard frames > 0 else {
             return
         }
-        list.append(Piece(at: end, place: place, from: from, frames: Int64(frames)))
+        list.append(Piece(at: end, play: play, from: from, frames: Int64(frames)))
         end += Int64(frames)
     }
 
-    /// The queue place and song frame at `played` frames; past the end, the last frame scheduled.
-    func position(at played: Int64) -> (place: Int, frame: Int64)? {
+    /// The play number and song frame at `played` frames; past the end, the last frame scheduled.
+    func position(at played: Int64) -> (play: Int, frame: Int64)? {
         guard let last = list.last else {
             return nil
         }
         guard played < end else {
-            return (last.place, last.from + last.frames - 1)
+            return (last.play, last.from + last.frames - 1)
         }
         var low = 0
         var high = list.count - 1
@@ -47,13 +47,13 @@ struct Schedule: Sendable {
             }
         }
         let piece = list[low]
-        return (piece.place, piece.from + max(0, played) - piece.at)
+        return (piece.play, piece.from + max(0, played) - piece.at)
     }
 
-    /// What was heard from `from` to `to` played frames, song by song in order: each queue place, the frames of it
+    /// What was heard from `from` to `to` played frames, song by song in order: each play number, the frames of it
     /// heard, and the furthest frame of the song reached. Silence after the last piece is no one's.
-    func heard(from: Int64, to: Int64) -> [(place: Int, frames: Int64, reached: Int64)] {
-        var out: [(place: Int, frames: Int64, reached: Int64)] = []
+    func heard(from: Int64, to: Int64) -> [(play: Int, frames: Int64, reached: Int64)] {
+        var out: [(play: Int, frames: Int64, reached: Int64)] = []
         for piece in list {
             let start = max(from, piece.at)
             let stop = min(to, piece.at + piece.frames)
@@ -61,10 +61,10 @@ struct Schedule: Sendable {
                 continue
             }
             let reached = piece.from + stop - piece.at
-            if let last = out.last, last.place == piece.place {
-                out[out.count - 1] = (piece.place, last.frames + stop - start, max(last.reached, reached))
+            if let last = out.last, last.play == piece.play {
+                out[out.count - 1] = (piece.play, last.frames + stop - start, max(last.reached, reached))
             } else {
-                out.append((piece.place, stop - start, reached))
+                out.append((piece.play, stop - start, reached))
             }
         }
         return out

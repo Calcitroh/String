@@ -19,6 +19,8 @@ struct CollectionHeader<Picture: View>: View {
     var tint: Tint = .mono
     var canPlay = true
     var play: () -> Void = {}
+    var shuffled = false
+    var shuffle: () -> Void
     @ViewBuilder var picture: () -> Picture
 
     var body: some View {
@@ -43,7 +45,9 @@ struct CollectionHeader<Picture: View>: View {
             if canPlay {
                 HStack(spacing: 14) {
                     PlayButton(playing: false, size: 56, tint: tint, action: play)
-                    GlyphButton(symbol: "shuffle", size: 17, color: Palette.secondary, label: "Shuffle")
+                    GlyphButton(
+                        symbol: "shuffle", size: 17, color: shuffled ? Palette.text : Palette.muted,
+                        label: "Shuffle", action: shuffle)
                     GlyphButton(symbol: "ellipsis", size: 17, color: Palette.muted, label: "More")
                 }
                 .padding(.top, 18)
@@ -72,7 +76,9 @@ struct AlbumScreen: View {
                 CollectionHeader(
                     kind: songs.count == 1 ? "Single" : "Album", name: album.name,
                     facts: "\(album.artist) · \(album.year) · \(songCount(songs.count)), \(length(total, short: false))",
-                    tint: library.tint, play: { player?.play(songs.map(\.id), from: 0, context: .album(album.key)) }
+                    tint: library.tint, play: { player?.play(songs.map(\.id), from: 0, context: .album(album.key)) },
+                    shuffled: player?.shuffled == true && player?.queue?.context == .album(album.key),
+                    shuffle: { player?.playShuffled(songs.map(\.id), context: .album(album.key)) }
                 ) {
                     CoverView(seed: album.key, tint: coverTint)
                 }
