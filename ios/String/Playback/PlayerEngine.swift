@@ -252,6 +252,7 @@ final class PlayerEngine {
             play()
         } else {
             node.pause()
+            rest()
         }
         follow()
     }
@@ -349,6 +350,7 @@ final class PlayerEngine {
         if dry, feeding == nil, playing, played >= schedule.end {
             playing = false
             node.pause()
+            rest()
             follow()
             endHearing()
         }
@@ -577,6 +579,7 @@ final class PlayerEngine {
     /// locked) and the engine. False when iOS won't start it.
     private func startOutput() -> Bool {
         guard output == .device else {
+            soundOn = true
             return true
         }
         let session = AVAudioSession.sharedInstance()
@@ -596,6 +599,19 @@ final class PlayerEngine {
                 }
             }
         }
+        soundOn = true
         return true
+    }
+
+    /// Lets the sound rest while nothing plays: the engine pauses, which stops the phone's audio hardware, so iOS can
+    /// put String to sleep in the background, and the clock stops. Playing again starts both, from where the song was
+    /// (the same way back as after a call).
+    private func rest() {
+        timer?.invalidate()
+        timer = nil
+        soundOn = false
+        if output == .device {
+            engine.pause()
+        }
     }
 }
