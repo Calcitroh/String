@@ -159,7 +159,7 @@ struct NamePrompt: View {
                 .ignoresSafeArea()
                 .onTapGesture(perform: cancel)
             VStack(alignment: .leading, spacing: 16) {
-                HeadingText("New playlist", size: 12)
+                HeadingText("Make a playlist", size: 12)
                 VStack(alignment: .leading, spacing: 6) {
                     HeadingText("Name", size: 10, color: Palette.faint)
                     TextField("", text: $name, prompt: Text("New playlist").foregroundStyle(Palette.faint.color))
@@ -179,7 +179,7 @@ struct NamePrompt: View {
                 HStack(spacing: 10) {
                     Spacer()
                     OutlineButton(title: "Cancel", action: cancel)
-                    OutlineButton(title: "Make it", action: make)
+                    OutlineButton(title: "Make it", strong: true, action: make)
                 }
             }
             .padding(20)

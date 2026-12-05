@@ -30,7 +30,7 @@ struct PairScreen: View {
                     .padding(.bottom, 4)
                 HairlinePanel {
                     VStack(alignment: .leading, spacing: 12) {
-                        PanelTitle(title: "On your PC", note: "Once")
+                        PanelTitle(title: "On your PC", note: "First time only")
                         PairStep(number: 1, text: "Open String and go to Settings → Phone.")
                         PairStep(number: 2, text: "Turn on Let my phone connect, then press Pair a phone.")
                         PairStep(number: 3, text: "Scan the code it shows with your iPhone's Camera, or type it below.")

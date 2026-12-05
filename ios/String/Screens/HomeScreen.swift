@@ -165,6 +165,8 @@ struct HomeScreen: View {
                 if !shelf.keys.isEmpty {
                     VStack(alignment: .leading, spacing: 14) {
                         SectionHeading(shelf.title)
+                        // The row runs to the screen's edges, so a card scrolls out of sight there instead of being
+                        // cut 18 points short; the first card still lines up with the heading.
                         ScrollView(.horizontal) {
                             HStack(alignment: .top, spacing: 14) {
                                 ForEach(shelf.keys, id: \.self) { key in
@@ -179,6 +181,8 @@ struct HomeScreen: View {
                                 }
                             }
                         }
+                        .contentMargins(.horizontal, 18, for: .scrollContent)
+                        .padding(.horizontal, -18)
                         .scrollIndicators(.hidden)
                     }
                 }

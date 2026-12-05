@@ -28,17 +28,20 @@ struct HairlinePanel<Content: View>: View {
     }
 }
 
-/// A quiet button: capitals in the heading face inside a hairline, like the PC's OPEN and NOT NOW.
+/// A quiet button: capitals in the heading face inside a hairline, like the PC's OPEN and NOT NOW. `strong` is the one
+/// that does what the panel is for: white words in a brighter line, so it never reads like Cancel beside it.
 struct OutlineButton: View {
     let title: String
+    var strong = false
     var action: () -> Void = {}
 
     var body: some View {
         Button(action: action) {
-            HeadingText(title, size: 11, color: Palette.secondary)
+            HeadingText(title, size: 11, color: strong ? Palette.text : Palette.secondary)
                 .padding(.horizontal, 14)
                 .frame(height: 34)
-                .overlay(Rectangle().strokeBorder(Palette.hair3.color, lineWidth: 1))
+                .background(strong ? Palette.bg2.color : .clear)
+                .overlay(Rectangle().strokeBorder((strong ? Palette.muted : Palette.hair3).color, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }

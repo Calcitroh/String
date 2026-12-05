@@ -94,13 +94,18 @@ struct SettingsScreen: View {
             .padding(.bottom, 20)
         }
         .scrollIndicators(.hidden)
-        .confirmationDialog("Unpair this phone?", isPresented: $unpairAsked, titleVisibility: .visible) {
-            Button("Unpair", role: .destructive) {
-                hub?.unpair()
+        .overlay {
+            if unpairAsked {
+                AskPanel(
+                    title: "Unpair this phone?",
+                    text: "Your library stays on this phone. To sync again, pair with a new code from String on your PC.",
+                    yes: "Unpair",
+                    confirm: {
+                        unpairAsked = false
+                        hub?.unpair()
+                    },
+                    cancel: { unpairAsked = false })
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Your library stays on this phone. To sync again, pair with a new code from String on your PC.")
         }
     }
 }
