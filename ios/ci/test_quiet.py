@@ -126,6 +126,13 @@ class Run(unittest.TestCase):
         self.assertIn("error:", shown)
         self.assertIn(NAME, log.read_text())
 
+    def test_an_escaped_emoji_keeps_the_report_readable(self):
+        # JSON writes an emoji as two escaped halves, which can't be printed on their own.
+        code = "import sys\nprint('error: upload refused \\\\ud83d\\\\ude00 here')\nsys.exit(5)\n"
+        result, _ = run(code, {**ENV, "PYTHONIOENCODING": "utf-8"})
+        self.assertEqual(result.returncode, 5, result.stderr)
+        self.assertIn("upload refused", result.stdout)
+
     def test_command_success_prints_done_only(self):
         result, _ = run(f"print('Apple Distribution: {NAME} ({TEAM})')", ENV)
         self.assertEqual(result.returncode, 0)

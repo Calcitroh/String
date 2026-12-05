@@ -56,6 +56,8 @@ def report(lines, secrets):
 
 
 def main():
+    # A character that can't be printed (half of an escaped emoji) is shown escaped, never stops the report.
+    sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser()
     parser.add_argument("--log", required=True)
     parser.add_argument("--done", required=True)
