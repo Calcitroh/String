@@ -39,12 +39,18 @@ targets:
           - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER).pair
             CFBundleURLSchemes:
               - string-phone
-        # String on the PC answers over plain HTTP on the person's own Tailscale network. Its address is an IP, which
-        # App Transport Security leaves alone; this also allows a PC name without dots.
+        # String on the PC and Navidrome answer over plain HTTP on the person's own Tailscale network, which encrypts
+        # it. App Transport Security stops plain HTTP to a numeric address on iOS 17 and later, so Tailscale's address
+        # ranges are listed (CIDR keys); NSAllowsLocalNetworking allows a PC name without dots.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-          # Navidrome by its Tailscale name (your-pc.something.ts.net): plain HTTP inside Tailscale, which encrypts it.
           NSExceptionDomains:
+            # Tailscale's addresses, IPv4 and IPv6.
+            "100.64.0.0/10":
+              NSExceptionAllowsInsecureHTTPLoads: true
+            "fd7a:115c:a1e0::/48":
+              NSExceptionAllowsInsecureHTTPLoads: true
+            # Navidrome by its Tailscale name (your-pc.something.ts.net).
             ts.net:
               NSIncludesSubdomains: true
               NSExceptionAllowsInsecureHTTPLoads: true
