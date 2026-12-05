@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::{Duration, Instant},
 };
 
@@ -124,7 +124,28 @@ pub enum Lookup {
 pub struct Lyrics {
     dir: PathBuf,
     service: Lrclib,
-    session: Mutex<Session>,
+    session: Arc<Mutex<Session>>,
+}
+
+// The PC view and phone link open the same data folder independently. Share their per-song
+// slots so that opening both during a slow online lookup still asks LRCLIB only once.
+fn shared_session(dir: &Path, base: &str) -> Arc<Mutex<Session>> {
+    type Sessions = HashMap<(PathBuf, String), Weak<Mutex<Session>>>;
+    static SESSIONS: OnceLock<Mutex<Sessions>> = OnceLock::new();
+    let mut sessions = SESSIONS.get_or_init(Mutex::default).lock().unwrap();
+    sessions.retain(|_, session| session.strong_count() > 0);
+    let slot = sessions
+        .entry((dir.to_owned(), base.to_owned()))
+        .or_default();
+    if let Some(session) = slot.upgrade() {
+        return session;
+    }
+    let session = Arc::new(Mutex::new(Session {
+        songs: HashMap::new(),
+        last_sweep: Instant::now(),
+    }));
+    *slot = Arc::downgrade(&session);
+    session
 }
 
 impl Lyrics {
@@ -135,10 +156,7 @@ impl Lyrics {
         Self {
             dir: data.as_ref().join("lyrics"),
             service: Lrclib::new(base),
-            session: Mutex::new(Session {
-                songs: HashMap::new(),
-                last_sweep: Instant::now(),
-            }),
+            session: shared_session(data.as_ref(), base),
         }
     }
     /// `force` bypasses both caches, as for an explicit retry. On ordinary calls, concurrent
@@ -156,6 +174,16 @@ impl Lyrics {
     }
     /// Before the online delay elapses, unfinished local results leave both caches intact.
     pub fn lookup(&self, song: &Song<'_>, mode: Lookup, force: bool) -> LyricsResult {
+        self.lookup_with_pending(song, mode, force).0
+    }
+    /// Also reports whether an allowed online lookup could still improve these local words.
+    /// A phone filling its offline cache must leave such a song eligible when Lyrics opens.
+    pub fn lookup_with_pending(
+        &self,
+        song: &Song<'_>,
+        mode: Lookup,
+        force: bool,
+    ) -> (LyricsResult, bool) {
         let allow_online = mode == Lookup::Online;
         let slot = self.session.lock().unwrap().slot(song.id);
         let mut current = slot.lock().unwrap();
@@ -174,11 +202,13 @@ impl Lyrics {
             && m.expires.is_none_or(|d| Instant::now() < d)
             && !(allow_online && !m.online_allowed && m.result.needs_online(m.asked))
         {
-            return m.result.clone();
+            return (m.result.clone(), m.result.needs_online(m.asked));
         }
-        let (result, asked) = self.find(song, mode, force, sidecar, sidecar_hash);
-        if unreadable || (mode == Lookup::BeforeOnlineDelay && result.needs_online(asked)) {
-            return result;
+        let (mut result, asked) = self.find(song, mode, force, sidecar, sidecar_hash);
+        let pending = result.needs_online(asked);
+        if unreadable || (mode == Lookup::BeforeOnlineDelay && pending) {
+            result.retry |= unreadable && pending && result.source == Source::None;
+            return (result, pending);
         }
         let temporary = result.retry || result.busy || result.source == Source::None;
         *current = Some(Memo {
@@ -188,7 +218,7 @@ impl Lyrics {
             asked,
             expires: temporary.then(|| Instant::now() + RETRY_DELAY),
         });
-        result
+        (result, pending)
     }
     /// Clear this session's memo for the song. Its shared disk cache stays available.
     pub fn forget(&self, id: &str) {

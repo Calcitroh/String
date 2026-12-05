@@ -97,6 +97,8 @@ shot hub-pair.png -screen pair
 seen="GET /v1/snapshot" in_log="$out/../fake-hub.log" \
   shot hub-paired-home.png -open "string-phone://pair?h=$tailnet&p=$port&c=ABCD2345"
 shot hub-paired-library.png -screen albums
+seen='"POST /v1/lyrics HTTP/1.1" 200' in_log="$out/../fake-hub.log" shot hub-lyrics.png -screen lyrics
+grep -q '"POST /v1/lyrics HTTP/1.1" 200' "$out/../fake-hub.log" || { echo "the phone never received lyrics"; exit 1; }
 shot hub-settings.png -screen settings
 grep -q "POST /v1/pair" "$out/../fake-hub.log" || { echo "the phone never asked to pair"; cat "$out/../fake-hub.log"; exit 1; }
 grep -q '"GET /v1/snapshot HTTP/1.1" 304' "$out/../fake-hub.log" || { echo "the phone never got a 304"; cat "$out/../fake-hub.log"; exit 1; }
@@ -166,3 +168,4 @@ EOF
 kill "$hub"
 wait "$hub" 2> /dev/null || true
 shot hub-away-home.png
+shot hub-away-lyrics.png -screen lyrics

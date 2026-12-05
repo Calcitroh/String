@@ -18,12 +18,15 @@ pub struct Source {
     liked: Vec<LikeOut>,
     playlists: Vec<PlaylistOut>,
     lyrics_shift: BTreeMap<String, f64>,
+    pub(super) lyrics_online: bool,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SongOut {
     id: String,
+    #[serde(skip)]
+    path: String,
     title: String,
     artist: String,
     album: String,
@@ -95,6 +98,22 @@ pub fn complete(scan_running: bool, last_clean: Option<bool>) -> bool {
 }
 
 impl Source {
+    /// Resolve the phone's opaque ID only against visible library entries.
+    pub(super) fn lyrics_song(&self, id: &str) -> Option<string_lyrics::Song<'_>> {
+        let s = self.songs.iter().find(|s| s.id == id)?;
+        Some(string_lyrics::Song {
+            id: &s.id,
+            path: s.path.as_ref(),
+            title: &s.title,
+            artist: &s.artist,
+            album: &s.album,
+            duration: s.duration,
+        })
+    }
+    pub(super) fn shift(&self, id: &str) -> f64 {
+        let shift = self.lyrics_shift.get(id).copied().unwrap_or_default();
+        (shift.clamp(-30., 30.) * 10.).round() / 10.
+    }
     pub fn complete(&self) -> bool {
         self.complete
     }
@@ -113,6 +132,7 @@ impl Source {
             .filter_map(|id| m.by_id.get(id))
             .map(|x| SongOut {
                 id: x.id.clone(),
+                path: x.path.clone(),
                 title: x.title.clone(),
                 artist: x.artist.clone(),
                 album: x.album.clone(),
@@ -202,6 +222,7 @@ impl Source {
             liked,
             playlists,
             lyrics_shift,
+            lyrics_online: *s.setting("lyricsOnline") == true,
         }
     }
 }

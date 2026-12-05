@@ -94,6 +94,23 @@ class FakeHubTest(unittest.TestCase):
     def test_anything_else_is_not_found(self):
         self.assertEqual(self.call("GET", "/v2/x")[0], 404)
 
+    def test_paired_lyrics_and_confirmed_miss(self):
+        songs = json.loads(FIXTURE.read_bytes())["songs"]
+        song_id = next(s["id"] for s in songs if s["navidrome"] == "nd0007")
+        ask = {"song": song_id, "localOnly": True}
+        auth = {"Authorization": f"Bearer {self.pair()}"}
+        self.assertEqual(self.call("POST", "/v1/lyrics", ask)[0], 401)
+        status, _, body = self.call("POST", "/v1/lyrics", ask, auth)
+        self.assertEqual(status, 200)
+        reply = json.loads(body)
+        self.assertEqual(reply["status"], "synced")
+        self.assertEqual(reply["lines"][2]["t"], 10)
+        ask = {"song": next(s["id"] for s in songs if s["navidrome"] == "nd0001"), "localOnly": False}
+        self.assertEqual(json.loads(self.call("POST", "/v1/lyrics", ask, auth)[2]),
+                         {"status": "none", "lines": [], "shift": 0})
+        self.assertEqual(self.call("POST", "/v1/lyrics", {**ask, "song": "unknown"}, auth)[0], 404)
+        self.assertEqual(self.call("POST", "/v1/lyrics", {"song": song_id}, auth)[0], 400)
+
 
 class FakeHubChangesTest(unittest.TestCase):
     """The phone's changes: logged one batch a line for the screenshot run to check, and dealt with, or held as by a

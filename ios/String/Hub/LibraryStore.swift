@@ -48,6 +48,8 @@ final class LibraryStore {
     private let pairings: PairingStore
     private let cache: SnapshotCache
     private let session: URLSession
+    private let lyrics: LyricsStore
+    private var lyricsShifts: [String: Double] = [:]
     private let now: () -> Date
     @ObservationIgnored private var etag: String?
     @ObservationIgnored private var running = false
@@ -62,18 +64,22 @@ final class LibraryStore {
         self.changes = changes
         self.cache = cache
         self.session = session
+        lyrics = LyricsStore(folder: cache.folder.appending(path: "lyrics"), now: now)
         self.now = now
         let pairing = pairings.load()
         var library: Library?
         var etag: String?
         var syncedAt: Date?
         var complete = false
+        var shifts: [String: Double] = [:]
         if let kept = cache.load(), let snapshot = try? Snapshot.decode(kept.body) {
             library = Library(snapshot: snapshot)
             etag = kept.etag
             syncedAt = kept.at
             complete = snapshot.complete
+            shifts = snapshot.lyricsShift
         }
+        lyricsShifts = shifts
         self.complete = complete
         self.pairing = pairing
         base = library
@@ -140,6 +146,7 @@ final class LibraryStore {
             }
             let at = now()
             base = Library(snapshot: snapshot)
+            lyricsShifts = snapshot.lyricsShift
             taken = []
             complete = snapshot.complete
             etag = tag
@@ -147,6 +154,23 @@ final class LibraryStore {
             status = .synced(at)
             try? cache.save(body: body, etag: tag, at: at)
         }
+    }
+
+    func lyricsShift(_ song: String) -> Double {
+        (min(30, max(-30, lyricsShifts[song] ?? 0)) * 10).rounded() / 10
+    }
+
+    func songLyrics(_ song: String, localOnly: Bool) async throws -> SongLyrics {
+        return try await lyrics.load(song: song, pairing: pairing, session: session, localOnly: localOnly,
+                                     snapshotShift: lyricsShift(song), snapshotDate: syncedAt)
+    }
+
+    func fillLyrics(kept: Set<String>) async {
+        guard case .synced = status, let pairing, let base, !kept.isEmpty else { return }
+        let ids = base.songs.compactMap { song in
+            song.navidrome.map { kept.contains($0) } == true ? song.id : nil
+        }
+        await lyrics.fill(songs: ids, pairing: pairing, session: session)
     }
 
     /// Hands String the waiting changes, oldest first, in parts. Throws only when String can't be reached or forgot

@@ -124,6 +124,27 @@ struct HubClient: Sendable {
         return URL(string: "http://\(host):\(port)\(path)")!
     }
 
+    func lyrics(song: String, token: String, localOnly: Bool, wifiOnly: Bool) async throws(HubError) -> SongLyrics {
+        struct Ask: Encodable {
+            let song: String
+            let localOnly: Bool
+        }
+        var request = URLRequest(url: url("/v1/lyrics"), timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(Ask(song: song, localOnly: localOnly))
+        if wifiOnly {
+            request.allowsCellularAccess = false
+            request.allowsExpensiveNetworkAccess = false
+            request.allowsConstrainedNetworkAccess = false
+        }
+        let (data, response) = try await send(request)
+        guard response.statusCode == 200 else { throw Self.error(response.statusCode, data) }
+        guard let answer = try? JSONDecoder().decode(SongLyrics.self, from: data) else { throw .unexpected(200) }
+        return answer
+    }
+
     private func send(_ request: URLRequest) async throws(HubError) -> (Data, HTTPURLResponse) {
         let data: Data
         let response: URLResponse

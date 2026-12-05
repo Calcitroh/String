@@ -369,6 +369,8 @@ at a time.
   - **Pairing a phone without building on a PC:** `pc-build.yml` (by hand: `gh workflow run pc-build.yml --ref
     <branch>`) builds `String.exe` with the phone link on GitHub's Windows machines and offers it as a 7-day download.
     Windows Firewall must let it take connections on private networks (Tailscale's), as it does for Navidrome.
+  - **Lyrics:** paired phones post a song ID and `localOnly` to `/v1/lyrics` for parsed lines and their timing shift.
+    The phone keeps lyrics offline and rechecks misses after 30 days. Foreground Wi-Fi fills only ask for local results.
 - **Genres** (Home's Genres row, Settings → Genres, Edit info's Genre box): a song's genres are, in order, Edit info's
   (`edits[id].genre`, saved in String), its own genre tag when that is a real genre (`string-extras/src/genres/clean.rs`
   leaves out catch-all words like "Music" or "People & Blogs", piles of more than four keywords, and merges spellings),

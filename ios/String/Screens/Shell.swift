@@ -11,7 +11,7 @@ enum Place: Hashable {
 
 /// What covers the whole screen, tab bar and all.
 enum Overlay: Equatable {
-    case nowPlaying, queue
+    case nowPlaying, queue, lyrics
     /// Now Playing with Add to playlist open over it, for the song playing when it opened (it stays that song if the
     /// next one starts meanwhile).
     case addToPlaylist(Song)
@@ -43,7 +43,8 @@ struct Shell: View {
     /// `playlist` route opens, by name (the first one without it).
     init(
         route: ScreenRoute, library: Library, now: NowPlaying?, recent: [String], hub: LibraryStore? = nil,
-        songs: SongSync? = nil, opening: PairLink? = nil, playlist: String? = nil, searchStart: String = ""
+        songs: SongSync? = nil, opening: PairLink? = nil, playlist: String? = nil, searchStart: String = "",
+        lyricsOpen: Bool = false
     ) {
         self.library = library
         given = now
@@ -69,7 +70,7 @@ struct Shell: View {
         case .album:
             tab = .library
             stack = library.albums.first.map { [.album($0.key)] } ?? []
-        case .nowplaying: overlay = .nowPlaying
+        case .nowplaying: overlay = lyricsOpen ? .lyrics : .nowPlaying
         case .queue: overlay = .queue
         case .addtoplaylist: overlay = now.map { Overlay.addToPlaylist($0.song) }
         case .newplaylist: naming = true
@@ -117,11 +118,16 @@ struct Shell: View {
                                 stack.append(.album(now.song.albumKey))
                             }
                         })
+                        .environment(\.openLyrics, { overlay = .lyrics })
                     if case .addToPlaylist(let song)? = overlay {
                         PlaylistPicker(library: library, song: song, close: { overlay = .nowPlaying })
                     }
                 case .queue?:
                     QueueScreen(library: library, now: now, liked: liked, close: { overlay = nil })
+                case .lyrics?:
+                    LyricsScreen(song: now.song, hub: hub, stillPosition: given?.position ?? 0,
+                                 close: { overlay = .nowPlaying })
+                        .id(now.song.id)
                 case nil:
                     EmptyView()
                 }
