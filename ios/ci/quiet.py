@@ -8,12 +8,15 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 
 # A certificate's name: its kind, then a colon and the holder's name (with the team in brackets), up to a quote, a
-# backslash (a quote escaped in JSON) or the end of the line.
+# backslash (a quote escaped in JSON) or the end of the line. An apostrophe can be part of a name.
 IDENTITY = re.compile(
     r"(?:(?:Apple|iPhone|Mac) (?:Distribution|Development|Developer)|Developer ID (?:Application|Installer))"
-    r":[^\"'\\\n]*")
+    r":[^\"\\\n]*", re.IGNORECASE)
+# How Xcode's nested errors and JSON write a letter outside ASCII: a backslash, u or U, and four hex digits.
+ESCAPED = re.compile(r"\\[uU]([0-9a-fA-F]{4})")
 TEAM = re.compile(r"\([A-Z0-9]{10}\)")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 PROBLEM = re.compile(r"error:|warning:|FAILED \*\*|Error Domain", re.IGNORECASE)
@@ -22,20 +25,27 @@ SHOWN = 40
 
 
 def secrets_from(env):
-    """The values to blank: each secret that is set, and each word of three letters or more in the signer's name."""
-    found = [env[name].strip() for name in SECRET_NAMES if env.get(name, "").strip()]
-    name = env.get("SIGNER_NAME", "")
-    found += [word for word in re.findall(r"[^\W\d_]+", name) if len(word) >= 3]
+    """The values to blank: each secret that is set, and each word of two letters or more in the signer's name."""
+    found = [plain(env[name]).strip() for name in SECRET_NAMES if env.get(name, "").strip()]
+    name = plain(env.get("SIGNER_NAME", ""))
+    found += [word for word in re.findall(r"[^\W\d_]+", name) if len(word) >= 2]
     return sorted(set(found), key=len, reverse=True)
 
 
+def plain(text):
+    """Escaped letters written out and accents composed, so a name matches however a tool spelled it."""
+    return unicodedata.normalize("NFC", ESCAPED.sub(lambda match: chr(int(match.group(1), 16)), text))
+
+
 def blank(line, secrets):
+    line = plain(line)
     line = IDENTITY.sub("<signing identity>", line)
     line = TEAM.sub("(<team>)", line)
     line = EMAIL.sub("<e-mail>", line)
     for secret in secrets:
         words = r"\s+".join(re.escape(part) for part in secret.split())
-        line = re.sub(rf"(?<![A-Za-z0-9]){words}(?![A-Za-z0-9])", "<hidden>", line, flags=re.IGNORECASE)
+        # Not inside a longer word in any alphabet, though an underscore may touch it (AuthKey_<key id>.p8).
+        line = re.sub(rf"(?<![^\W_]){words}(?![^\W_])", "<hidden>", line, flags=re.IGNORECASE)
     return line
 
 

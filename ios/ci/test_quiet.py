@@ -65,6 +65,36 @@ class Blank(unittest.TestCase):
         line = quiet.blank("Questions about examples", secrets)
         self.assertEqual(line, "Questions about examples")
 
+    def test_blanks_escaped_accented_name(self):
+        # How Xcode prints a nested error: quotes as \" and letters outside ASCII as \U00e9.
+        line = quiet.blank('Error Domain=X "\\"Apple Distribution: Jos\\U00e9 Garc\\U00eda (' + TEAM + ')\\""', [])
+        for part in ["Jos", "Garc", TEAM]:
+            self.assertNotIn(part, line)
+
+    def test_blanks_signer_name_in_any_form(self):
+        import unicodedata
+        secrets = quiet.secrets_from({"SIGNER_NAME": "José García"})
+        for text in [
+            "team José García",
+            "team " + unicodedata.normalize("NFD", "José García"),
+            'team \\"Jos\\U00e9 Garc\\U00eda\\"',
+            '{"team":"Jos\\u00e9 Garc\\u00eda"}',
+        ]:
+            line = quiet.blank(text, secrets)
+            self.assertNotIn("Jos", line, text)
+            self.assertNotIn("Garc", line, text)
+
+    def test_blanks_names_with_apostrophes(self):
+        line = quiet.blank(f"Signing Identity: \"Apple Distribution: Jane O'Brien ({TEAM})\"", [])
+        self.assertNotIn("Brien", line)
+
+    def test_blanks_identity_in_any_case(self):
+        self.assertNotIn("Jane", quiet.blank("error: apple distribution: Jane Example", []))
+
+    def test_blanks_two_letter_name_words(self):
+        line = quiet.blank("team Li signed", quiet.secrets_from({"SIGNER_NAME": "Li Wu Example"}))
+        self.assertNotIn("Li", line)
+
     def test_report_keeps_only_problem_lines(self):
         lines = [
             "Build succeeded",

@@ -8,20 +8,23 @@
 # This repository is public, and so is this log. The signing certificate carries the membership holder's legal name,
 # so ios/ci/testflight.sh shows nothing an Apple tool prints except through ios/ci/quiet.py, and this workflow keeps
 # no artifacts: a signed build goes only to Apple. Secrets: ASC_KEY (the .p8 file's text), ASC_KEY_ID, ASC_ISSUER_ID,
-# APPLE_TEAM_ID, STRING_BUNDLE_ID, and SIGNER_NAME (optional: the name on the certificate, only to blank it out).
+# APPLE_TEAM_ID, STRING_BUNDLE_ID, and SIGNER_NAME (the name on the certificate, only to blank it out). A dry run
+# gets none of them.
 name: TestFlight
 on:
   push:
     branches: [iphone]
-    paths: ['.github/workflows/testflight.yml', 'ios/ci/testflight.sh', 'ios/ci/quiet.py', 'ios/ci/check-privacy.py']
+    paths: ['.github/workflows/testflight.yml', 'ios/ci/testflight.sh', 'ios/ci/quiet.py', 'ios/ci/check-privacy.py',
+      'ios/ci/test_quiet.py', 'ios/ci/test_check_privacy.py', 'ios/ci/test_testflight.py']
   workflow_dispatch:
   schedule:
     - cron: '17 6 1 * *'
 permissions:
   contents: read
 concurrency:
-  # One at a time, and an upload is never cut off by the next run.
-  group: testflight
+  # One at a time, and an upload is never cut off by the next run; dry runs queue apart, so a push never drops a
+  # build waiting to upload.
+  group: testflight-${{ github.event_name == 'push' && 'dry' || 'ship' }}
   cancel-in-progress: false
 jobs:
   build:
@@ -35,9 +38,18 @@ jobs:
       - run: ios/ci/build-decoder.sh
       - run: python3 ios/ci/test_quiet.py
       - run: python3 ios/ci/test_check_privacy.py
-      - run: ios/ci/testflight.sh
+      - run: python3 ios/ci/test_testflight.py
+      # A push: archived unsigned, with no secrets.
+      - if: github.event_name == 'push'
+        run: ios/ci/testflight.sh
         env:
-          SHIP: ${{ github.event_name != 'push' }}
+          SHIP: false
+          BUILD_NUMBER: ${{ github.run_number }}
+      # By hand or monthly: only these two events ship, and only this step is handed the secrets.
+      - if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+        run: ios/ci/testflight.sh
+        env:
+          SHIP: true
           BUILD_NUMBER: ${{ github.run_number }}
           ASC_KEY: ${{ secrets.ASC_KEY }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}

@@ -8,7 +8,9 @@
 # artifact.
 #
 # Environment: SHIP (true or false), BUILD_NUMBER, RUNNER_TEMP, and with SHIP=true the secrets ASC_KEY (the API
-# key file's text), ASC_KEY_ID, ASC_ISSUER_ID, APPLE_TEAM_ID, STRING_BUNDLE_ID (and SIGNER_NAME, optional).
+# key file's text), ASC_KEY_ID, ASC_ISSUER_ID, APPLE_TEAM_ID, STRING_BUNDLE_ID and SIGNER_NAME. SIGNER_NAME is the
+# name on the signing certificate, needed only to blank it out: in an individual membership Xcode's errors can name
+# the team, which is that name, with nothing in front of it that a pattern could catch.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 temp=${RUNNER_TEMP:?}
@@ -17,8 +19,9 @@ build=${BUILD_NUMBER:?}
 
 if [ "$ship" = true ]; then
   missing=()
-  for name in ASC_KEY ASC_KEY_ID ASC_ISSUER_ID APPLE_TEAM_ID STRING_BUNDLE_ID; do
-    [ -n "${!name:-}" ] || missing+=("$name")
+  for name in ASC_KEY ASC_KEY_ID ASC_ISSUER_ID APPLE_TEAM_ID STRING_BUNDLE_ID SIGNER_NAME; do
+    value=${!name:-}
+    [ -n "${value//[[:space:]]/}" ] || missing+=("$name")
   done
   if [ ${#missing[@]} -gt 0 ]; then
     echo "Missing secrets: ${missing[*]}"
@@ -30,15 +33,15 @@ if [ "$ship" = true ]; then
   bundle=$STRING_BUNDLE_ID
   team=$APPLE_TEAM_ID
 else
-  # The dry run (a push): no secrets, the development bundle id, no team.
+  # The dry run (a push): no secrets, the development bundle id.
   bundle=app.string.phone.dev
   team=
 fi
 
-# The build's own settings, on this machine only (Local.xcconfig is never committed).
+# The build's own settings, on this machine only (Local.xcconfig is never committed). The team goes only into the
+# export options: the archive isn't signed.
 cat > ios/Config/Local.xcconfig << EOF
 STRING_BUNDLE_ID = $bundle
-DEVELOPMENT_TEAM = $team
 CURRENT_PROJECT_VERSION = $build
 STRING_BUILD_DATE = $(date -u +%Y-%m-%d)
 EOF

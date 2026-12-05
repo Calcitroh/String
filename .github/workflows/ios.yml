@@ -37,6 +37,8 @@ jobs:
       - run: python3 ios/ci/test_quiet.py
       # The check that the privacy manifest declares the APIs Apple asks about (run on the app after the tests).
       - run: python3 ios/ci/test_check_privacy.py
+      # A signed TestFlight run stops before anything else when a secret is missing.
+      - run: python3 ios/ci/test_testflight.py
       - id: sim
         # A failed pick stops here, before the tests ask for a simulator with no id.
         run: |

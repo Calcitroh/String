@@ -58,9 +58,11 @@ everything after it needs the app on the person's iPhone, and with no Mac, TestF
   activity; the app's own warning covers that.
 - Same Mac image as `ios.yml` (`macos-26-intel`). Uploads never cancel each other (`cancel-in-progress: false`).
 - **Secrets:** `ASC_KEY` (the key file's text), `ASC_KEY_ID`, `ASC_ISSUER_ID`, `APPLE_TEAM_ID`, `STRING_BUNDLE_ID`,
-  and optionally `SIGNER_NAME` (the name as it appears on the certificate, used only to blank it out of the log;
-  GitHub hides every secret's value wherever it would appear). Repository secrets: only the owner can push, and runs
-  for other people's pull requests never get secrets. The key is written to the runner's temporary folder and
+  and `SIGNER_NAME` (the name as it appears on the certificate, used only to blank it out of the log; GitHub hides
+  every secret's value wherever it would appear). The review made `SIGNER_NAME` required: in an individual
+  membership Xcode's errors can name the team, which is that name, with no certificate label in front for a pattern
+  to catch. Repository secrets: only the owner can push, runs for other people's pull requests never get secrets,
+  and a dry run's step isn't handed them. The key is written to the runner's temporary folder and
   deleted at the end, also when a step fails.
 - **Build settings** go into `ios/Config/Local.xcconfig`, written on the runner and never committed: bundle id, team,
   `CURRENT_PROJECT_VERSION` = the workflow's run number, `STRING_BUILD_DATE` = the run's date (UTC). The version
