@@ -23,6 +23,8 @@ struct LibraryScreen: View {
     /// Why there's nothing to show yet, while the library is empty.
     var emptyLine: String?
     var open: (Place) -> Void = { _ in }
+    /// The song playing, by id, marked in the lists.
+    var playing: String?
 
     private var coverTint: Tint? {
         library.art == .tinted ? library.tint : nil
@@ -146,8 +148,8 @@ struct LibraryScreen: View {
                 let ids = sorted.map(\.id)
                 ForEach(Array(sorted.enumerated()), id: \.element.id) { i, song in
                     SongRow(
-                        song: song, lead: .cover, liked: liked.contains(song.id), tint: library.tint,
-                        coverTint: coverTint)
+                        song: song, lead: .cover, liked: liked.contains(song.id), current: song.id == playing,
+                        tint: library.tint, coverTint: coverTint)
                     .plays(ids, from: i, context: .songs)
                 }
             }
@@ -156,8 +158,10 @@ struct LibraryScreen: View {
                 let ids = library.liked.map(\.song)
                 ForEach(Array(library.liked.enumerated()), id: \.element.song) { i, like in
                     if let song = library.song(like.song) {
-                        SongRow(song: song, lead: .cover, liked: true, tint: library.tint, coverTint: coverTint)
-                            .plays(ids, from: i, context: .liked)
+                        SongRow(
+                            song: song, lead: .cover, liked: true, current: song.id == playing, tint: library.tint,
+                            coverTint: coverTint)
+                        .plays(ids, from: i, context: .liked)
                     }
                 }
             }

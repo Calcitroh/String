@@ -9,11 +9,14 @@ struct SearchScreen: View {
     var open: (Place) -> Void = { _ in }
     /// What's typed, kept by the shell: opening a result and coming Back finds it still there.
     @Binding var query: String
+    /// The song playing, by id, marked in the results.
+    var playing: String?
 
     init(
-        library: Library, liked: Set<String>, query: Binding<String>, emptyLine: String? = nil,
+        library: Library, liked: Set<String>, query: Binding<String>, emptyLine: String? = nil, playing: String? = nil,
         open: @escaping (Place) -> Void = { _ in }
     ) {
+        self.playing = playing
         self.library = library
         self.liked = liked
         self.emptyLine = emptyLine
@@ -139,8 +142,8 @@ struct SearchScreen: View {
                             SectionHeading("Songs", count: "\(songs.count)")
                             ForEach(Array(songs.enumerated()), id: \.element.id) { i, song in
                                 SongRow(
-                                    song: song, lead: .cover, liked: liked.contains(song.id), tint: library.tint,
-                                    coverTint: coverTint)
+                                    song: song, lead: .cover, liked: liked.contains(song.id),
+                                    current: song.id == playing, tint: library.tint, coverTint: coverTint)
                                 .plays(songIDs, from: i, context: .search)
                             }
                         }

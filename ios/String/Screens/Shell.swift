@@ -264,12 +264,16 @@ struct Shell: View {
                     openLiked: {
                         section = .liked
                         tab = .library
-                    })
+                    },
+                    playing: playing)
             case .library:
-                LibraryScreen(library: library, section: $section, liked: liked, emptyLine: hub?.emptyLine, open: open)
+                LibraryScreen(
+                    library: library, section: $section, liked: liked, emptyLine: hub?.emptyLine, open: open,
+                    playing: playing)
             case .search:
                 SearchScreen(
-                    library: library, liked: liked, query: $searchQuery, emptyLine: hub?.emptyLine, open: open)
+                    library: library, liked: liked, query: $searchQuery, emptyLine: hub?.emptyLine, playing: playing,
+                    open: open)
             }
         }
     }

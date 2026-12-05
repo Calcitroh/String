@@ -34,6 +34,18 @@ struct SongRow: View {
             case .cover:
                 CoverView(seed: song.albumKey, tint: coverTint)
                     .frame(width: 42, height: 42)
+                    .overlay {
+                        if current {
+                            ZStack {
+                                Color.black.opacity(0.55)
+                                Image(systemName: "waveform")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(Palette.text.color)
+                                    .shadow(color: .white.opacity(0.45), radius: 4)
+                            }
+                            .accessibilityLabel("Playing")
+                        }
+                    }
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(song.title)

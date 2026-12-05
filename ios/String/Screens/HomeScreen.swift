@@ -14,6 +14,8 @@ struct HomeScreen: View {
     var newPlaylist: () -> Void = {}
     /// Opens Library's Liked songs.
     var openLiked: () -> Void = {}
+    /// The song playing, by id, marked in Liked lately.
+    var playing: String?
     @Environment(PlayerEngine.self) private var player: PlayerEngine?
 
     private var coverTint: Tint? {
@@ -66,7 +68,7 @@ struct HomeScreen: View {
 
     var body: some View {
         if let hub, library.songs.isEmpty {
-            EmptyHome(greeting: greeting, hub: hub, open: open)
+            EmptyHome(greeting: greeting, hub: hub, songs: songs, open: open)
         } else {
             full
         }
@@ -199,10 +201,13 @@ struct HomeScreen: View {
                 if !library.liked.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         SectionHeading("Liked lately")
+                        let ids = library.liked.map(\.song)
                         ForEach(Array(library.liked.prefix(4).enumerated()), id: \.element.song) { i, like in
                             if let song = library.song(like.song) {
-                                SongRow(song: song, lead: .cover, liked: true, tint: library.tint, coverTint: coverTint)
-                                    .plays(library.liked.map(\.song), from: i, context: .liked)
+                                SongRow(
+                                    song: song, lead: .cover, liked: true, current: song.id == playing,
+                                    tint: library.tint, coverTint: coverTint)
+                                .plays(ids, from: i, context: .liked)
                             }
                         }
                     }
@@ -269,6 +274,8 @@ struct AlbumCard: View {
 private struct EmptyHome: View {
     let greeting: String
     let hub: LibraryStore
+    /// The phone's copy of the songs: its question (remove the songs String no longer has?) shows here too.
+    var songs: SongSync?
     var open: (Place) -> Void
 
     var body: some View {
@@ -307,6 +314,15 @@ private struct EmptyHome: View {
                 }
             case .synced:
                 EmptyView()
+            }
+            if let songs, let question = songs.question {
+                AwayLine(text: question)
+                    .padding(.top, 18)
+                HStack(spacing: 10) {
+                    OutlineButton(title: "Remove") { songs.removeAsked() }
+                    OutlineButton(title: "Keep them") { songs.keepAsked() }
+                }
+                .padding(.top, 8)
             }
             Spacer(minLength: 40)
         }
