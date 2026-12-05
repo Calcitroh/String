@@ -135,7 +135,7 @@ shot hub-playing-now.png -play -screen nowplaying
 kill "$hub"
 wait "$hub" 2> /dev/null || true
 changes="$out/../hub-changes.jsonl"
-python3 "$here/fake-hub.py" "$here/../StringTests/Fixtures/snapshot-v1.json" "$port" \
+python3 "$here/fake-hub.py" "$here/../StringTests/Fixtures/snapshot-v1.json" "$port" --host "$tailnet" \
   --hold-changes --changes "$changes" > "$out/../fake-hub-held.log" 2>&1 &
 hub=$!
 trap 'kill "$hub" 2> /dev/null || true' EXIT
