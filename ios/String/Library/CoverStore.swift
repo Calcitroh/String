@@ -105,7 +105,7 @@ private actor CoverFiles {
         var attempted: Set<String> = []
         for song in album.songIDs {
             guard !Task.isCancelled else { throw .cancelled }
-            do {
+            do throws(NavidromeError) {
                 guard let id = try await client.coverID(song: song) else { continue }
                 allAbsent = false
                 guard attempted.insert(id).inserted else { continue }
@@ -117,8 +117,9 @@ private actor CoverFiles {
                 guard !Task.isCancelled else { throw NavidromeError.cancelled }
                 guard Covers.thumbnail(file: incoming, pixels: 1) != nil else { continue }
                 return try keep(incoming, for: album)
-            } catch NavidromeError.failed(let code, _) where code == 70 {
+            } catch {
                 // Navidrome doesn't know this song (yet): not a sign the album has no picture.
+                guard case .failed(let code, _) = error, code == 70 else { throw error }
                 allAbsent = false
             }
         }
