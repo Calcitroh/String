@@ -163,6 +163,7 @@ struct Shell: View {
             lately.heard(id)
             lately.save()
         }
+        .modifier(LockArt(album: playing.flatMap { library.song($0)?.albumKey }, tint: coverTint))
         .onOpenURL { url in
             guard hub != nil, let link = PairLink.parse(url) else {
                 return

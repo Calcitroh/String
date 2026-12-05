@@ -1,27 +1,18 @@
 import SwiftUI
 
-/// String's record: a dark disc with fine grooves and a sheen, the cover as its label, and, on Now Playing, the ring of
-/// ticks around it. While `turning`, the label turns as the PC's does; the grooves and the sheen stay put, as light on a
-/// real record does.
+/// String's record: a dark disc with fine grooves and a sheen, the cover as its label (Now Playing draws its own, with
+/// the spectrum ring: `LiveRecord`). While `turning`, the label turns as the PC's does; the grooves and the sheen stay
+/// put, as light on a real record does.
 struct Record: View {
     let seed: String
     var tint: Tint?
-    var ticks = false
     var turning = false
 
     var body: some View {
         GeometryReader { geo in
             let side = min(geo.size.width, geo.size.height)
-            let disc = side * (ticks ? 0.74 : 1)
+            let disc = side
             ZStack {
-                if ticks {
-                    TickRing()
-                        .frame(width: side, height: side)
-                    Circle()
-                        .strokeBorder(Color.white.opacity(0.32), lineWidth: 1)
-                        .frame(width: disc * 1.05, height: disc * 1.05)
-                        .shadow(color: Color.white.opacity(0.35), radius: 6)
-                }
                 Grooves()
                     .frame(width: disc, height: disc)
                 Circle()
@@ -99,26 +90,6 @@ private struct Grooves: View {
                 k += 1
             }
             ctx.stroke(Path(ellipseIn: disc.insetBy(dx: 0.5, dy: 0.5)), with: .color(.white.opacity(0.2)), lineWidth: 1)
-        }
-    }
-}
-
-/// The ring of ticks around the record on Now Playing: 120 of them, every tenth longer, like a dial.
-private struct TickRing: View {
-    var body: some View {
-        Canvas { ctx, size in
-            let r = min(size.width, size.height) / 2
-            let c = CGPoint(x: size.width / 2, y: size.height / 2)
-            for i in 0..<120 {
-                let a = CGFloat(i) / 120 * 2 * .pi - .pi / 2
-                let long = i % 10 == 0
-                let inner = r * (long ? 0.86 : 0.9)
-                let outer = r * 0.96
-                var p = Path()
-                p.move(to: CGPoint(x: c.x + cos(a) * inner, y: c.y + sin(a) * inner))
-                p.addLine(to: CGPoint(x: c.x + cos(a) * outer, y: c.y + sin(a) * outer))
-                ctx.stroke(p, with: .color(Palette.text.color.opacity(long ? 0.5 : 0.2)), lineWidth: long ? 1.4 : 1)
-            }
         }
     }
 }

@@ -70,6 +70,8 @@ final class PlayerEngine {
     @ObservationIgnored private var background = false
     @ObservationIgnored private var setIOPreference = false
     @ObservationIgnored private var spectrum: PlaybackSpectrum?
+    /// The lock screen's picture, and the album it belongs to.
+    @ObservationIgnored private var artwork: (album: String, picture: MPMediaItemArtwork)?
     var measuredFrameCount: Int { spectrum?.measurements.count ?? 0 }
     /// While true, read-ahead also measures the bands while Now Playing is in the foreground.
     var wantsBands = false {
@@ -915,12 +917,23 @@ final class PlayerEngine {
         }
     }
 
-    /// Tells the lock screen and Control Center the song, its length and place (it counts on from there itself).
+    /// Tells the lock screen and Control Center the song, its length and place (it counts on from there itself), and
+    /// its album's picture once the app has handed it over.
     private func publish() {
         let lock = now.map { NowPlaying(song: $0.song, position: $0.position, playing: $0.playing && soundOn) }
         shown = lock.map { ($0.song.id, $0.playing) }
         guard output == .device else { return }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = lock.map(SessionEvents.nowPlayingInfo)
+        let picture = lock.flatMap { artwork?.album == $0.song.albumKey ? artwork?.picture : nil }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = lock.map { SessionEvents.nowPlayingInfo($0, artwork: picture) }
+    }
+
+    /// The album's picture for the lock screen and Control Center (the app finds it as it shows it; the player only
+    /// passes it on).
+    func showArtwork(_ image: CGImage, album: String) {
+        artwork = (album, SessionEvents.artwork(image))
+        if now?.song.albumKey == album {
+            publish()
+        }
     }
 
     /// Readies the sound on the device: the playback session (it plays with the ring switch off and the screen

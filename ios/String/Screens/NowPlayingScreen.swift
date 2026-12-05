@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Now Playing: String's record as the hero with its ring of ticks, then the song, the seek line with mono times, the
+/// Now Playing: String's record as the hero with its spectrum ring, then the song, the seek line with mono times, the
 /// controls round the glowing play button, and Queue and Add to playlist as quiet words. More holds Go to album too.
 struct NowPlayingScreen: View {
     let library: Library
@@ -52,8 +52,7 @@ struct NowPlayingScreen: View {
                 }
                 .padding(.horizontal, 8)
                 Spacer(minLength: 6)
-                Record(seed: song.albumKey, tint: coverTint, ticks: true, turning: now.playing)
-                    .padding(.horizontal, 20)
+                LiveRecord(seed: song.albumKey, tint: library.tint, coverTint: coverTint, playing: now.playing)
                 Spacer(minLength: 6)
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {

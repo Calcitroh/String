@@ -1,5 +1,6 @@
 import AVFoundation
 import MediaPlayer
+import UIKit
 
 /// The player's answers to what iOS tells it, as plain decisions the tests can check: a call (an interruption), a
 /// change of where the sound goes, and what the lock screen and Control Center show.
@@ -30,9 +31,9 @@ enum SessionEvents {
         reason == .oldDeviceUnavailable ? .pause : .nothing
     }
 
-    /// The song as the lock screen and Control Center show it.
-    static func nowPlayingInfo(_ now: NowPlaying) -> [String: Any] {
-        [
+    /// The song as the lock screen and Control Center show it, with its album's picture when there is one.
+    static func nowPlayingInfo(_ now: NowPlaying, artwork: MPMediaItemArtwork? = nil) -> [String: Any] {
+        var info: [String: Any] = [
             MPMediaItemPropertyTitle: now.song.title,
             MPMediaItemPropertyArtist: now.song.artist,
             MPMediaItemPropertyAlbumTitle: now.song.album,
@@ -41,6 +42,17 @@ enum SessionEvents {
             MPNowPlayingInfoPropertyPlaybackRate: now.playing ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
         ]
+        if let artwork {
+            info[MPMediaItemPropertyArtwork] = artwork
+        }
+        return info
+    }
+
+    /// A picture as the lock screen takes it. Made off the main actor on purpose: iOS asks for the image on a queue of
+    /// its own, and a closure made on the main actor would insist on running there.
+    nonisolated static func artwork(_ image: CGImage) -> MPMediaItemArtwork {
+        let picture = UIImage(cgImage: image)
+        return MPMediaItemArtwork(boundsSize: picture.size) { _ in picture }
     }
 
     /// Reads iOS's interruption notice.
