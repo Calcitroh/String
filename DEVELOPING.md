@@ -362,6 +362,13 @@ at a time.
   artifacts. The build number is the workflow's run number: renaming the workflow starts it again at 1, so raise
   `MARKETING_VERSION` in `ios/Config/Base.xcconfig` then. The app reads the build's date (`StringBuildDate`) to show
   in Settings when it stops opening (90 days on) and warns on Home from 14 days before.
+  - **Tailscale addresses:** since iOS 17, App Transport Security stops plain HTTP to a numeric address, and
+    `NSAllowsLocalNetworking` lets 127.0.0.1 through but not Tailscale's 100.64.0.0/10, so a real iPhone couldn't pair
+    while the tests passed. `project.yml` lists Tailscale's IPv4 and IPv6 ranges as exceptions (CIDR keys), and the
+    screenshot run's stand-ins for String and Navidrome listen on 100.101.102.103, added to the Mac's loopback.
+  - **Pairing a phone without building on a PC:** `pc-build.yml` (by hand: `gh workflow run pc-build.yml --ref
+    <branch>`) builds `String.exe` with the phone link on GitHub's Windows machines and offers it as a 7-day download.
+    Windows Firewall must let it take connections on private networks (Tailscale's), as it does for Navidrome.
 - **Genres** (Home's Genres row, Settings → Genres, Edit info's Genre box): a song's genres are, in order, Edit info's
   (`edits[id].genre`, saved in String), its own genre tag when that is a real genre (`string-extras/src/genres/clean.rs`
   leaves out catch-all words like "Music" or "People & Blogs", piles of more than four keywords, and merges spellings),
