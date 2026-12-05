@@ -52,7 +52,7 @@ struct NowPlayingScreen: View {
                 }
                 .padding(.horizontal, 8)
                 Spacer(minLength: 6)
-                Record(seed: song.albumKey, tint: coverTint, ticks: true)
+                Record(seed: song.albumKey, tint: coverTint, ticks: true, turning: now.playing)
                     .padding(.horizontal, 20)
                 Spacer(minLength: 6)
                 VStack(alignment: .leading, spacing: 5) {

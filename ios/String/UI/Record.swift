@@ -1,11 +1,13 @@
 import SwiftUI
 
 /// String's record: a dark disc with fine grooves and a sheen, the cover as its label, and, on Now Playing, the ring of
-/// ticks around it. Still here; it turns while playing once the player comes.
+/// ticks around it. While `turning`, the label turns as the PC's does; the grooves and the sheen stay put, as light on a
+/// real record does.
 struct Record: View {
     let seed: String
     var tint: Tint?
     var ticks = false
+    var turning = false
 
     var body: some View {
         GeometryReader { geo in
@@ -31,9 +33,8 @@ struct Record: View {
                             ]),
                             center: .center, angle: .degrees(-30)))
                     .frame(width: disc, height: disc)
-                CoverImage(seed: seed, tint: tint)
+                TurningCover(seed: seed, tint: tint, turning: turning)
                     .frame(width: disc * 0.36, height: disc * 0.36)
-                    .clipShape(Circle())
                     .overlay(Circle().strokeBorder(Color.black.opacity(0.6), lineWidth: 1))
                 Circle()
                     .fill(Palette.deep.color)
@@ -43,6 +44,39 @@ struct Record: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .aspectRatio(1, contentMode: .fit)
+    }
+}
+
+/// The label: the album's cover (or its pattern) at the size it's drawn, turning.
+private struct TurningCover: View {
+    let seed: String
+    let tint: Tint?
+    let turning: Bool
+    @Environment(CoverStore.self) private var covers: CoverStore?
+    @Environment(\.displayScale) private var scale
+    @State private var image: CGImage?
+
+    private struct Request: Equatable {
+        let seed: String
+        let tint: Tint?
+        let file: URL?
+        let pixels: Int
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height)
+            let pixels = Int(min(CGFloat(Covers.coverPixels), max(1, (side * scale).rounded(.up))))
+            let request = Request(seed: seed, tint: tint, file: covers?.file(seed: seed), pixels: pixels)
+            TurningLabel(image: image, turning: turning)
+                .task(id: request) {
+                    let made = await CoverCache.shared.image(
+                        seed: seed, file: request.file, pixels: pixels, tint: tint)
+                    if let made, !Task.isCancelled {
+                        image = made
+                    }
+                }
+        }
     }
 }
 
