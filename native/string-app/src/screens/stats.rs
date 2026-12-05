@@ -59,7 +59,7 @@ fn duration(seconds: f64, short: bool) -> String {
     }
 }
 
-fn week_start() -> Weekday {
+pub(crate) fn week_start() -> Weekday {
     let (mut count, mut size) = (0, 0);
     let language = unsafe {
         GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, None, &mut size)

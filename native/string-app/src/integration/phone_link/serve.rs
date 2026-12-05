@@ -90,6 +90,10 @@ pub struct Shared {
     pub inbox: Mutex<Vec<(Batch, mpsc::Sender<Outcome>)>>,
     /// How long a request waits for the main loop's answer.
     pub(crate) wait: Duration,
+    /// The last Stats copy for phones and when it was made (`stats::refresh`, on String's main loop).
+    pub stats: Mutex<Option<(Instant, Arc<Vec<u8>>)>>,
+    /// A phone asked for Stats and the copy is old: the main loop makes a new one.
+    pub stats_wanted: AtomicBool,
 }
 
 impl Shared {
@@ -108,6 +112,8 @@ impl Shared {
             writes: AtomicBool::new(false),
             inbox: Mutex::new(Vec::new()),
             wait: Duration::from_secs(5),
+            stats: Mutex::new(None),
+            stats_wanted: AtomicBool::new(false),
         }
     }
 
@@ -182,6 +188,8 @@ pub fn route(req: &Req, shared: &Shared, now: i64) -> Reply {
             };
             shared.lyrics.answer(source, &req.body)
         }
+        "/v1/stats" if req.method != "GET" => Reply::empty(405),
+        "/v1/stats" => super::stats::answer(req, shared, now),
         "/v1/hello" | "/v1/snapshot" if req.method != "GET" => Reply::empty(405),
         "/v1/hello" | "/v1/snapshot" => {
             let known = req

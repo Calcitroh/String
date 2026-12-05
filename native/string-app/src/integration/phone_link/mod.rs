@@ -6,6 +6,7 @@ mod lyrics;
 pub mod phones;
 pub mod serve;
 pub mod snapshot;
+mod stats;
 
 use crate::playback::Session;
 use phones::{PhoneInfo, Phones};
@@ -143,6 +144,7 @@ impl PhoneLink {
         }
         // Answered only now: a phone asks for the library next, and gets the copy that has its changes.
         replies.send();
+        stats::refresh(&self.shared, s);
         if Instant::now() < self.next_check {
             return;
         }
