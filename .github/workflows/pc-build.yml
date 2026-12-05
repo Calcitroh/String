@@ -1,0 +1,45 @@
+# A test String for a PC, with the phone link, built on GitHub's Windows machines so a person's own PC stays free.
+# Started by hand (gh workflow run pc-build.yml --ref iphone) or when this file changes. No secrets. The download is
+# String.exe alone, kept for 7 days: a loose copy that is never installed, so it never updates itself.
+name: PC test build
+on:
+  push:
+    branches: [iphone]
+    paths: ['.github/workflows/pc-build.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pc-build-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v5
+      # Starts from the PC tests' saved build where it can; this job only reads that cache.
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: native-${{ runner.os }}-${{ hashFiles('native/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            native-${{ runner.os }}-${{ hashFiles('native/Cargo.lock') }}-
+            native-${{ runner.os }}-
+      # The toolchain file pins stable MSVC; rustup installs it on first use.
+      - run: rustup show
+      - run: cargo build --release -p string-app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: String-pc-test-${{ github.run_number }}
+          path: native/target/release/String.exe
+          retention-days: 7
+          if-no-files-found: error
