@@ -104,14 +104,35 @@ final class SongSyncTests: XCTestCase {
             id: "s9", title: "Lantern", artist: "ash", album: "A", albumKey: "A", artistKey: "ash", duration: 1,
             number: 1, disc: 1, year: 2020, navidrome: "n9")
         let arrived = await songs.fetchNow(song)
-        XCTAssertTrue(arrived)
+        XCTAssertEqual(arrived, .ready)
         XCTAssertNotNil(store.file(navidrome: "n9"))
         XCTAssertEqual(asked.asked, [false])
         let elsewhere = Song(
             id: "s8", title: "Ember", artist: "ash", album: "A", albumKey: "A", artistKey: "ash", duration: 1,
             number: 1, disc: 1, year: 2020)
         let missing = await songs.fetchNow(elsewhere)
-        XCTAssertFalse(missing, "a song Navidrome doesn't have can't come")
+        XCTAssertEqual(missing, .missing, "a song Navidrome doesn't have can't come, and the next one still may")
+    }
+
+    /// Without a Navidrome login nothing can come: the player stops trying for the rest of the list.
+    func test_noLoginSaysSo() async throws {
+        let songs = sync(try store(holding: []), login: nil)
+        let song = Song(
+            id: "s9", title: "Lantern", artist: "ash", album: "A", albumKey: "A", artistKey: "ash", duration: 1,
+            number: 1, disc: 1, year: 2020, navidrome: "n9")
+        let result = await songs.fetchNow(song)
+        XCTAssertEqual(result, .noLogin)
+    }
+
+    /// Navidrome saying it hasn't got the file is that one song missing, not the PC away.
+    func test_aFileNavidromeLacksIsMissingNotAFailure() async throws {
+        StubProtocol.answer(404, "")
+        let songs = sync(try store(holding: []), login: login, wifiOnly: WifiAsked())
+        let song = Song(
+            id: "s9", title: "Lantern", artist: "ash", album: "A", albumKey: "A", artistKey: "ash", duration: 1,
+            number: 1, disc: 1, year: 2020, navidrome: "n9")
+        let result = await songs.fetchNow(song)
+        XCTAssertEqual(result, .missing)
     }
 
     /// Settings: how many of the library's songs are on the phone, and their space.

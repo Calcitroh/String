@@ -84,24 +84,35 @@ final class SongSync {
         defaults.bool(forKey: Self.filledKey)
     }
 
-    /// Fetches one song now, whole, ahead of the rest: true once it is on the phone.
-    func fetchNow(_ song: Song) async -> Bool {
+    /// Fetches one song now, whole, ahead of the rest, and says how it went: `.missing` is this song alone (Navidrome
+    /// hasn't got it), the others (no login, the PC away, no room) hold for the rest of the list.
+    func fetchNow(_ song: Song) async -> PlaybackFetchResult {
         guard let id = song.navidrome else {
-            return false
+            return .missing
         }
         if store.file(navidrome: id) != nil {
-            return true
+            return .ready
         }
-        guard let login = login(), let client = try? NavidromeClient(login: login, session: session(false)) else {
-            return false
+        guard let login = login() else {
+            return .noLogin
+        }
+        let client: NavidromeClient
+        do {
+            client = try NavidromeClient(login: login, session: session(false))
+        } catch {
+            return .failed(.badAddress)
         }
         let target = store.incoming(navidrome: id)
         do {
             try await client.download(id: id, to: target)
-            try store.keep(navidrome: id, from: target)
-            return true
         } catch {
-            return false
+            return PlaybackFetchResult(error)
+        }
+        do {
+            try store.keep(navidrome: id, from: target)
+            return .ready
+        } catch {
+            return .failed(.couldNotSave)
         }
     }
 
