@@ -26,6 +26,8 @@ struct SearchScreen: View {
         let albums = q.isEmpty ? [] : library.albums.filter { $0.name.lowercased().contains(q) }
         let artists = q.isEmpty ? [] : library.artists.filter { $0.name.lowercased().contains(q) }
         let songs = q.isEmpty ? [] : library.songs.filter { $0.title.lowercased().contains(q) }
+        // Made once for every row's play list, not once per row.
+        let songIDs = songs.map(\.id)
         let coverTint = library.art == .tinted ? library.tint : nil
         VStack(alignment: .leading, spacing: 0) {
             HeadingText("Search", size: 22)
@@ -61,7 +63,7 @@ struct SearchScreen: View {
             .background(Palette.bg2.color, in: Capsule())
             .overlay(Capsule().strokeBorder(Palette.hair2.color, lineWidth: 1))
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                LazyVStack(alignment: .leading, spacing: 22) {
                     if library.songs.isEmpty, let emptyLine {
                         Text(emptyLine)
                             .font(Typeface.ui(14))
@@ -82,9 +84,9 @@ struct SearchScreen: View {
                                 Button {
                                     open(.album(album.key))
                                 } label: {
-                                    HStack(spacing: 14) {
+                                    HStack(spacing: 12) {
                                         CoverView(seed: album.key, tint: coverTint)
-                                            .frame(width: 54, height: 54)
+                                            .frame(width: 42, height: 42)
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text(album.name)
                                                 .font(Typeface.ui(15, .medium))
@@ -114,13 +116,14 @@ struct SearchScreen: View {
                         }
                     }
                     if !songs.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
+                        // Lazy: a one-letter search can match thousands of songs, and only the rows on screen are made.
+                        LazyVStack(alignment: .leading, spacing: 4) {
                             SectionHeading("Songs", count: "\(songs.count)")
                             ForEach(Array(songs.enumerated()), id: \.element.id) { i, song in
                                 SongRow(
                                     song: song, lead: .cover, liked: liked.contains(song.id), tint: library.tint,
                                     coverTint: coverTint)
-                                .plays(songs.map(\.id), from: i, context: .search)
+                                .plays(songIDs, from: i, context: .search)
                             }
                         }
                     }

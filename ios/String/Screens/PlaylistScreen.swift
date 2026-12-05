@@ -14,6 +14,7 @@ struct PlaylistScreen: View {
 
     var body: some View {
         let songs = playlist.songs.compactMap { library.song($0) }
+        let ids = songs.map(\.id)
         let total = songs.reduce(0) { $0 + $1.duration }
         let coverTint = library.art == .tinted ? library.tint : nil
         // A list rather than a stack, for the swipe; drawn as the other pages are, with no rows' own lines or fills.
@@ -27,9 +28,9 @@ struct PlaylistScreen: View {
                             ? "No songs yet"
                             : "\(songCount(songs.count)) · \(length(total, short: false))",
                         tint: library.tint, canPlay: !songs.isEmpty,
-                        play: { player?.play(songs.map(\.id), from: 0, context: .playlist(playlist.id)) },
+                        play: { player?.play(ids, from: 0, context: .playlist(playlist.id)) },
                         shuffled: player?.shuffled == true && player?.queue?.context == .playlist(playlist.id),
-                        shuffle: { player?.playShuffled(songs.map(\.id), context: .playlist(playlist.id)) }
+                        shuffle: { player?.playShuffled(ids, context: .playlist(playlist.id)) }
                     ) {
                         PlaylistCover(playlist: playlist, library: library)
                     }
@@ -49,7 +50,7 @@ struct PlaylistScreen: View {
                     SongRow(
                         song: song, lead: .cover, liked: liked.contains(song.id), current: song == now?.song,
                         tint: library.tint, coverTint: coverTint)
-                    .plays(songs.map(\.id), from: i, context: .playlist(playlist.id))
+                    .plays(ids, from: i, context: .playlist(playlist.id))
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                         Button {
                             hub?.remove(song.id, from: playlist.id)

@@ -68,6 +68,7 @@ struct AlbumScreen: View {
 
     var body: some View {
         let songs = album.songs.compactMap { library.song($0) }
+        let ids = songs.map(\.id)
         let total = songs.reduce(0) { $0 + $1.duration }
         let coverTint = library.art == .tinted ? library.tint : nil
         ScrollView {
@@ -75,10 +76,10 @@ struct AlbumScreen: View {
                 BackButton(action: back)
                 CollectionHeader(
                     kind: songs.count == 1 ? "Single" : "Album", name: album.name,
-                    facts: "\(album.artist) · \(album.year) · \(songCount(songs.count)), \(length(total, short: false))",
-                    tint: library.tint, play: { player?.play(songs.map(\.id), from: 0, context: .album(album.key)) },
+                    facts: "\(album.artist) · \(album.year) · \(songCount(songs.count)) · \(length(total, short: false))",
+                    tint: library.tint, play: { player?.play(ids, from: 0, context: .album(album.key)) },
                     shuffled: player?.shuffled == true && player?.queue?.context == .album(album.key),
-                    shuffle: { player?.playShuffled(songs.map(\.id), context: .album(album.key)) }
+                    shuffle: { player?.playShuffled(ids, context: .album(album.key)) }
                 ) {
                     CoverView(seed: album.key, tint: coverTint)
                 }
@@ -94,11 +95,11 @@ struct AlbumScreen: View {
                 .padding(.bottom, 8)
                 Rule(color: Palette.hair)
                 LazyVStack(spacing: 0) {
-                    ForEach(songs) { song in
+                    ForEach(Array(songs.enumerated()), id: \.element.id) { i, song in
                         SongRow(
                             song: song, lead: .number, liked: liked.contains(song.id), current: song == now?.song,
                             showArtist: song.artist != album.artist, tint: library.tint)
-                        .plays(songs.map(\.id), from: songs.firstIndex(of: song) ?? 0, context: .album(album.key))
+                        .plays(ids, from: i, context: .album(album.key))
                     }
                 }
                 .padding(.top, 4)
