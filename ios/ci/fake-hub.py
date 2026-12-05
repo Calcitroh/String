@@ -101,10 +101,11 @@ def main():
     parser.add_argument("port", type=int)
     parser.add_argument("--changes", help="file each batch of the phone's changes is added to, one JSON line each")
     parser.add_argument("--hold-changes", action="store_true", help="answer as a String not taking changes yet")
+    parser.add_argument("--host", default="127.0.0.1", help="the address to listen on")
     args = parser.parse_args()
     with open(args.snapshot, "rb") as f:
         body = f.read()
-    server = Server(("127.0.0.1", args.port), make_handler(body, args.changes, args.hold_changes))
+    server = Server((args.host, args.port), make_handler(body, args.changes, args.hold_changes))
     host, port = server.server_address[:2]
     print(f"listening on {host}:{port}", flush=True)
     server.serve_forever()

@@ -84,12 +84,12 @@ class Server(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
-def main(tones, port):
-    server = Server(("127.0.0.1", int(port)), make_handler(Path(tones)))
+def main(tones, port, host="127.0.0.1"):
+    server = Server((host, int(port)), make_handler(Path(tones)))
     host, port = server.server_address[:2]
     print(f"listening on {host}:{port}", flush=True)
     server.serve_forever()
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    main(*sys.argv[1:4])

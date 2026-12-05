@@ -73,8 +73,13 @@ xcrun simctl ui "$udid" appearance dark
 
 # Pairing, as a person does it, with a stand-in for String on the PC on this machine's loopback (the simulator shares
 # it). A fresh install first: no library, no pairing (the Keychain outlives an uninstall, so it's reset too).
+# A real phone reaches String and Navidrome at the PC's Tailscale address (100.64.0.0/10). App Transport Security let
+# 127.0.0.1 through but stopped such an address on a real iPhone, so the stand-ins listen on one, added to loopback.
+tailnet=100.101.102.103
+sudo ifconfig lo0 alias "$tailnet" up
 port=47533
-python3 "$here/fake-hub.py" "$here/../StringTests/Fixtures/snapshot-v1.json" "$port" > "$out/../fake-hub.log" 2>&1 &
+python3 "$here/fake-hub.py" "$here/../StringTests/Fixtures/snapshot-v1.json" "$port" --host "$tailnet" \
+  > "$out/../fake-hub.log" 2>&1 &
 hub=$!
 trap 'kill "$hub" 2> /dev/null || true' EXIT
 for _ in $(seq 1 150); do
@@ -90,7 +95,7 @@ shot hub-pair.png -screen pair
 # What the iPhone's Camera does with String's QR code: opens its link in the app, which pairs and fetches. Handed
 # over at launch: iOS asks "Open in String?" before it passes a link from simctl openurl, and no script can answer.
 seen="GET /v1/snapshot" in_log="$out/../fake-hub.log" \
-  shot hub-paired-home.png -open "string-phone://pair?h=127.0.0.1&p=$port&c=ABCD2345"
+  shot hub-paired-home.png -open "string-phone://pair?h=$tailnet&p=$port&c=ABCD2345"
 shot hub-paired-library.png -screen albums
 shot hub-settings.png -screen settings
 grep -q "POST /v1/pair" "$out/../fake-hub.log" || { echo "the phone never asked to pair"; cat "$out/../fake-hub.log"; exit 1; }
@@ -98,7 +103,8 @@ grep -q '"GET /v1/snapshot HTTP/1.1" 304' "$out/../fake-hub.log" || { echo "the 
 # The songs come over from a stand-in for Navidrome (two made-up tones for the two songs it has), with the login
 # handed over at launch as Settings would keep it. Settings then counts them on the phone.
 nd_port=47534
-python3 "$here/fake-navidrome.py" "$here/../StringTests/Fixtures/tones" "$nd_port" > "$out/../fake-navidrome.log" 2>&1 &
+python3 "$here/fake-navidrome.py" "$here/../StringTests/Fixtures/tones" "$nd_port" "$tailnet" \
+  > "$out/../fake-navidrome.log" 2>&1 &
 navidrome=$!
 trap 'kill "$hub" "$navidrome" 2> /dev/null || true' EXIT
 for _ in $(seq 1 150); do
@@ -106,7 +112,7 @@ for _ in $(seq 1 150); do
   sleep 0.2
 done
 grep -q "listening on" "$out/../fake-navidrome.log" || { echo "the fake Navidrome didn't start"; cat "$out/../fake-navidrome.log"; exit 1; }
-shot hub-songs-home.png -navidrome "127.0.0.1:$nd_port" listener made-up-password
+shot hub-songs-home.png -navidrome "$tailnet:$nd_port" listener made-up-password
 for _ in $(seq 1 100); do
   [ "$(grep -c 'GET /rest/download' "$out/../fake-navidrome.log")" -ge 2 ] && break
   sleep 0.2
