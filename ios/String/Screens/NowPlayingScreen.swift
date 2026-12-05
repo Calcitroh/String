@@ -29,7 +29,7 @@ struct NowPlayingScreen: View {
                     Spacer()
                     VStack(spacing: 3) {
                         HeadingText("Playing from", size: 10, color: Palette.faint)
-                        Text(song.album)
+                        Text(Self.source(player?.queue?.context, song: song, library: library))
                             .font(Typeface.ui(13, .medium))
                             .foregroundStyle(Palette.secondary.color)
                             .lineLimit(1)
@@ -105,6 +105,21 @@ struct NowPlayingScreen: View {
                 .padding(.top, 16)
                 .padding(.bottom, 8)
             }
+        }
+    }
+}
+
+extension NowPlayingScreen {
+    /// What "Playing from" names: where the list playing came from (the song's album when nothing says).
+    static func source(_ context: PlayQueue.Context?, song: Song, library: Library) -> String {
+        switch context {
+        case .album(let key)?: library.album(key)?.name ?? song.album
+        case .artist(let key)?: library.artists.first { $0.key == key }?.name ?? song.artist
+        case .songs?: "Songs"
+        case .liked?: "Liked songs"
+        case .playlist(let id)?: library.playlists.first { $0.id == id }?.name ?? "A playlist"
+        case .search?: "Search"
+        case nil: song.album
         }
     }
 }

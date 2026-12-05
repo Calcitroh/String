@@ -43,7 +43,7 @@ fi
 cat > ios/Config/Local.xcconfig << EOF
 STRING_BUNDLE_ID = $bundle
 CURRENT_PROJECT_VERSION = $build
-STRING_BUILD_DATE = $(date -u +%Y-%m-%d)
+STRING_BUILD_DATE = $(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
 (cd ios && xcodegen generate --quiet)
 
