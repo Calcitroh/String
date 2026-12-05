@@ -193,9 +193,15 @@ final class PlayerEngineTests: XCTestCase {
         XCTAssertEqual(heard(player, 100).filter { $0 != 0.75 }.count, 0)
     }
 
-    /// When the list ends, the sound rests too.
+    /// When the list ends, the sound rests too. A library of one song, so nothing plays on after it.
     func test_theListEndingLetsTheSoundRest() {
-        let player = engine()
+        let one = Library(
+            songs: [library.songs[0]], albums: [Album(key: "A", name: "A", artist: "ash", year: 2020, songs: ["s1"])],
+            artists: [Artist(key: "ash", name: "ash", songs: ["s1"])], liked: [], playlists: [], tint: .mono,
+            art: .tinted)
+        let player = PlayerEngine(
+            library: { one }, file: { URL(filePath: "/made-up/\($0.id)") },
+            open: { _ in Tone(frames: 1_000, value: 0.25) }, output: .offline)
         player.play(["s1"], from: 0, context: .album("A"))
         _ = heard(player, 3_000)
         XCTAssertEqual(player.now?.playing, false)
