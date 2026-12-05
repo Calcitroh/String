@@ -11,12 +11,14 @@ final class PlayerEngineTests: XCTestCase {
         let frames: Int64
         let value: Float
         let ramp: Bool
+        let canSeek: Bool
         private var at: Int64 = 0
 
-        init(frames: Int64, value: Float, ramp: Bool = false) {
+        init(frames: Int64, value: Float, ramp: Bool = false, canSeek: Bool = true) {
             self.frames = frames
             self.value = value
             self.ramp = ramp
+            self.canSeek = canSeek
         }
 
         func read(into buffer: AVAudioPCMBuffer) -> Int {
@@ -33,7 +35,7 @@ final class PlayerEngineTests: XCTestCase {
 
         func seek(to frame: Int64) -> Bool {
             at = min(max(0, frame), frames)
-            return true
+            return canSeek
         }
     }
 
@@ -101,7 +103,7 @@ final class PlayerEngineTests: XCTestCase {
         player.play(["s4", "s1"], from: 0, context: .album("A"))
         _ = heard(player, 100)
         XCTAssertEqual(player.now?.song.id, "s1")
-        XCTAssertEqual(player.note, "Away isn't on this phone yet, so it was skipped.")
+        XCTAssertEqual(player.note, "Skipped \(library.songs[3].title): it isn't on this phone and your PC couldn't send it.")
     }
 
     /// Nothing in the list can play (none of it on the phone): it stops with a note, rather than go round for ever.
@@ -135,7 +137,7 @@ final class PlayerEngineTests: XCTestCase {
                 if sends {
                     arrivals.ids.insert(song.id)
                 }
-                return sends
+                return sends ? .ready : .missing
             },
             output: .offline)
     }
@@ -146,6 +148,9 @@ final class PlayerEngineTests: XCTestCase {
         let player = fetching(sends: true, arrivals: arrivals)
         player.play(["s4", "s1"], from: 0, context: .album("A"))
         XCTAssertEqual(player.fetching?.id, "s4")
+        XCTAssertTrue(player.playing)
+        XCTAssertFalse(player.soundOn)
+        XCTAssertEqual(player.now?.playing, true, "Pause can still cancel the intent to play")
         XCTAssertEqual(player.now?.song.id, "s4")
         await player.settled()
         let out = heard(player, 100)
@@ -163,7 +168,7 @@ final class PlayerEngineTests: XCTestCase {
         let out = heard(player, 100)
         XCTAssertEqual(out.filter { $0 != 0.25 }.count, 0, "s1 plays instead")
         XCTAssertEqual(player.now?.song.id, "s1")
-        XCTAssertEqual(player.note, "Away isn't on this phone yet, and your PC didn't send it.")
+        XCTAssertEqual(player.note, "Skipped \(library.songs[3].title): it isn't on this phone and your PC couldn't send it.")
     }
 
     func test_pausingHoldsThePlace() {
@@ -271,8 +276,10 @@ final class PlayerEngineTests: XCTestCase {
         _ = heard(player, 24_000)
         player.toggle()
         _ = heard(player, 30_000)
-        XCTAssertEqual(reports.list.first, Report(song: "s1", seconds: 1, counted: true, ended: true))
-        XCTAssertEqual(reports.list.count, 1)
+        XCTAssertEqual(reports.list, [
+            Report(song: "s1", seconds: 0.5, counted: false, ended: true),
+            Report(song: "s1", seconds: 0.5, counted: true, ended: true),
+        ])
     }
 
     /// A jump forward isn't heard; the play counts by where the song got to, as on the PC.
@@ -389,7 +396,7 @@ final class PlayerEngineTests: XCTestCase {
                 let id = url.lastPathComponent
                 opened.append(id)
                 return Tone(frames: 150_001, value: id == "s2" ? 0.375 : 0.125, ramp: true)
-            }, fetch: { _ in false }, output: .offline)
+            }, fetch: { _ in .missing }, output: .offline)
         player.play(["s1", "s2"], from: 1, context: .playlist("p"))
         _ = heard(player, 100_003)
         XCTAssertEqual(player.fetching?.id, "s3")
@@ -475,5 +482,213 @@ final class PlayerEngineTests: XCTestCase {
         restored.play(ids, from: 2, context: .songs)
         XCTAssertEqual(restored.queue?.songs.first, "s3")
         XCTAssertEqual(restored.queue?.repeatMode, .all)
+    }
+
+    func test_aLateRefillRestartsAtTheFirstUnheardDecoderFrame() {
+        let player = rampPlayer { _ in }
+        player.play(["s1", "s2"], from: 0, context: .songs)
+        let late = player.render(103_000, servicingRefills: false)
+        XCTAssertEqual(late.floatChannelData![0][96_000], 0)
+        assertRamp(heard(player, 54_001), value: 0.125, from: 96_000)
+        assertRamp(heard(player, 100), value: 0.375, from: 0)
+    }
+
+    func test_backgroundReadAheadSurvivesSeveralSecondsAndPublishesPositionOnReturn() {
+        let player = PlayerEngine(
+            library: { [library] in library }, file: { URL(filePath: "/made-up/\($0.id)") },
+            open: { _ in Tone(frames: 1_100_000, value: 0.25) }, output: .offline)
+        player.play(["s1"], from: 0, context: .songs)
+        player.setBackground(true)
+        let last = player.now?.position
+        let block = player.render(900_000, servicingRefills: false)
+        XCTAssertEqual(block.floatChannelData![0][899_999], 0.25)
+        _ = heard(player, 1)
+        XCTAssertEqual(player.now?.position, last)
+        player.setBackground(false)
+        XCTAssertEqual(player.now?.position ?? -1, 900_001 / 48_000.0, accuracy: 1e-9)
+    }
+
+    func test_spectrumStartsWithBufferedAudioAndReleasesMeasurementsWhenHidden() {
+        let date = Date(timeIntervalSince1970: 1_000)
+        let player = PlayerEngine(
+            library: { [library] in library }, file: { URL(filePath: "/made-up/\($0.id)") },
+            open: { _ in Tone(frames: 1_100_000, value: 0) }, output: .offline, wallTime: { date })
+        player.play(["s1"], from: 0, context: .songs)
+        _ = heard(player, 12_300)
+        XCTAssertEqual(player.measuredFrameCount, 0)
+        player.wantsBands = true
+        let batch = player.bands(ahead: 3)
+        XCTAssertEqual(batch.frames, Array(repeating: [Float](repeating: 0, count: 64), count: 3))
+        XCTAssertEqual(batch.start.timeIntervalSince(date), -300 / 48_000.0, accuracy: 1e-6)
+        player.setBackground(true)
+        XCTAssertEqual(player.measuredFrameCount, 0)
+        XCTAssertTrue(player.bands(ahead: 1).frames.isEmpty)
+        player.setBackground(false)
+        XCTAssertEqual(player.bands(ahead: 1).frames.count, 1)
+        player.pause()
+        XCTAssertTrue(player.bands(ahead: 1).frames.isEmpty)
+        player.wantsBands = false
+        XCTAssertEqual(player.measuredFrameCount, 0)
+    }
+
+    func test_allEmptySourcesStopWithinOneRefill() {
+        var opens = 0
+        let ids = library.songs.map(\.id)
+        let player = PlayerEngine(
+            library: { [library] in library }, file: { URL(filePath: "/made-up/\($0.id)") },
+            open: { _ in
+                opens += 1
+                return Tone(frames: 0, value: 0)
+            }, output: .offline)
+        player.play(ids, from: 0, context: .songs)
+        XCTAssertLessThanOrEqual(opens, 2 * ids.count + 1)
+        XCTAssertFalse(player.playing)
+        XCTAssertFalse(player.soundOn)
+        XCTAssertEqual(player.note, "None of these songs could be played.")
+    }
+
+    func test_sharedFetchFailureTriesOncePerListAndImmediatelyFindsLocalAudio() async {
+        for failure: PlaybackFetchResult in [.noLogin, .failed(.unreachable), .failed(.couldNotSave)] {
+            var requests: [String] = []
+            let player = PlayerEngine(
+                library: { [library] in library },
+                file: { $0.id == "s3" ? URL(filePath: "/made-up/s3") : nil },
+                open: { _ in Tone(frames: 150_001, value: 0.25) },
+                fetch: { song in requests.append(song.id); return failure }, output: .offline)
+            player.play(["s1", "s2", "s3"], from: 0, context: .playlist("p"))
+            XCTAssertFalse(player.soundOn)
+            await player.settled()
+            XCTAssertEqual(requests, ["s1"])
+            XCTAssertEqual(heard(player, 1), [0.25])
+            XCTAssertEqual(player.now?.song.id, "s3")
+            XCTAssertEqual(player.note, failure.pauseReason)
+            player.play(["s2", "s3"], from: 0, context: .playlist("p"))
+            await player.settled()
+            XCTAssertEqual(requests, ["s1", "s2"])
+        }
+    }
+
+    func test_fetchResultDistinguishesMissingMediaFromFailuresSharedByTheList() {
+        XCTAssertEqual(PlaybackFetchResult(.failed(70, "")), .missing)
+        XCTAssertEqual(PlaybackFetchResult(.unexpected(404)), .missing)
+        XCTAssertNil(PlaybackFetchResult.missing.pauseReason)
+        XCTAssertEqual(PlaybackFetchResult(.unexpected(403)), .failed(.refused))
+        XCTAssertEqual(PlaybackFetchResult(.unreachable), .failed(.unreachable))
+        XCTAssertEqual(PlaybackFetchResult(.couldNotSave), .failed(.couldNotSave))
+        XCTAssertNotEqual(PlaybackFetchResult.noLogin.pauseReason, PlaybackFetchResult(.couldNotSave).pauseReason)
+    }
+
+    func test_anUnreachablePCWithNoLocalAudioStopsAndLeavesTheReason() async {
+        var attempts = 0
+        let player = PlayerEngine(
+            library: { [library] in library }, file: { _ in nil },
+            fetch: { _ in attempts += 1; return .failed(.unreachable) }, output: .offline)
+        player.play(library.songs.map(\.id), from: 0, context: .songs)
+        await player.settled()
+        XCTAssertEqual(attempts, 1)
+        XCTAssertFalse(player.playing)
+        XCTAssertFalse(player.soundOn)
+        XCTAssertEqual(player.note, NavidromeError.unreachable.words)
+    }
+
+    func test_outputRestsAtTheLastLocalBufferAndResumesAtTheFirstDownloadedFrame() async {
+        var arrived = false
+        let player = PlayerEngine(
+            library: { [library] in library },
+            file: { $0.id == "s1" || arrived ? URL(filePath: "/made-up/\($0.id)") : nil },
+            open: { url in
+                let first = url.lastPathComponent == "s1"
+                return Tone(frames: first ? 1_000 : 150_001, value: first ? 0.25 : 0.5, ramp: true)
+            }, fetch: { _ in arrived = true; return .ready }, output: .offline)
+        player.play(["s1", "s2"], from: 0, context: .playlist("p"))
+        XCTAssertTrue(player.soundOn)
+        assertRamp(heard(player, 1_000), value: 0.25, from: 0)
+        XCTAssertTrue(player.playing)
+        XCTAssertFalse(player.soundOn)
+        XCTAssertEqual(player.fetching?.id, "s2")
+        XCTAssertTrue(heard(player, 2_400).allSatisfy { $0 == 0 })
+        await player.settled()
+        XCTAssertTrue(player.soundOn)
+        assertRamp(heard(player, 100), value: 0.5, from: 0)
+    }
+
+    func test_oneMissingFileAllowsTheNextDownloadAndAUserPauseSurvivesArrival() async {
+        var local: Set<String> = []
+        var requests: [String] = []
+        let player = PlayerEngine(
+            library: { [library] in library },
+            file: { local.contains($0.id) ? URL(filePath: "/made-up/\($0.id)") : nil },
+            open: { _ in Tone(frames: 150_001, value: 0.5) },
+            fetch: { song in
+                requests.append(song.id)
+                if song.id == "s1" { return .missing }
+                local.insert(song.id)
+                return .ready
+            }, output: .offline)
+        player.play(["s1", "s2"], from: 0, context: .songs)
+        player.pause()
+        await player.settled()
+        XCTAssertEqual(requests, ["s1", "s2"])
+        XCTAssertFalse(player.playing)
+        XCTAssertFalse(player.soundOn)
+        player.resume()
+        XCTAssertEqual(heard(player, 1), [0.5])
+        XCTAssertEqual(player.now?.song.id, "s2")
+    }
+
+    func test_failedSeekReopensAtZeroAndCreditsOnlyTheFramesReached() {
+        var counted: [Bool] = []
+        let player = PlayerEngine(
+            library: { [library] in library }, file: { URL(filePath: "/made-up/\($0.id)") },
+            open: { _ in Tone(frames: 150_001, value: 0.125, ramp: true, canSeek: false) },
+            heard: { kind, _, ended in
+                if ended, case .heard(_, _, _, _, let play) = kind { counted.append(play) }
+            }, output: .offline)
+        player.play(["s1", "s2"], from: 0, context: .songs)
+        player.seek(to: 1)
+        assertRamp(heard(player, 100), value: 0.125, from: 0)
+        XCTAssertEqual(player.now?.position ?? -1, 100 / 48_000.0, accuracy: 1e-9)
+        player.next()
+        XCTAssertEqual(counted, [false])
+    }
+
+    func test_previousGoesBackOverBothMissingAndUndecodableSongs() {
+        let player = engine(broken: true)
+        player.play(["s1", "s4", "s2", "s3"], from: 0, context: .playlist("p"))
+        _ = heard(player, 1_100)
+        XCTAssertEqual(player.now?.song.id, "s3")
+        player.previous()
+        XCTAssertEqual(heard(player, 1), [0.25])
+        XCTAssertEqual(player.now?.song.id, "s1")
+    }
+
+    func test_aLongPauseReportsEachIntervalAtItsOwnTimeAndCountsTheSongOnce() {
+        var clock = Date(timeIntervalSince1970: 86_399)
+        var starts: [Date] = []
+        var seconds: [Double] = []
+        var counts: [Bool] = []
+        let player = PlayerEngine(
+            library: { [library] in library }, file: { URL(filePath: "/made-up/\($0.id)") },
+            open: { _ in Tone(frames: 150_001, value: 0.25) },
+            heard: { kind, start, ended in
+                if ended, case .heard(_, _, _, let duration, let counted) = kind {
+                    starts.append(start)
+                    seconds.append(duration)
+                    counts.append(counted)
+                }
+            }, output: .offline, wallTime: { clock })
+        player.play(["s1", "s2"], from: 0, context: .songs)
+        player.seek(to: 0.6)
+        _ = heard(player, 2_400)
+        player.pause()
+        clock = clock.addingTimeInterval(28_800)
+        player.resume()
+        _ = heard(player, 2_400)
+        player.next()
+        XCTAssertEqual(starts.count, 2)
+        XCTAssertEqual(starts.first?.timeIntervalSince1970 ?? 0, 86_398.95, accuracy: 1e-6)
+        XCTAssertEqual(starts.last?.timeIntervalSince1970 ?? 0, 115_198.95, accuracy: 1e-6)
+        XCTAssertEqual(seconds, [0.05, 0.05])
+        XCTAssertEqual(counts, [true, false])
     }
 }
