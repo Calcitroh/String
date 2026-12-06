@@ -30,26 +30,33 @@ struct LiveRecord: View {
         let pixels: Int
     }
 
+    /// Where the ring hears the music: the bands the player measured (none in the mockups).
+    private var feed: BandFeed? {
+        guard let player else { return nil }
+        return { count in player.bands(ahead: count) }
+    }
+
+    /// The label's picture for a record `side` points wide, at the screen's pixels.
+    private func request(side: CGFloat) -> Request {
+        let label = side / CGFloat(Ring.reach) * 0.36
+        let pixels = Int(min(CGFloat(Covers.coverPixels), max(1, (label * scale).rounded(.up))))
+        return Request(seed: seed, tint: coverTint, file: covers?.file(seed: seed), pixels: pixels)
+    }
+
+    private func load(_ request: Request) async {
+        let made = await CoverCache.shared.image(
+            seed: request.seed, file: request.file, pixels: request.pixels, tint: request.tint)
+        if let made, !Task.isCancelled {
+            image = made
+        }
+    }
+
     var body: some View {
         GeometryReader { geo in
-            let side = min(geo.size.width, geo.size.height)
-            let label = side / CGFloat(Ring.reach) * 0.36
-            let pixels = Int(min(CGFloat(Covers.coverPixels), max(1, (label * scale).rounded(.up))))
-            let request = Request(seed: seed, tint: coverTint, file: covers?.file(seed: seed), pixels: pixels)
-            let feed: (@MainActor (Int) -> (start: Date, frames: [[Float]]))? = player.map { engine in
-                { (count: Int) in engine.bands(ahead: count) }
-            }
-            RingRecordView(
-                image: image, tint: tint, playing: playing, still: still, sample: player == nil, feed: feed
-            )
-            .frame(width: geo.size.width, height: geo.size.height)
-            .task(id: request) {
-                let made = await CoverCache.shared.image(
-                    seed: seed, file: request.file, pixels: pixels, tint: coverTint)
-                if let made, !Task.isCancelled {
-                    image = made
-                }
-            }
+            let ask = request(side: min(geo.size.width, geo.size.height))
+            RingRecordView(image: image, tint: tint, playing: playing, still: still, sample: player == nil, feed: feed)
+                .frame(width: geo.size.width, height: geo.size.height)
+                .task(id: ask) { await load(ask) }
         }
         .aspectRatio(1, contentMode: .fit)
         .accessibilityHidden(true)
@@ -59,13 +66,16 @@ struct LiveRecord: View {
     }
 }
 
+/// Asks the player for the next `count` measurements of the music: when the first is heard, and the bands of each.
+typealias BandFeed = @MainActor (Int) -> (start: Date, frames: [[Float]])
+
 private struct RingRecordView: UIViewRepresentable {
     let image: CGImage?
     let tint: Tint
     let playing: Bool
     let still: Bool
     let sample: Bool
-    let feed: (@MainActor (Int) -> (start: Date, frames: [[Float]]))?
+    let feed: BandFeed?
 
     func makeUIView(context: Context) -> RingView {
         RingView()
@@ -80,7 +90,7 @@ private struct RingRecordView: UIViewRepresentable {
 /// The record and its ring in Core Animation layers. Sizes follow `Ring`: the record's radius is the unit, and the
 /// view is as wide as the ticks reach at their longest.
 final class RingView: UIView {
-    var feed: (@MainActor (Int) -> (start: Date, frames: [[Float]]))?
+    var feed: BandFeed?
 
     /// Frames handed over at a time (24 a second) and how often: each batch reaches past the next.
     private static let ahead = 22
