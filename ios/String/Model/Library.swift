@@ -53,6 +53,8 @@ struct Library: Sendable {
     let tint: Tint
     let art: CoverArt
     private let songIndex: [String: Song]
+    /// The songs' loops, as String on the PC plays them.
+    var loops: [String: SongLoop] = [:]
     private let albumIndex: [String: Album]
 
     init(
@@ -79,6 +81,11 @@ struct Library: Sendable {
 
     func album(_ key: String) -> Album? {
         albumIndex[key]
+    }
+
+    /// The song's loop, when String on the PC has one for it.
+    func loop(_ id: String) -> SongLoop? {
+        loops[id]
     }
 
     /// This library with the phone's waiting changes on top: a like first in Liked, an unlike gone, a new playlist

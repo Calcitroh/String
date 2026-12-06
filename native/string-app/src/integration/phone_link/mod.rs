@@ -59,6 +59,7 @@ struct Made {
     tint: Value,
     art: Value,
     shift: Value,
+    loops: Value,
     lyrics_online: bool,
 }
 
@@ -139,6 +140,7 @@ impl PhoneLink {
             tint: s.setting("tint").clone(),
             art: s.setting("artMono").clone(),
             shift: s.field("lyricsShift").clone(),
+            loops: s.field("loops").clone(),
             lyrics_online: *s.setting("lyricsOnline") == true,
         };
         if self.made.as_ref() != Some(&made) {

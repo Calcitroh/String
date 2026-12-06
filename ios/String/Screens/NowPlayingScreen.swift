@@ -77,7 +77,9 @@ struct NowPlayingScreen: View {
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 24)
-                SeekLine(position: now.position, duration: song.duration) { player?.seek(to: $0) }
+                SeekLine(
+                    position: now.position, duration: song.duration, loop: library.loop(song.id), tint: library.tint
+                ) { player?.seek(to: $0) }
                     .padding(.horizontal, 24)
                     .padding(.top, 8)
                 HStack(spacing: 0) {

@@ -48,6 +48,8 @@ struct Snapshot: Decodable, Sendable {
     let liked: [LikeDoc]
     let playlists: [PlaylistDoc]
     let lyricsShift: [String: Double]
+    /// Each song's loop set on the PC; nil from a PC that doesn't send them.
+    let loops: [String: SongLoop]?
 
     /// The newest wire format this app reads.
     static let readable = 1
@@ -92,5 +94,6 @@ extension Library {
             playlists: s.playlists.map { Playlist(id: $0.id, name: $0.name, songs: $0.songs) },
             tint: Tint(setting: s.tint),
             art: s.art == "colour" ? .colour : .tinted)
+        loops = s.loops ?? [:]
     }
 }

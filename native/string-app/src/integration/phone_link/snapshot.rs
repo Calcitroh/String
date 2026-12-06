@@ -20,7 +20,16 @@ pub struct Source {
     liked: Vec<LikeOut>,
     playlists: Vec<PlaylistOut>,
     lyrics_shift: BTreeMap<String, f64>,
+    loops: BTreeMap<String, LoopOut>,
     pub(super) lyrics_online: bool,
+}
+
+/// A song's loop, as String plays it (`Session::loop_for`): from `a` seconds to `b`, or to the song's end.
+#[derive(Serialize, Debug, PartialEq)]
+struct LoopOut {
+    a: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    b: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -84,6 +93,8 @@ struct Doc<'a> {
     liked: &'a [LikeOut],
     playlists: &'a [PlaylistOut],
     lyrics_shift: &'a BTreeMap<String, f64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    loops: &'a BTreeMap<String, LoopOut>,
 }
 #[derive(Serialize)]
 struct SongDoc<'a> {
@@ -215,6 +226,17 @@ impl Source {
                     .map(|v| (id.clone(), v))
             })
             .collect();
+        let loops = s
+            .field("loops")
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(id, _)| visible.contains(id.as_str()))
+            .filter_map(|(id, _)| {
+                s.loop_for(id)
+                    .map(|range| (id.clone(), LoopOut { a: range.start, b: range.end }))
+            })
+            .collect();
         Source {
             complete,
             profile: None,
@@ -235,6 +257,7 @@ impl Source {
             liked,
             playlists,
             lyrics_shift,
+            loops,
             lyrics_online: *s.setting("lyricsOnline") == true,
         }
     }
@@ -264,6 +287,7 @@ pub fn build(source: &Source, navidrome: &HashMap<String, String>) -> Built {
         liked: &source.liked,
         playlists: &source.playlists,
         lyrics_shift: &source.lyrics_shift,
+        loops: &source.loops,
     };
     let body = serde_json::to_vec(&doc).expect("plain JSON values");
     let version = Sha256::digest(&body)
@@ -337,6 +361,24 @@ mod tests {
         assert_eq!(ids(&d["albums"][0]["songs"]), [ONE, THREE]);
         assert_eq!(d["lyricsShift"], json!({ONE: -0.3}));
         assert_eq!(d["songs"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn loops_go_to_the_phone_as_string_plays_them() {
+        let s = session(json!({
+            "hidden": {TWO: true},
+            "loops": {
+                ONE: {"a": 2, "b": 4.5},
+                TWO: {"a": 3, "b": 9},
+                THREE: {"a": 1, "b": 1.5},
+                r"d:\music\gone.flac": {"a": 1, "b": 9},
+            },
+        }));
+        let d = doc(&s, &none());
+        assert_eq!(d["loops"], json!({ONE: {"a": 2.0, "b": 4.5}}), "hidden, too short and gone songs stay out");
+        let open = session(json!({"loops": {THREE: {"a": 30}}}));
+        assert_eq!(doc(&open, &none())["loops"], json!({THREE: {"a": 30.0}}), "no end: to the song's end");
+        assert!(doc(&session(json!({})), &none()).get("loops").is_none());
     }
 
     #[test]

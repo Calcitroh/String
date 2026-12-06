@@ -92,6 +92,8 @@ final class PlayerEngine {
     @ObservationIgnored private var feedFrom: Int64 = 0
     /// No more songs to read: the list ended.
     @ObservationIgnored private var dry = false
+    /// A loop just jumped back: the next piece fades in.
+    @ObservationIgnored private var fadeIn = false
     /// Frames heard since the node last started (offline output only; the device reads the node's clock).
     @ObservationIgnored private var heard: Int64 = 0
     /// The device's last reading of the node's clock.
@@ -498,10 +500,8 @@ final class PlayerEngine {
             if let reader, reader.play.number == play.number {
                 feeding = (play, reader.source, reader.at)
             }
-            var from = frame
-            for buffer in tail {
-                enqueue(buffer, play: play.number, from: from)
-                from += Int64(buffer.frameLength)
+            for piece in tail {
+                enqueue(piece.buffer, play: play.number, from: piece.from)
             }
             // The engine is already running. Resume the current song before opening its new successor.
             if playing { node.play() }
@@ -514,15 +514,16 @@ final class PlayerEngine {
         follow()
     }
 
-    /// Only the buffer under the playhead needs copying. Every later buffer of this play can be scheduled as-is.
-    private func remainingBuffers(of play: Int, from clock: Int64) -> [AVAudioPCMBuffer] {
-        var tail: [AVAudioPCMBuffer] = []
+    /// Only the buffer under the playhead needs copying. Every later buffer of this play can be scheduled as-is. Each
+    /// comes with the song frame it starts at (a loop's jump makes them run on from another place).
+    private func remainingBuffers(of play: Int, from clock: Int64) -> [(buffer: AVAudioPCMBuffer, from: Int64)] {
+        var tail: [(buffer: AVAudioPCMBuffer, from: Int64)] = []
         for (at, buffer) in audio {
             let end = at + Int64(buffer.frameLength)
             if end <= clock { continue }
             guard schedule.position(at: at)?.play == play else { break }
             if clock <= at {
-                tail.append(buffer)
+                tail.append((buffer, schedule.position(at: at)?.frame ?? 0))
             } else {
                 let length = AVAudioFrameCount(end - clock)
                 let rest = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: length)!
@@ -531,7 +532,7 @@ final class PlayerEngine {
                         from: buffer.floatChannelData![channel] + Int(clock - at), count: Int(length))
                 }
                 rest.frameLength = length
-                tail.append(rest)
+                tail.append((rest, schedule.position(at: clock)?.frame ?? 0))
             }
         }
         return tail
@@ -783,7 +784,22 @@ final class PlayerEngine {
 
             if let (play, source, at) = feeding {
                 let buffer = AVAudioPCMBuffer(pcmFormat: SongDecoder.format, frameCapacity: Self.piece)!
-                let n = source.read(into: buffer)
+                var n = source.read(into: buffer)
+                // A loop set on the PC: at its end (or the song's, for one running to the end) the song goes back to
+                // the loop's start, right here where it's read, so the jump is as gapless as a hand-over.
+                let span = play.queue.current.flatMap { lib.loop($0) }?.frames(rate: Self.rate, of: source.frames)
+                var back = false
+                if let span {
+                    if let end = span.b, at + Int64(n) >= end {
+                        n = Int(max(0, end - at))
+                        buffer.frameLength = AVAudioFrameCount(n)
+                        back = true
+                    } else if n < Int(Self.piece) {
+                        back = true
+                    }
+                }
+                // Nothing read where reading started: the loop can't go round, so the song ends as any would.
+                let stuck = n == 0 && at == (span?.a ?? at)
                 if n > 0 {
                     if recoverClockIfLate() { rebased = true }
                     if buffered.last?.number != play.number {
@@ -792,16 +808,26 @@ final class PlayerEngine {
                         buffered.append(entry)
                         skippedBefore = []
                     }
+                    if fadeIn {
+                        Self.fade(buffer, out: false)
+                        fadeIn = false
+                    }
+                    if back {
+                        Self.fade(buffer, out: true)
+                    }
                     enqueue(buffer, play: play.number, from: at)
                     feeding = (play, source, at + Int64(n))
                     skipped = 0
-                } else if buffered.last?.number != play.number {
+                } else if !back || stuck, buffered.last?.number != play.number {
                     // An empty or unreadable stream must not repeat forever without scheduling a frame.
                     if at == 0, let id = play.queue.current { unreadable.insert(id) }
                     skip(play, in: lib)
                     skipped += 1
                 }
-                if n < Int(Self.piece) {
+                if back, !stuck, let span, source.seek(to: span.a) {
+                    feeding = (play, source, span.a)
+                    fadeIn = true
+                } else if back || n < Int(Self.piece) {
                     feeding = nil
                     feedFrom = 0
                 }
@@ -813,6 +839,22 @@ final class PlayerEngine {
             }
         }
         if rebased { node.play() }
+    }
+
+    /// A short fade where a loop jumps (20 ms each side, the PC's 40 ms dip), so the cut doesn't click: out over a
+    /// buffer's last frames, or in over its first.
+    static func fade(_ buffer: AVAudioPCMBuffer, out: Bool, frames: Int = 960) {
+        guard let channels = buffer.floatChannelData else { return }
+        let n = Int(buffer.frameLength)
+        let span = min(frames, n)
+        guard span > 0 else { return }
+        for c in 0..<Int(buffer.format.channelCount) {
+            let samples = channels[c]
+            for i in 0..<span {
+                let gain = Float(i) / Float(span)
+                samples[out ? n - 1 - i : i] *= gain
+            }
+        }
     }
 
     private func skip(_ play: Play, in library: Library) {

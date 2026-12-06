@@ -36,9 +36,12 @@ enum SampleLibrary {
             Playlist(id: "p-rain", name: "Rain on the window", songs: pick([7, 13, 27, 34, 39, 42])),
             Playlist(id: "p-new", name: "New playlist", songs: []),
         ]
-        return Library(
+        var library = Library(
             songs: songs, albums: albums, artists: artists, liked: liked, playlists: playlists, tint: .mono,
             art: .tinted)
+        // Now Playing's song loops its middle, as one set on the PC would.
+        library.loops = [songs[2].id: SongLoop(a: 62, b: 118)]
+        return library
     }()
 
     /// Track three of Glass Harbour, a minute and a quarter in.

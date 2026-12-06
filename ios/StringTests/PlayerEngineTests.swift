@@ -93,6 +93,37 @@ final class PlayerEngineTests: XCTestCase {
         XCTAssertTrue(heard(player, 50).allSatisfy { $0 == 0.5 })
     }
 
+    /// A loop set on the PC: the song goes round between its two points sample for sample (a short fade at the cut),
+    /// and the next song waits.
+    func test_aLoopFromThePCGoesRoundAndTheNextSongWaits() {
+        var looped = library
+        looped.loops = ["s1": SongLoop(a: 1, b: 2)]
+        let player = PlayerEngine(
+            library: { [looped] in looped },
+            file: { song in URL(filePath: "/made-up/\(song.id)") },
+            open: { url in Tone(frames: url.lastPathComponent == "s1" ? 150_000 : 1_000, value: 0.25, ramp: true) },
+            output: .offline)
+        player.play(["s1", "s2"], from: 0, context: .album("A"))
+        let out = heard(player, 200_000)
+        let at = { (frame: Int) in 0.25 + Float(frame) / 2_097_152 }
+        XCTAssertEqual(out[50_000], at(50_000), accuracy: 1e-6)
+        XCTAssertEqual(out[95_999], 0, accuracy: 1e-6, "faded out at the loop's end")
+        XCTAssertEqual(out[96_000], 0, accuracy: 1e-6, "faded in at its start")
+        XCTAssertEqual(out[96_000 + 5_000], at(48_000 + 5_000), accuracy: 1e-6, "back to the loop's start")
+        XCTAssertEqual(out[144_000 + 5_000], at(48_000 + 5_000), accuracy: 1e-6, "and round again")
+        XCTAssertEqual(player.now?.song.id, "s1")
+        XCTAssertEqual(player.now?.position ?? -1, Double(48_000 + 8_000) / 48_000, accuracy: 1e-6)
+    }
+
+    func test_aLoopInFrames() {
+        XCTAssertTrue(SongLoop(a: 1, b: 2).frames(rate: 48_000, of: 150_000)! == (48_000, 96_000))
+        XCTAssertTrue(SongLoop(a: 2, b: nil).frames(rate: 48_000, of: 150_000)! == (96_000, 150_000))
+        XCTAssertTrue(SongLoop(a: 2, b: nil).frames(rate: 48_000, of: 0)! == (96_000, nil), "length not known yet")
+        XCTAssertTrue(SongLoop(a: 1, b: 9).frames(rate: 48_000, of: 150_000)! == (48_000, 150_000), "cut at the end")
+        XCTAssertNil(SongLoop(a: 1, b: 1.5).frames(rate: 48_000, of: 150_000), "under a second")
+        XCTAssertNil(SongLoop(a: 3, b: nil).frames(rate: 48_000, of: 150_000), "starts past the end")
+    }
+
     func test_songsJoinSampleForSample() {
         let player = engine()
         player.play(["s1", "s2", "s3"], from: 0, context: .album("A"))

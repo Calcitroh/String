@@ -19,10 +19,12 @@ enum SeekMath {
 
 /// Now Playing's seek line with mono times under it. Drag along it, or tap anywhere on it, to move in the song: the
 /// knob and the time follow the finger, and the song moves when it lets go. The line stays a hairline; the place to
-/// touch is taller.
+/// touch is taller. A loop set on the PC shows as a lit stretch between two marks, named under the line.
 struct SeekLine: View {
     let position: Double
     let duration: Double
+    var loop: SongLoop?
+    var tint: Tint = .mono
     var seek: (Double) -> Void = { _ in }
     /// Where the finger is, in seconds, while it's down.
     @State private var scrub: Double?
@@ -36,6 +38,21 @@ struct SeekLine: View {
                 let width = geo.size.width
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Palette.hair2.color).frame(height: 2)
+                    if let span = Self.span(loop, duration: duration) {
+                        let from = width * span.a
+                        let to = width * span.b
+                        Rectangle()
+                            .fill(tint.rgba.color.opacity(0.4))
+                            .frame(width: max(1, to - from), height: 2)
+                            .shadow(color: tint.rgba.color.opacity(0.5), radius: 3)
+                            .offset(x: from)
+                        ForEach([from, to], id: \.self) { x in
+                            Rectangle()
+                                .fill(tint.rgba.color.opacity(0.9))
+                                .frame(width: 1.5, height: 10)
+                                .offset(x: x - 0.75)
+                        }
+                    }
                     Rectangle().fill(Palette.text.color).frame(width: width * done, height: 2)
                     Circle()
                         .fill(Palette.text.color)
@@ -61,6 +78,11 @@ struct SeekLine: View {
             HStack {
                 Text(clock(shown))
                 Spacer()
+                if let loop, Self.span(loop, duration: duration) != nil {
+                    Text(verbatim: "LOOP \(clock(loop.a))–\(clock(loop.b ?? duration))")
+                        .foregroundStyle(tint.rgba.color.opacity(0.8))
+                    Spacer()
+                }
                 Text(clock(duration))
             }
             .font(Typeface.mono(11))
@@ -68,7 +90,9 @@ struct SeekLine: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Position")
-        .accessibilityValue("\(clock(position)) of \(clock(duration))")
+        .accessibilityValue(
+            "\(clock(position)) of \(clock(duration))"
+                + (loop.map { ", looping \(clock($0.a)) to \(clock($0.b ?? duration))" } ?? ""))
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: seek(SeekMath.step(from: position, by: 15, duration: duration))
@@ -76,5 +100,13 @@ struct SeekLine: View {
             @unknown default: break
             }
         }
+    }
+
+    /// The loop as shares of the line, or nil without one (or a song with no length yet).
+    static func span(_ loop: SongLoop?, duration: Double) -> (a: CGFloat, b: CGFloat)? {
+        guard let loop, duration > 0 else { return nil }
+        let a = min(1, max(0, loop.a / duration))
+        let b = min(1, max(0, (loop.b ?? duration) / duration))
+        return b > a ? (CGFloat(a), CGFloat(b)) : nil
     }
 }
