@@ -19,7 +19,7 @@ final class SongStore {
     let folder: URL
     private(set) var files: [String: SongFile]
     private(set) var indexProblem = false
-    @ObservationIgnored private var checkedLegacy: Set<String> = []
+    @ObservationIgnored private var verified: Set<String> = []
 
     init(folder: URL) {
         self.folder = folder
@@ -68,8 +68,8 @@ final class SongStore {
     func file(navidrome: String) -> URL? {
         guard let song = files[navidrome] else { return nil }
         let url = folder.appending(path: song.file)
-        // Older downloads were indexed even for an HTML proxy response. Validate them on first use.
-        if UUID(uuidString: url.deletingPathExtension().lastPathComponent) == nil, !checkedLegacy.contains(song.file) {
+        // Verify a reopened file once, when wanted. Old indexes can contain a proxy page or damaged audio.
+        if !verified.contains(song.file) {
             // File protection can temporarily prevent reads. Only discard a file the decoder could examine.
             guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
             try? handle.close()
@@ -77,7 +77,7 @@ final class SongStore {
                 remove([navidrome])
                 return nil
             }
-            checkedLegacy.insert(song.file)
+            verified.insert(song.file)
         }
         return url
     }
@@ -109,7 +109,12 @@ final class SongStore {
             try? fm.removeItem(at: target)
             throw error
         }
-        if let old { try? fm.removeItem(at: folder.appending(path: old.file)) }
+        // The download client decoded the incoming audio before handing it to the store.
+        verified.insert(name)
+        if let old {
+            verified.remove(old.file)
+            try? fm.removeItem(at: folder.appending(path: old.file))
+        }
     }
 
     /// Commit the new index first. A failed commit leaves every old song playable.
@@ -122,7 +127,10 @@ final class SongStore {
         do {
             try commit(updated)
         } catch { return false }
-        for song in gone { try? FileManager.default.removeItem(at: folder.appending(path: song.file)) }
+        for song in gone {
+            verified.remove(song.file)
+            try? FileManager.default.removeItem(at: folder.appending(path: song.file))
+        }
         return true
     }
 

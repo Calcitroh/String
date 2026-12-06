@@ -13,10 +13,11 @@ final class SongStoreTests: XCTestCase {
     }
 
     /// A downloaded file, as the client leaves it where the store said.
-    private func arrive(_ store: SongStore, _ navidrome: String, _ bytes: String = "fLaC made-up sound") throws {
+    private func arrive(_ store: SongStore, _ navidrome: String, _ bytes: String? = nil) throws {
         let file = store.incoming(navidrome: navidrome)
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(bytes.utf8).write(to: file)
+        let body = try bytes.map { Data($0.utf8) } ?? StubProtocol.tone()
+        try body.write(to: file)
         try store.keep(navidrome: navidrome, from: file)
     }
 
@@ -27,8 +28,21 @@ final class SongStoreTests: XCTestCase {
         XCTAssertEqual(again.kept, ["nd0001"])
         let file = try XCTUnwrap(again.file(navidrome: "nd0001"))
         XCTAssertEqual(file.pathExtension, "flac")
-        XCTAssertEqual(try Data(contentsOf: file), Data("fLaC made-up sound".utf8))
-        XCTAssertEqual(again.bytes, 18)
+        let tone = try StubProtocol.tone()
+        XCTAssertEqual(try Data(contentsOf: file), tone)
+        XCTAssertEqual(again.bytes, Int64(tone.count))
+    }
+
+    func test_reopenedUnreadableAudioOfTheIndexedSizeIsReleasedForDownload() throws {
+        let store = SongStore(folder: folder)
+        try arrive(store, "m")
+        let file = try XCTUnwrap(store.file(navidrome: "m"))
+        try Data(repeating: 0, count: Int(store.bytes)).write(to: file)
+        let reopened = SongStore(folder: folder)
+        XCTAssertTrue(reopened.kept.contains("m"))
+        XCTAssertNil(reopened.file(navidrome: "m"))
+        XCTAssertFalse(reopened.kept.contains("m"))
+        XCTAssertTrue(SongStore(folder: folder).kept.isEmpty)
     }
 
     func test_aFileGoneFromThePhoneIsFetchedAgain() throws {
@@ -63,7 +77,7 @@ final class SongStoreTests: XCTestCase {
         try Data("fLaC replacement".utf8).write(to: incoming)
         XCTAssertThrowsError(try store.keep(navidrome: "m", from: incoming, revision: "2"))
         XCTAssertEqual(store.file(navidrome: "m"), before)
-        XCTAssertEqual(try Data(contentsOf: before), Data("fLaC made-up sound".utf8))
+        XCTAssertEqual(try Data(contentsOf: before), try StubProtocol.tone())
         try fm.removeItem(at: index)
         try fm.moveItem(at: saved, to: index)
         XCTAssertEqual(SongStore(folder: folder).file(navidrome: "m"), before)

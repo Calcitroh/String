@@ -100,7 +100,11 @@ final class Downloader {
             if flight.revision == item.revision { return result }
             return await fetch(item, with: client)
         }
-        if let file = store.files[id], item.revision == nil || item.revision == file.revision { return nil }
+        if let file = store.files[id], item.revision == nil || item.revision == file.revision {
+            if store.file(navidrome: id) != nil { return nil }
+            // File protection or a failed index change can leave an inaccessible entry in place.
+            if store.files[id] != nil { return .couldNotSave }
+        }
         let task = Task<NavidromeError?, Never> {
             defer { self.transfers[id] = nil }
             let target = store.folder.appending(path: "incoming/\(UUID().uuidString)")
