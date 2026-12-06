@@ -1,6 +1,17 @@
 @testable import StringPhone
 import XCTest
 
+/// Leaves the response open until URLSession cancels the request.
+private final class PendingSongProtocol: URLProtocol, @unchecked Sendable {
+    static let started = Notification.Name("PendingSongProtocol.started")
+    static let stopped = Notification.Name("PendingSongProtocol.stopped")
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { NotificationCenter.default.post(name: Self.started, object: nil) }
+    override func stopLoading() { NotificationCenter.default.post(name: Self.stopped, object: nil) }
+}
+
 /// Songs coming down from Navidrome a few at a time: each one kept as it lands, a refusal or a silent PC pausing the
 /// rest with the reason in plain words, and a song Navidrome lacks skipped without stopping the others.
 @MainActor
@@ -54,6 +65,66 @@ final class DownloaderTests: XCTestCase {
         XCTAssertEqual(store.kept, ["n1", "n2", "n3", "n4", "n5", "n6"])
         XCTAssertEqual(downloader.state, .finished(skipped: 0))
         XCTAssertNil(downloader.state.line)
+    }
+
+    func test_skippingTheLastWaiterStopsTheNetworkRequestAndAllowsReplay() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PendingSongProtocol.self]
+        let session = URLSession(configuration: config)
+        let hanging = try NavidromeClient(login: login, session: session)
+        let store = SongStore(folder: folder)
+        let downloader = Downloader(store: store)
+        let item = try XCTUnwrap(plan(["n1"]).fetch.first)
+        let started = expectation(forNotification: PendingSongProtocol.started, object: nil)
+        let stopped = expectation(forNotification: PendingSongProtocol.stopped, object: nil)
+        let tap = Task { await downloader.fetch(item, with: hanging) }
+        let start = await XCTWaiter.fulfillment(of: [started], timeout: 3)
+        XCTAssertEqual(start, .completed)
+        tap.cancel()
+        let stop = await XCTWaiter.fulfillment(of: [stopped], timeout: 3)
+        XCTAssertEqual(stop, .completed, "skipping the song must stop URLSession before it receives any audio")
+        session.invalidateAndCancel()
+        let cancelled = await tap.value
+        XCTAssertEqual(cancelled, .cancelled)
+        XCTAssertTrue(store.kept.isEmpty)
+
+        answer { _ in "audio" }
+        let replay = await downloader.fetch(item, with: try client())
+        XCTAssertNil(replay)
+        XCTAssertEqual(store.kept, ["n1"])
+    }
+
+    func test_skippingPlaybackLeavesTheBulkWaiterDownloading() async throws {
+        let release = DispatchSemaphore(value: 0)
+        let tone = try StubProtocol.tone()
+        StubProtocol.answer { _ in
+            guard release.wait(timeout: .now() + 5) == .success else { throw URLError(.timedOut) }
+            return (200, ["Content-Type": "audio/flac"], tone)
+        }
+        let store = SongStore(folder: folder)
+        let downloader = Downloader(store: store)
+        let client = try client()
+        let plan = plan(["n1"])
+        let bulk = Task { await downloader.run(plan, client: client) }
+        for _ in 0..<200 where StubProtocol.requests.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(StubProtocol.requests.count, 1)
+        let joined = expectation(description: "playback asks for the same file")
+        let left = expectation(description: "the skipped caller returns while the fill is still waiting")
+        let tap = Task {
+            joined.fulfill()
+            let result = await downloader.fetch(plan.fetch[0], with: client)
+            XCTAssertEqual(result, .cancelled)
+            left.fulfill()
+        }
+        _ = await XCTWaiter.fulfillment(of: [joined], timeout: 2)
+        tap.cancel()
+        let skipped = await XCTWaiter.fulfillment(of: [left], timeout: 2)
+        XCTAssertEqual(skipped, .completed)
+        release.signal()
+        await tap.value
+        await bulk.value
+        XCTAssertEqual(store.kept, ["n1"])
+        XCTAssertEqual(StubProtocol.requests.count, 1)
     }
 
     func test_aRefusedLoginPausesAndKeepsWhatArrived() async throws {
