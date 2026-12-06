@@ -1,6 +1,6 @@
 # String for iPhone on its own: design
 
-Date: 2026-12-06. Status: draft, waiting for the person's OK.
+Date: 2026-12-06. Status: approved by the person, 2026-12-06.
 
 Follows `2026-12-03-string-iphone-design.md`, which this changes in one place: where the phone gets its songs and how
 it reaches the PC.
