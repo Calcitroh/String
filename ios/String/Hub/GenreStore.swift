@@ -51,28 +51,36 @@ final class GenreStore {
     private(set) var genres: Genres?
     @ObservationIgnored private let file: URL?
     @ObservationIgnored private var saved: Saved?
-    @ObservationIgnored private var asking = false
-    @ObservationIgnored private let session = HubClient.session()
+    @ObservationIgnored private(set) var asking = false
+    /// Counts asks, so an answer for a pairing replaced since is dropped.
+    @ObservationIgnored private var round = 0
+    /// The last ask that didn't work: the next waits ten minutes (an hour for a String too old to have genres).
+    @ObservationIgnored private var failed: (at: Date, place: String, wait: TimeInterval)?
+    @ObservationIgnored private let session: URLSession
 
     private struct Saved: Codable {
         var at: Date
-        var host: String
+        /// The PC and profile (`Pairing.place`).
+        var place: String
         var etag: String?
         var genres: Genres
     }
 
-    init(file: URL?) {
+    init(file: URL?, session: URLSession = HubClient.session()) {
         self.file = file
+        self.session = session
         guard let file, let data = try? Data(contentsOf: file),
             let saved = try? JSONDecoder().decode(Saved.self, from: data)
         else { return }
         self.saved = saved
         genres = saved.genres
+        StatsStore.keepOutOfBackups(file)
     }
 
     /// The mockups' made-up genres, never saved or asked for.
     init(sample: Genres) {
         file = nil
+        session = HubClient.session()
         genres = sample
     }
 
@@ -82,29 +90,45 @@ final class GenreStore {
 
     /// Asks String for the genres unless the copy kept is younger than `fresh` seconds. Another PC's genres go.
     func refresh(pairing: Pairing?, fresh: TimeInterval = 600) {
-        guard file != nil, !asking, let pairing else { return }
-        if let saved, saved.host != pairing.host {
+        guard file != nil, let pairing else { return }
+        let here = pairing.place
+        if let saved, saved.place != here {
             self.saved = nil
             genres = nil
+            failed = nil
+            round += 1
+            asking = false
         }
+        if asking { return }
         if let saved, Date().timeIntervalSince(saved.at) < fresh {
             return
         }
+        if let failed, failed.place == here, Date().timeIntervalSince(failed.at) < failed.wait {
+            return
+        }
         asking = true
+        round += 1
+        let mine = round
         let client = HubClient(host: pairing.host, port: pairing.port, session: session)
         let etag = saved?.etag
         Task {
-            defer { asking = false }
+            defer { if round == mine { asking = false } }
             let got: (Genres, etag: String?)?
-            do {
+            do throws(HubError) {
                 got = try await client.genres(token: pairing.token, etag: genres == nil ? nil : etag)
             } catch {
-                // A failed ask keeps the copy as it is.
+                // A failed ask keeps the copy as it is, and the next waits.
+                if round == mine, error != .cancelled {
+                    let old = error == .newerString || error == .unexpected(404)
+                    failed = (Date(), here, old ? 3600 : 600)
+                }
                 return
             }
+            guard round == mine else { return }
+            failed = nil
             if let got {
                 genres = got.0
-                saved = Saved(at: Date(), host: pairing.host, etag: got.etag, genres: got.0)
+                saved = Saved(at: Date(), place: here, etag: got.etag, genres: got.0)
             } else if var kept = saved {
                 // No change: the copy kept is fresh again.
                 kept.at = Date()
@@ -121,6 +145,7 @@ final class GenreStore {
             try? FileManager.default.createDirectory(
                 at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: file, options: .atomic)
+            StatsStore.keepOutOfBackups(file)
         }
     }
 }

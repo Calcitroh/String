@@ -134,6 +134,8 @@ extension NowPlayingScreen {
         case .liked?: "Liked songs"
         case .playlist(let id)?: library.playlists.first { $0.id == id }?.name ?? "A playlist"
         case .search?: "Search"
+        case .genre(let name)?: name
+        case .top?: "Your top songs"
         case nil: song.album
         }
     }

@@ -266,7 +266,7 @@ struct Shell: View {
             )
             .id(link)
         case .stats?:
-            StatsScreen(store: stats, library: library, hub: hub, back: back, open: open)
+            StatsScreen(store: stats, library: library, hub: hub, back: back, open: open, covered: overlay != nil)
         case nil:
             switch tab {
             case .home:

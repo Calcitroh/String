@@ -9,6 +9,10 @@ struct PlayQueue: Equatable, Sendable {
         case liked
         case playlist(String)
         case search
+        /// A genre from Home's Genres row, by name.
+        case genre(String)
+        /// Stats' Top songs.
+        case top
     }
 
     enum Repeat: String, Sendable {

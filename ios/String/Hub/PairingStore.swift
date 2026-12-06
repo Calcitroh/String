@@ -11,6 +11,8 @@ struct Pairing: Codable, Equatable, Sendable {
     var scope: String? = nil
 
     var shownAddress: String { PairLink(host: host, port: port, code: "").shownAddress }
+    /// Whose library this pairing reaches, for copies kept per PC and profile: the PC's address and the profile.
+    var place: String { "\(host)|\(scope ?? "")" }
 }
 
 protocol PairingStore: Sendable {

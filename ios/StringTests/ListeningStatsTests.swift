@@ -46,6 +46,30 @@ final class ListeningStatsTests: XCTestCase {
         XCTAssertNil(ListeningStats.day("soon"))
     }
 
+    func test_aCopyIsCurrentOnlyOnTheDayItWasCounted() throws {
+        let stats = try JSONDecoder().decode(ListeningStats.self, from: Data(pc.utf8))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let saturday = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 12)))
+        // No day period: never current.
+        XCTAssertFalse(stats.isCurrent(on: saturday, calendar: calendar))
+        let sample = ListeningStats.sample(SampleLibrary.library)
+        XCTAssertTrue(sample.isCurrent(on: saturday, calendar: calendar))
+        XCTAssertFalse(sample.isCurrent(on: saturday.addingTimeInterval(86_400), calendar: calendar))
+    }
+
+    func test_anOldCopyNamesItsPeriodsByTheirDates() throws {
+        let sample = ListeningStats.sample(SampleLibrary.library)
+        func name(_ kind: ListeningStats.Kind) throws -> String {
+            ListeningStats.name(try XCTUnwrap(sample.period(kind)), kind: kind)
+        }
+        XCTAssertEqual(try name(.day), "Sat, Dec 5")
+        XCTAssertEqual(try name(.week), "Week of Nov 30")
+        XCTAssertEqual(try name(.month), "December 2026")
+        XCTAssertEqual(try name(.year), "2026")
+        XCTAssertEqual(try XCTUnwrap(sample.period(.week)).withoutNow.current, nil)
+    }
+
     func test_barLabelsAsThePCWritesThem() {
         typealias U = ListeningStats.Unit
         let label = ListeningStats.label
@@ -113,6 +137,35 @@ final class ListeningStatsTests: XCTestCase {
         XCTAssertEqual(request.httpMethod, "GET")
         XCTAssertEqual(request.url?.absoluteString, "http://[fd7a:115c::1]:47533/v1/stats")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
+    }
+
+    /// A failed ask isn't repeated every minute (Try again still asks), and another profile's listening never shows.
+    @MainActor
+    func test_aFailedAskWaitsUnlessAskedAgainAndProfilesStayApart() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "stats-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = StatsStore(file: file, session: StubProtocol.session())
+        let home = Pairing(host: "100.101.102.103", port: 47533, token: "tok", phone: "phone-1", scope: "a")
+        StubProtocol.fail(.cannotConnectToHost)
+        store.refresh(pairing: home)
+        for _ in 0..<500 where store.state == .loading { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(StubProtocol.requests.count, 1)
+        guard case .away = store.state else { return XCTFail("says why: \(store.state)") }
+        store.refresh(pairing: home)
+        XCTAssertEqual(StubProtocol.requests.count, 1, "not asked again a moment later")
+        let body = try JSONEncoder().encode(ListeningStats.sample(SampleLibrary.library))
+        StubProtocol.answer(200, String(decoding: body, as: UTF8.self))
+        store.refresh(pairing: home, fresh: 0)
+        for _ in 0..<500 where store.state == .loading { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(StubProtocol.requests.count, 1, "Try again asks")
+        XCTAssertEqual(store.state, .idle)
+        XCTAssertNotNil(store.stats)
+        var other = home
+        other.scope = "b"
+        store.refresh(pairing: other)
+        XCTAssertNil(store.stats, "another profile's listening goes at once")
+        store.cancel()
+        XCTAssertEqual(store.state, .idle)
     }
 
     func test_anOlderPCSaysSo() async {

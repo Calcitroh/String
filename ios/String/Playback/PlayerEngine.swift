@@ -40,7 +40,9 @@ final class PlayerEngine {
     private(set) var shuffled: Bool
     private(set) var repeatMode: PlayQueue.Repeat
     private let defaults: UserDefaults?
-    private(set) var playing = false
+    private(set) var playing = false {
+        didSet { if playing != oldValue { refreshSpectrum() } }
+    }
     /// A quiet sentence about the last song skipped, or nil.
     private(set) var note: String?
     /// The song playing and how far in, kept up to date as it plays.
@@ -48,7 +50,9 @@ final class PlayerEngine {
     /// A song coming from the PC before it can play.
     private(set) var fetching: Song?
     /// The phone's sound is running: only while something plays, so a paused String lets iOS put it to sleep.
-    private(set) var soundOn = false
+    private(set) var soundOn = false {
+        didSet { if soundOn != oldValue { refreshSpectrum() } }
+    }
 
     /// Waits for the song coming from the PC (the tests).
     func settled() async {
@@ -103,6 +107,9 @@ final class PlayerEngine {
     @ObservationIgnored private var pausedByCall = false
     /// What the lock screen was last told: the song and whether it played.
     @ObservationIgnored private var shown: (id: String, playing: Bool)?
+    /// The song frame the lock screen was last told, and the clock then: it counts on by itself from there, so a jump
+    /// it wasn't told about (a loop going round) is seen as the song drifting from that count.
+    @ObservationIgnored private(set) var lockTold: (clock: Int64, frame: Int64)?
     @ObservationIgnored private var watchers: [any NSObjectProtocol] = []
 
     static let rate = SongDecoder.rate
@@ -406,6 +413,10 @@ final class PlayerEngine {
         playing.toggle()
         if playing {
             if dry && feeding == nil && played >= schedule.end {
+                // Play pressed again (here, on the lock screen) tries the PC again: it may be back. Songs it said it
+                // doesn't have stay skipped.
+                fetchPause = nil
+                note = nil
                 restart(newPlay(current.queue), frame: 0)
                 return
             }
@@ -546,8 +557,13 @@ final class PlayerEngine {
         schedule.add(play: play, from: from, frames: Int(buffer.frameLength))
     }
 
+    /// The bands are measured only while someone can see the ring and hear the music: Now Playing in view, String
+    /// in the foreground, playing with the sound on. Paused, waiting for a song or hidden, nothing is measured; when
+    /// the music is heard again, what's read ahead is measured at once.
     private func refreshSpectrum() {
-        spectrum = wantsBands && !background ? PlaybackSpectrum() : nil
+        let wanted = wantsBands && !background && playing && soundOn
+        guard wanted != (spectrum != nil) else { return }
+        spectrum = wanted ? PlaybackSpectrum() : nil
         if spectrum != nil {
             for (at, buffer) in audio { measure(buffer, at: at) }
         }
@@ -965,16 +981,19 @@ final class PlayerEngine {
         }
         let audible = playing && soundOn
         let id = current?.queue.current
-        if background, shown?.id == id, shown?.playing == audible, now?.playing == playing { return }
+        let frame = at?.frame ?? feedFrom
+        // Over half a second from where the lock screen's own count has got to: a loop went round.
+        let drifted = audible && lockTold.map { abs((frame - $0.frame) - (clock - $0.clock)) > Int64(Self.rate / 2) } == true
+        if background, !drifted, shown?.id == id, shown?.playing == audible, now?.playing == playing { return }
         guard let id, let song = library().song(id) else {
             now = nil
             return
         }
-        let frame = at?.frame ?? feedFrom
         // A waiting play can still be paused with the in-app transport. The lock-screen clock needs the audible rate.
         now = NowPlaying(song: song, position: Double(frame) / Self.rate, playing: playing)
-        if shown?.id != song.id || shown?.playing != audible {
+        if shown?.id != song.id || shown?.playing != audible || drifted {
             publish()
+            lockTold = (clock, frame)
         }
     }
 

@@ -24,6 +24,29 @@ final class GenresTests: XCTestCase {
         XCTAssertNil(request.value(forHTTPHeaderField: "If-None-Match"))
     }
 
+    /// A PC out of reach isn't asked again on every visit to Home, and another profile's genres never show.
+    @MainActor
+    func test_aFailedAskWaitsAndAnotherProfilesGenresGo() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "genres-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = GenreStore(file: file, session: StubProtocol.session())
+        let home = Pairing(host: "100.101.102.103", port: 47533, token: "tok", phone: "phone-1", scope: "a")
+        StubProtocol.fail(.cannotConnectToHost)
+        store.refresh(pairing: home)
+        for _ in 0..<500 where store.asking { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(StubProtocol.requests.count, 1)
+        store.refresh(pairing: home)
+        XCTAssertFalse(store.asking, "a failed ask waits before the next")
+        XCTAssertEqual(StubProtocol.requests.count, 1)
+        StubProtocol.answer(200, #"{"v":1,"genres":[{"name":"Ambient","songs":["a"]}]}"#)
+        var other = home
+        other.scope = "b"
+        store.refresh(pairing: other)
+        for _ in 0..<500 where store.asking { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(StubProtocol.requests.count, 1)
+        XCTAssertEqual(store.genres?.genres.map(\.name), ["Ambient"])
+    }
+
     func test_noChangeIsNil() async throws {
         StubProtocol.answer(304, "")
         let got = try await client().genres(token: "tok", etag: #""g1""#)

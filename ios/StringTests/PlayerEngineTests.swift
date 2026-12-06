@@ -115,6 +115,26 @@ final class PlayerEngineTests: XCTestCase {
         XCTAssertEqual(player.now?.position ?? -1, Double(48_000 + 8_000) / 48_000, accuracy: 1e-6)
     }
 
+    /// The lock screen counts on by itself; when the loop goes round it's told the new place, in the background too.
+    func test_theLockScreenIsToldWhenALoopGoesRound() throws {
+        var looped = library
+        looped.loops = ["s1": SongLoop(a: 1, b: 2)]
+        let player = PlayerEngine(
+            library: { [looped] in looped },
+            file: { song in URL(filePath: "/made-up/\(song.id)") },
+            open: { _ in Tone(frames: 150_000, value: 0.25) },
+            output: .offline)
+        player.play(["s1"], from: 0, context: .album("A"))
+        player.setBackground(true)
+        _ = heard(player, 90_000)
+        var told = try XCTUnwrap(player.lockTold)
+        XCTAssertEqual(told.frame - told.clock, 0, "no jump yet: the lock screen's count is right")
+        _ = heard(player, 30_000)
+        told = try XCTUnwrap(player.lockTold)
+        XCTAssertEqual(told.frame - told.clock, 48_000 - 96_000, "told the place after the jump back")
+        XCTAssertGreaterThan(told.clock, 96_000)
+    }
+
     func test_aLoopInFrames() {
         XCTAssertTrue(SongLoop(a: 1, b: 2).frames(rate: 48_000, of: 150_000)! == (48_000, 96_000))
         XCTAssertTrue(SongLoop(a: 2, b: nil).frames(rate: 48_000, of: 150_000)! == (96_000, 150_000))
@@ -577,6 +597,26 @@ final class PlayerEngineTests: XCTestCase {
         XCTAssertEqual(player.measuredFrameCount, 0)
     }
 
+    func test_theSpectrumIsMeasuredOnlyWhileTheMusicIsHeard() {
+        let date = Date(timeIntervalSince1970: 1_000)
+        let player = PlayerEngine(
+            library: { [library] in library }, file: { URL(filePath: "/made-up/\($0.id)") },
+            open: { _ in Tone(frames: 1_100_000, value: 0) }, output: .offline, wallTime: { date })
+        player.play(["s1"], from: 0, context: .songs)
+        _ = heard(player, 12_300)
+        player.pause()
+        // Now Playing opened on a paused song: nothing is measured yet, nor after a seek while paused.
+        player.wantsBands = true
+        XCTAssertEqual(player.measuredFrameCount, 0)
+        player.seek(to: 5)
+        XCTAssertEqual(player.measuredFrameCount, 0)
+        // Heard again: the music read ahead is measured at once.
+        player.resume()
+        XCTAssertGreaterThan(player.measuredFrameCount, 0)
+        player.pause()
+        XCTAssertEqual(player.measuredFrameCount, 0)
+    }
+
     func test_allEmptySourcesStopWithinOneRefill() {
         var opens = 0
         let ids = library.songs.map(\.id)
@@ -591,6 +631,30 @@ final class PlayerEngineTests: XCTestCase {
         XCTAssertFalse(player.playing)
         XCTAssertFalse(player.soundOn)
         XCTAssertEqual(player.note, "None of these songs could be played.")
+    }
+
+    func test_playPressedAgainAsksAPCThatWasAwayOnceMore() async {
+        var requests: [String] = []
+        var back = false
+        let player = PlayerEngine(
+            library: { [library] in library },
+            file: { song in back && song.id == "s1" ? URL(filePath: "/made-up/s1") : nil },
+            open: { _ in Tone(frames: 150_001, value: 0.25) },
+            fetch: { song in
+                requests.append(song.id)
+                return back ? .ready : .failed(.unreachable)
+            }, output: .offline)
+        player.play(["s1"], from: 0, context: .playlist("p"))
+        await player.settled()
+        XCTAssertEqual(requests, ["s1"])
+        XCTAssertEqual(player.note, PlaybackFetchResult.failed(.unreachable).pauseReason)
+        back = true
+        player.pause()
+        player.resume()
+        await player.settled()
+        XCTAssertEqual(requests, ["s1", "s1"], "Play asks the PC again")
+        XCTAssertEqual(heard(player, 1), [0.25])
+        XCTAssertNil(player.note)
     }
 
     func test_sharedFetchFailureTriesOncePerListAndImmediatelyFindsLocalAudio() async {

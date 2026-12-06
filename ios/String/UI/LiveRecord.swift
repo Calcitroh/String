@@ -54,7 +54,10 @@ struct LiveRecord: View {
     var body: some View {
         GeometryReader { geo in
             let ask = request(side: min(geo.size.width, geo.size.height))
-            RingRecordView(image: image, tint: tint, playing: playing, still: still, sample: player == nil, feed: feed)
+            // The ring and the label turn only while the music is heard: not while a song is on its way from the PC.
+            RingRecordView(
+                image: image, tint: tint, playing: playing && player?.soundOn != false, still: still,
+                sample: player == nil, feed: feed)
                 .frame(width: geo.size.width, height: geo.size.height)
                 .task(id: ask) { await load(ask) }
         }

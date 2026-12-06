@@ -10,6 +10,9 @@ struct StatsScreen: View {
     var hub: LibraryStore?
     var back: () -> Void = {}
     var open: (Place) -> Void = { _ in }
+    /// Now Playing, the queue or Lyrics is over the page: it doesn't ask the PC while out of sight.
+    var covered = false
+    @Environment(\.scenePhase) private var phase
     @State private var kind = ListeningStats.Kind.week
     @State private var more: Set<Bool> = []
 
@@ -38,19 +41,27 @@ struct StatsScreen: View {
             .padding(.bottom, 28)
         }
         .scrollIndicators(.hidden)
-        .task {
-            // While the page shows, a fresh copy now and then a minute apart: the PC makes it in a moment.
+        .task(id: phase == .active && !covered) {
+            // While the page is in sight, a fresh copy now and then a minute apart (the PC makes it in a moment); out
+            // of sight, covered or locked, nothing is asked and an ask on its way stops.
+            guard phase == .active, !covered else {
+                store.cancel()
+                return
+            }
             while !Task.isCancelled {
                 store.refresh(pairing: hub?.pairing)
                 try? await Task.sleep(for: .seconds(60))
             }
+            store.cancel()
         }
     }
 
     @ViewBuilder private func full(_ stats: ListeningStats) -> some View {
         tiles(stats)
         switcher
-        if let period = stats.period(kind) {
+        if let found = stats.period(kind) {
+            // A copy from an earlier day has no "now" to light.
+            let period = store.upToDate ? found : found.withoutNow
             if (stats.period(.all)?.total ?? period.total) <= 0 {
                 Text("Play something: the time you spend listening adds up here, with your top artists and songs.")
                     .font(Typeface.ui(14))
@@ -77,17 +88,21 @@ struct StatsScreen: View {
             ForEach([ListeningStats.Kind.day, .week, .month, .year], id: \.self) { k in
                 let period = stats.period(k)
                 let picked = k == kind
+                // A copy from an earlier day says which day, week, month and year it counted, never "Today".
+                let current = store.upToDate
                 Button {
                     kind = k
                 } label: {
                     VStack(alignment: .leading, spacing: 5) {
-                        HeadingText(k.title, size: 10.5, color: picked ? Palette.text : Palette.muted)
+                        HeadingText(
+                            current ? k.title : period.map { ListeningStats.name($0, kind: k) } ?? k.title,
+                            size: 10.5, color: picked ? Palette.text : Palette.muted)
                         Text(length(period?.total ?? 0, short: false))
                             .font(Typeface.ui(19, .semibold))
                             .foregroundStyle(Palette.text.color)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
-                        Text(verbatim: "\(k.before) \(length(period?.previous ?? 0, short: false))")
+                        Text(verbatim: "\(current ? k.before : k.earlier) \(length(period?.previous ?? 0, short: false))")
                             .font(Typeface.mono(10.5))
                             .foregroundStyle(Palette.faint.color)
                             .lineLimit(1)
@@ -212,7 +227,7 @@ struct StatsScreen: View {
             }
         }
         if let song, let index = playable.firstIndex(of: song.id) {
-            row.plays(playable, from: index, context: .search)
+            row.plays(playable, from: index, context: .top)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityHint("Plays your top songs from here")
         } else {
@@ -237,10 +252,10 @@ struct StatsScreen: View {
         }
     }
 
-    @ViewBuilder private var footer: some View {
-        switch store.state {
-        case .away(let words):
-            VStack(alignment: .leading, spacing: 10) {
+    /// Why the PC didn't answer (with Try again), and when the copy shown was counted: both, when both apply.
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if case .away(let words) = store.state {
                 AwayLine(text: words)
                 if hub?.pairing != nil {
                     OutlineButton(title: "Try again") {
@@ -248,7 +263,6 @@ struct StatsScreen: View {
                     }
                 }
             }
-        case .idle, .loading:
             if let at = store.at, hub != nil {
                 Text(verbatim: "Counted on your PC · updated \(LibraryStore.when(at, now: Date()))")
                     .font(Typeface.mono(10.5))
@@ -522,6 +536,11 @@ struct ListeningCard: View {
 
     private var line: String {
         guard let week else { return "From String on your PC" }
+        guard store.upToDate else {
+            // The PC hasn't been reached since: say which week this is and when it was counted.
+            let when = store.at.map { " · counted \(LibraryStore.when($0, now: Date()))" } ?? ""
+            return ListeningStats.name(week, kind: .week) + when
+        }
         guard let previous = week.previous else { return "This week" }
         return "This week · last week \(length(previous, short: false))"
     }
@@ -543,7 +562,7 @@ struct ListeningCard: View {
                 }
                 Spacer(minLength: 8)
                 if let week {
-                    WeekBars(units: week.units.map(\.seconds), current: week.current, tint: tint)
+                    WeekBars(units: week.units.map(\.seconds), current: store.upToDate ? week.current : nil, tint: tint)
                         .frame(width: 88, height: 38)
                         .accessibilityHidden(true)
                 }

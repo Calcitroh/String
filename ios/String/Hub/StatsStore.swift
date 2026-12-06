@@ -64,83 +64,133 @@ final class StatsStore {
     private(set) var at: Date?
     private(set) var state = State.idle
     @ObservationIgnored private let file: URL?
-    @ObservationIgnored private var host: String?
+    /// Whose listening `stats` is: the PC's address and the profile (`Pairing.place`).
+    @ObservationIgnored private var place: String?
     @ObservationIgnored private var asking: Task<Void, Never>?
-    @ObservationIgnored private let session = HubClient.session()
+    /// Counts asks, so an answer for one replaced or stopped since is dropped.
+    @ObservationIgnored private var round = 0
+    /// The last ask that didn't work: the next one waits (an hour for a String too old to answer).
+    @ObservationIgnored private var failed: (at: Date, place: String, wait: TimeInterval)?
+    @ObservationIgnored private let session: URLSession
 
     private struct Saved: Codable {
         var at: Date
-        var host: String
+        var place: String
         var stats: ListeningStats
     }
 
     /// A copy kept in `file`.
-    init(file: URL?) {
+    init(file: URL?, session: URLSession = HubClient.session()) {
         self.file = file
+        self.session = session
         guard let file, let data = try? Data(contentsOf: file),
             let saved = try? JSONDecoder().decode(Saved.self, from: data)
         else { return }
         stats = saved.stats
         at = saved.at
-        host = saved.host
+        place = saved.place
+        Self.keepOutOfBackups(file)
     }
 
     /// The mockups' made-up listening, never saved or asked for.
     init(sample: ListeningStats) {
         file = nil
+        session = HubClient.session()
         stats = sample
         at = Date()
-        host = nil
+        place = nil
     }
 
     static func standard() -> StatsStore {
         StatsStore(file: URL.applicationSupportDirectory.appending(path: "String/stats.json"))
     }
 
-    /// Asks String on the PC for a new copy, unless the one kept is younger than `fresh` seconds or an ask is already
-    /// on its way.
+    /// Asks String on the PC for a new copy, unless the one kept is younger than `fresh` seconds, an ask for the same
+    /// pairing is already on its way, or the last one failed a moment ago. `fresh` 0 (Try again) asks regardless.
     func refresh(pairing: Pairing?, fresh: TimeInterval = 30) {
-        guard file != nil, asking == nil else { return }
+        guard file != nil else { return }
         guard let pairing else {
             if stats == nil {
                 state = .away("Pair with String on your PC to see your listening here.")
             }
             return
         }
-        if host != pairing.host {
-            // Another PC: its listening isn't this one's.
+        let here = pairing.place
+        if place != here {
+            // Another PC or profile: its listening isn't this one's.
             stats = nil
             at = nil
+            place = here
+            failed = nil
+            cancel()
         }
-        if let at, Date().timeIntervalSince(at) < fresh, host == pairing.host {
+        if asking != nil { return }
+        if let at, Date().timeIntervalSince(at) < fresh {
+            return
+        }
+        if fresh > 0, let failed, failed.place == here, Date().timeIntervalSince(failed.at) < failed.wait {
             return
         }
         state = .loading
+        round += 1
+        let mine = round
         let client = HubClient(host: pairing.host, port: pairing.port, session: session)
         asking = Task {
-            defer { asking = nil }
+            defer { if round == mine { asking = nil } }
             do throws(HubError) {
                 let got = try await client.stats(token: pairing.token)
+                guard round == mine else { return }
                 stats = got
                 at = Date()
-                host = pairing.host
+                failed = nil
                 state = .idle
                 save()
             } catch {
+                guard round == mine else { return }
+                if case .cancelled = error {
+                    state = .idle
+                    return
+                }
+                let old = error == .newerString || error == .unexpected(404)
+                failed = (Date(), here, old ? 3600 : 120)
                 state = Self.words(error).map(State.away) ?? .idle
             }
         }
     }
 
+    /// Whether the copy was counted today (the mockups' always is): an older one is named by its dates, not "Today".
+    var upToDate: Bool {
+        file == nil || stats?.isCurrent(on: Date()) == true
+    }
+
+    /// Stops an ask on its way (the page went out of sight); the copy kept stays.
+    func cancel() {
+        guard let asking else { return }
+        round += 1
+        asking.cancel()
+        self.asking = nil
+        if state == .loading { state = .idle }
+    }
+
     private func save() {
-        guard let file, let stats, let at, let host else { return }
-        let saved = Saved(at: at, host: host, stats: stats)
+        guard let file, let stats, let at, let place else { return }
+        let saved = Saved(at: at, place: place, stats: stats)
         Task.detached(priority: .utility) {
             guard let data = try? JSONEncoder().encode(saved) else { return }
             try? FileManager.default.createDirectory(
                 at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: file, options: .atomic)
+            Self.keepOutOfBackups(file)
         }
+    }
+
+    /// The copy holds the PC's address and the person's listening: it can always be fetched again, so it stays out of
+    /// the phone's iCloud backup.
+    nonisolated static func keepOutOfBackups(_ file: URL) {
+        var marked = file
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? marked.setResourceValues(values)
     }
 
     /// Why Stats couldn't be fetched, in plain words; nil when there's nothing to say.

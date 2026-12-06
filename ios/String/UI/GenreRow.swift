@@ -16,7 +16,7 @@ struct GenreRow: View {
             Flow(spacing: 8) {
                 ForEach(all ? genres : Array(genres.prefix(Self.shown))) { genre in
                     Button {
-                        player?.playShuffled(genre.songs, context: .search)
+                        player?.playShuffled(genre.songs, context: .genre(genre.name))
                     } label: {
                         HStack(spacing: 8) {
                             Text(genre.name)

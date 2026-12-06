@@ -37,6 +37,17 @@ struct ListeningStats: Codable, Equatable, Sendable {
             }
         }
 
+        /// The one before, for a copy counted on an earlier day.
+        var earlier: String {
+            switch self {
+            case .day: "Day before"
+            case .week: "Week before"
+            case .month: "Month before"
+            case .year: "Year before"
+            case .all: ""
+            }
+        }
+
         /// The switch's word.
         var tab: String {
             switch self {
@@ -71,6 +82,13 @@ struct ListeningStats: Codable, Equatable, Sendable {
         var hours: [Double]
         var artists: [ArtistRank]
         var songs: [SongRank]
+
+        /// The same period with nothing lit as "now": for a copy counted on an earlier day.
+        var withoutNow: Period {
+            var copy = self
+            copy.current = nil
+            return copy
+        }
     }
 
     struct Unit: Codable, Equatable, Sendable {
@@ -98,6 +116,26 @@ struct ListeningStats: Codable, Equatable, Sendable {
 
     func period(_ kind: Kind) -> Period? {
         periods.first { $0.kind == kind.rawValue }
+    }
+
+    /// Whether this copy was counted on `date`'s day, so its Today and This week are today's and this week's.
+    func isCurrent(on date: Date, calendar: Calendar = .current) -> Bool {
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        guard let year = c.year, let month = c.month, let day = c.day else { return false }
+        return period(.day)?.from == String(format: "%04d-%02d-%02d", year, month, day)
+    }
+
+    /// A period's name by its dates, for a copy counted on an earlier day: "Thu, Dec 3", "Week of Nov 30",
+    /// "November 2026", "2026".
+    static func name(_ period: Period, kind: Kind) -> String {
+        guard let day = day(period.from) else { return kind.title }
+        switch kind {
+        case .day: return "\(dayNames[day.weekday]), \(monthNames[day.month - 1]) \(day.day)"
+        case .week: return "Week of \(monthNames[day.month - 1]) \(day.day)"
+        case .month: return "\(fullMonthNames[day.month - 1]) \(day.year)"
+        case .year: return "\(day.year)"
+        case .all: return kind.title
+        }
     }
 
     /// "Since Mar 1, 2025 · 5-day streak", as the PC's Stats page heads itself.
