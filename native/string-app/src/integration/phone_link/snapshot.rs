@@ -22,6 +22,17 @@ pub struct Source {
     lyrics_shift: BTreeMap<String, f64>,
     loops: BTreeMap<String, LoopOut>,
     pub(super) lyrics_online: bool,
+    /// With Translate on in String's Lyrics: the language and model (empty: the one String picks) of the
+    /// translations it made, sent with the lyrics.
+    pub(super) translation: Option<(String, String)>,
+}
+
+/// String's translation settings, when Translate is on in its Lyrics (`set.translate`, `trLang`, `trModel`).
+pub(super) fn translation(s: &Session) -> Option<(String, String)> {
+    (*s.setting("translate") == true).then(|| {
+        let lang = s.setting("trLang").as_str().filter(|l| !l.is_empty()).unwrap_or("English");
+        (lang.to_owned(), s.setting("trModel").as_str().unwrap_or("").to_owned())
+    })
 }
 
 /// A song's loop, as String plays it (`Session::loop_for`): from `a` seconds to `b`, or to the song's end.
@@ -259,6 +270,7 @@ impl Source {
             lyrics_shift,
             loops,
             lyrics_online: *s.setting("lyricsOnline") == true,
+            translation: translation(s),
         }
     }
 }

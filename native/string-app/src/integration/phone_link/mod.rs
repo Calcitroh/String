@@ -61,6 +61,7 @@ struct Made {
     shift: Value,
     loops: Value,
     lyrics_online: bool,
+    translation: Option<(String, String)>,
 }
 
 pub struct PhoneLink {
@@ -142,6 +143,7 @@ impl PhoneLink {
             shift: s.field("lyricsShift").clone(),
             loops: s.field("loops").clone(),
             lyrics_online: *s.setting("lyricsOnline") == true,
+            translation: snapshot::translation(s),
         };
         if self.made.as_ref() != Some(&made) {
             let mut source = Source::from_session(s, complete);

@@ -156,6 +156,33 @@ fn javascript_and_rust_send_the_same_prompt() {
     assert_eq!(js, string_lyrics::messages(&["a"], "Spanish", "T", "A"));
 }
 #[test]
+fn a_translation_made_on_the_pc_is_read_back_without_ollama() {
+    let tmp = tempdir().unwrap();
+    let fake = Fake::new("ollama", "normal");
+    let api = Ollama::with_base_url(tmp.path(), &fake.base).unwrap();
+    let path = tmp.path().join("song.mp3");
+    let t = song(&path);
+    let words = ["first", "♪", "first", "last"];
+    let lyrics = Lyrics::with_base_url(tmp.path(), "http://127.0.0.1:0");
+    assert_eq!(lyrics.translated(&words, "English", ""), None);
+    assert!(api.translate(&t, &words, OPT, |_, _| {}).error.is_none());
+    let asked = fake.read("/_requests").as_array().unwrap().len();
+    let back = json!(["[EN] first", null, "[EN] first", "[EN] last"]);
+    assert_eq!(json!(lyrics.translated(&words, "English", "")), back);
+    assert_eq!(json!(lyrics.translated(&words, "English", "fake-translator:1b")), back);
+    assert_eq!(lyrics.translated(&words, "English", "another:7b"), None);
+    assert_eq!(lyrics.translated(&words, "Spanish", ""), None);
+    assert_eq!(lyrics.translated(&["first", "last", "more"], "English", ""), None);
+    // A file renamed onto these words (or carrying another song's) doesn't fit its name and is passed over.
+    let dir = tmp.path().join("translations");
+    let file = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    let mut record: serde_json::Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    record["lang"] = json!("Spanish");
+    fs::write(&file, record.to_string()).unwrap();
+    assert_eq!(lyrics.translated(&words, "Spanish", ""), None);
+    assert_eq!(fake.read("/_requests").as_array().unwrap().len(), asked, "Ollama is never asked");
+}
+#[test]
 fn translations_from_an_older_prompt_are_redone() {
     let tmp = tempdir().unwrap();
     let fake = Fake::new("ollama", "normal");

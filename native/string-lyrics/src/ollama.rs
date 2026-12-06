@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use server::Server;
 use std::{
+    fs,
     io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
     sync::{
@@ -61,6 +62,51 @@ struct Record {
     out: Vec<Option<String>>,
     #[serde(default)]
     at: i64,
+}
+
+/// A translation already made of `lines` into `lang`, read from the translations folder `dir` alone: Ollama is never
+/// asked. With `model` set, that model's; otherwise the newest. One per line (None where a line has none), or None when
+/// there's no such translation or it left the words as they were.
+pub(crate) fn cached<S: AsRef<str>>(
+    dir: &Path,
+    lines: &[S],
+    lang: &str,
+    model: &str,
+) -> Option<Vec<Option<String>>> {
+    let plan = plan(lines);
+    let n = plan.uniq.len();
+    if n == 0 {
+        return None;
+    }
+    let text = plan.uniq.join("\n");
+    let ending = format!("-{}.json", text.encode_utf16().count());
+    let mut best: Option<Record> = None;
+    // Only files for words this long are read; each must be named by its own model, language and these words.
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name();
+        let Some(key) = name.to_str().and_then(|n| n.strip_suffix(ending.as_str())) else {
+            continue;
+        };
+        let Ok(key) = u32::from_str_radix(key, 16) else {
+            continue;
+        };
+        let Some(c) = cache::read::<Record>(&entry.path()) else {
+            continue;
+        };
+        if c.v != CACHE_VERSION
+            || c.out.len() != n
+            || c.lang != lang
+            || (!model.is_empty() && c.model != model)
+            || cache::hash(&format!("{}\n{}\n{text}", c.model, c.lang)) != key
+        {
+            continue;
+        }
+        if best.as_ref().is_none_or(|b| c.at > b.at) {
+            best = Some(c);
+        }
+    }
+    let best = best.filter(|c| !c.same)?;
+    Some(plan.spread(&best.out))
 }
 
 pub struct Ollama {

@@ -159,6 +159,16 @@ impl Lyrics {
             session: shared_session(data.as_ref(), base),
         }
     }
+    /// A translation String already made of `lines` into `lang` (Translate in Lyrics), from the translations folder
+    /// alone: Ollama is never asked or started. With `model` set, that model's; otherwise the newest.
+    pub fn translated<S: AsRef<str>>(
+        &self,
+        lines: &[S],
+        lang: &str,
+        model: &str,
+    ) -> Option<Vec<Option<String>>> {
+        crate::ollama::cached(&self.dir.with_file_name("translations"), lines, lang, model)
+    }
     /// `force` bypasses both caches, as for an explicit retry. On ordinary calls, concurrent
     /// requests for a song share one lookup. Transient failures can be retried after a minute.
     pub fn get(&self, song: &Song<'_>, allow_online: bool, force: bool) -> LyricsResult {

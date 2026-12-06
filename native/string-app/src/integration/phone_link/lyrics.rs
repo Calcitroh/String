@@ -107,10 +107,17 @@ fn lookup(service: &Lyrics, source: &Source, ask: &Ask) -> Reply {
     } else {
         "plain"
     };
-    Reply::json(
-        200,
-        json!({"status": status, "lines": found.lines, "shift": source.shift(&ask.song)}),
-    )
+    let mut reply = json!({"status": status, "lines": found.lines, "shift": source.shift(&ask.song)});
+    // A translation String already made of these words (never a new one: Ollama isn't asked), one per line.
+    if let Some((lang, model)) = &source.translation
+        && !found.lines.is_empty()
+    {
+        let words: Vec<&str> = found.lines.iter().map(|l| l.text.as_str()).collect();
+        if let Some(tr) = service.translated(&words, lang, model) {
+            reply["tr"] = json!(tr);
+        }
+    }
+    Reply::json(200, reply)
 }
 
 #[cfg(test)]
@@ -184,6 +191,44 @@ mod tests {
         assert_eq!(value(settled(&phone, &off, &full))["status"], "none");
         assert_eq!(value(settled(&phone, &on, &local))["status"], "unsearched");
         assert_eq!(settled(&phone, &on, &full).status, 502);
+    }
+
+    #[test]
+    fn a_translation_made_on_the_pc_goes_with_the_words_while_translate_is_on() {
+        let tmp = tempdir().unwrap();
+        let phone = PhoneLyrics::new(Lyrics::with_base_url(tmp.path(), "http://127.0.0.1:0"));
+        fs::write(tmp.path().join("tone.lrc"), "[00:02]Wake\n[00:05]Shine").unwrap();
+        // Saved as String saves one: named by the model, language and words (FNV-1a over UTF-16), 2 = cache version.
+        let text = "Wake\nShine";
+        let key = format!("qwen3:14b\nSpanish\n{text}")
+            .encode_utf16()
+            .fold(2166136261u32, |h, c| (h ^ u32::from(c)).wrapping_mul(16777619));
+        let dir = tmp.path().join("translations");
+        fs::create_dir_all(&dir).unwrap();
+        let record = json!({"v": 2, "model": "qwen3:14b", "lang": "Spanish", "same": false,
+            "out": ["Despierta", "Brilla"], "at": 1});
+        fs::write(dir.join(format!("{key:x}-{}.json", text.encode_utf16().count())), record.to_string()).unwrap();
+        let (source, id) = library(tmp.path(), false);
+        let with = |on: bool, lang: &str| {
+            let mut s = Session::new(
+                Default::default(),
+                Default::default(),
+                serde_json::from_value(json!({"v": 1, "tracks": [{
+                    "path": tmp.path().join("tone.flac"), "title":"Signal", "artist":"Duo", "duration":24
+                }]}))
+                .unwrap(),
+            );
+            s.set_setting("translate", on.into());
+            s.set_setting("trLang", lang.into());
+            Arc::new(Source::from_session(&s, true))
+        };
+        let request = ask(&id, true);
+        assert!(value(settled(&phone, &source, &request)).get("tr").is_none());
+        let on = value(settled(&phone, &with(true, "Spanish"), &request));
+        assert_eq!(on["tr"], json!(["Despierta", "Brilla"]));
+        assert_eq!(on["lines"][1]["text"], "Shine");
+        assert!(value(settled(&phone, &with(true, "French"), &request)).get("tr").is_none());
+        assert!(value(settled(&phone, &with(false, "Spanish"), &request)).get("tr").is_none());
     }
 
     #[test]
