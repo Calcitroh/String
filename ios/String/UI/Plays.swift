@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var rowPlaylist: String? = nil
+}
+
 /// Makes a song row play its list from that song when tapped. In the mockups there is no player, and a tap does
 /// nothing.
 private struct PlaysOnTap: ViewModifier {
@@ -9,7 +13,9 @@ private struct PlaysOnTap: ViewModifier {
     let context: PlayQueue.Context
 
     func body(content: Content) -> some View {
+        let playlist: String? = if case .playlist(let id) = context { id } else { nil }
         content
+            .environment(\.rowPlaylist, playlist)
             .contentShape(Rectangle())
             .onTapGesture {
                 player?.play(list, from: index, context: context)

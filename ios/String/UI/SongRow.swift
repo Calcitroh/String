@@ -7,6 +7,9 @@ struct SongRow: View {
         case number, cover
     }
 
+    @Environment(\.rowPlaylist) private var playlist
+    @Environment(LibraryStore.self) private var hub: LibraryStore?
+    @Environment(PlayerEngine.self) private var player: PlayerEngine?
     let song: Song
     var lead: Lead = .number
     var liked = false
@@ -66,6 +69,16 @@ struct SongRow: View {
                     .padding(.horizontal, -7)
                     .padding(.vertical, -6)
             }
+            if playlist != nil, player != nil {
+                // Playlist lists also supply their own long-press and swipe actions.
+                Menu { actions } label: {
+                    Image(systemName: "ellipsis")
+                        .foregroundStyle(Palette.secondary.color)
+                        .frame(width: 30, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Actions for \(song.title)")
+            }
             Text(clock(song.duration))
                 .font(Typeface.mono(12))
                 .foregroundStyle(Palette.faint.color)
@@ -73,5 +86,16 @@ struct SongRow: View {
         }
         .padding(.vertical, 7)
         .contentShape(Rectangle())
+        .contextMenu { actions }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if let player {
+            Button("Play next", systemImage: "text.insert") { player.enqueue(song.id, at: .next) }
+            Button("Add to queue", systemImage: "text.append") { player.enqueue(song.id, at: .end) }
+        }
+        if let playlist, let hub {
+            Button("Remove from this playlist", systemImage: "minus.circle") { hub.remove(song.id, from: playlist) }
+        }
     }
 }

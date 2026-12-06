@@ -28,9 +28,14 @@ struct PlayQueue: Equatable, Sendable {
         case restart
     }
 
+    enum Placement: Equatable, Sendable { case next, end }
+    enum Destination: Hashable, Sendable { case index(Int), continuation }
+
     private struct List: Equatable, Sendable {
         var start: Int
         let context: Context
+        var original: [String]
+        var pins: [Int: Placement] = [:]
     }
 
     private(set) var songs: [String]
@@ -38,7 +43,9 @@ struct PlayQueue: Equatable, Sendable {
     private(set) var shuffled: Bool
     var repeatMode: Repeat
     private var lists: [List]
-    private var original: [String]
+    /// Each visible occurrence's position in its list's unshuffled order, including duplicate song IDs.
+    private var places: [Int]
+    private var original: [String] { lists[listIndex].original }
     // Copies of a queue must choose the same random continuation for read-ahead and for Next.
     private var random: ShuffleRandom
 
@@ -47,15 +54,16 @@ struct PlayQueue: Equatable, Sendable {
         seed: UInt64 = .random(in: .min ... .max)
     ) {
         self.songs = songs
-        original = songs
+        places = Array(songs.indices)
         index = min(max(0, from), max(0, songs.count - 1))
-        lists = [List(start: 0, context: context)]
+        lists = [List(start: 0, context: context, original: songs)]
         self.shuffled = shuffled
         self.repeatMode = repeatMode
         random = ShuffleRandom(state: seed)
         if shuffled, !songs.isEmpty {
-            self.songs.swapAt(0, index)
-            self.songs[1...].shuffle(using: &random)
+            places.swapAt(0, index)
+            places[1...].shuffle(using: &random)
+            self.songs = places.map { songs[$0] }
             index = 0
         }
     }
@@ -73,24 +81,62 @@ struct PlayQueue: Equatable, Sendable {
     mutating func setShuffle(_ on: Bool) {
         guard shuffled != on else { return }
         shuffled = on
-        guard let current else { return }
+        guard current != nil else { return }
         let list = listIndex
         let end = self.end(of: list)
-        let order = list == lists.count - 1 ? original : Array(songs[lists[list].start..<end])
-        guard let anchor = order.firstIndex(of: current) else { return }
-        var rest: [String]
-        if on {
-            rest = order
-            rest.remove(at: anchor)
-            rest.shuffle(using: &random)
-        } else {
-            rest = Array(order[(anchor + 1)...])
+        let order = lists[list].original
+        let anchor = places[index]
+        let pins = lists[list].pins
+        let upcoming = places[(index + 1)..<end]
+        let first = upcoming.filter { pins[$0] == .next }
+        let last = upcoming.filter { pins[$0] == .end }
+        var rest = order.indices.filter { $0 != anchor && (on || $0 > anchor) && pins[$0] == nil }
+        if on { rest.shuffle(using: &random) }
+        let tail = first + rest + last
+        let delta = tail.count - upcoming.count
+        places.replaceSubrange((index + 1)..<end, with: tail)
+        songs.replaceSubrange((index + 1)..<end, with: tail.map { order[$0] })
+        for i in (list + 1)..<lists.count { lists[i].start += delta }
+    }
+
+    mutating func insert(_ song: String, at placement: Placement) {
+        guard current != nil else { return }
+        let list = listIndex
+        let limit = end(of: list)
+        let canonical = placement == .next ? places[index] + 1 : lists[list].original.count
+        let visible = placement == .next ? index + 1 : limit
+        lists[list].original.insert(song, at: canonical)
+        let shifted = lists[list].pins.map { ($0.key >= canonical ? $0.key + 1 : $0.key, $0.value) }
+        lists[list].pins = Dictionary(uniqueKeysWithValues: shifted)
+        lists[list].pins[canonical] = placement
+        for i in lists[list].start..<limit where places[i] >= canonical { places[i] += 1 }
+        places.insert(canonical, at: visible)
+        songs.insert(song, at: visible)
+        for i in (list + 1)..<lists.count { lists[i].start += 1 }
+    }
+
+    func upcoming(in library: Library, limit: Int) -> [(destination: Destination, song: String)] {
+        guard current != nil, limit > 0 else { return [] }
+        let end = repeatMode == .all ? self.end(of: listIndex) : songs.count
+        let next = ((index + 1)..<end).prefix(limit).map { (Destination.index($0), songs[$0]) }
+        if !next.isEmpty { return next }
+        var copy = self
+        guard copy.next(in: library, userSkip: true),
+              let id = copy.current, repeatMode == .all || copy.index != index || copy.songs != songs else { return [] }
+        return [(.continuation, id)]
+    }
+
+    mutating func jump(to destination: Destination, song: String, in library: Library) -> Bool {
+        switch destination {
+        case .index(let place):
+            guard songs.indices.contains(place), songs[place] == song else { return false }
+            index = place
+        case .continuation:
+            var copy = self
+            guard copy.next(in: library, userSkip: true), copy.current == song else { return false }
+            self = copy
         }
-        let delta = rest.count - (end - index - 1)
-        songs.replaceSubrange((index + 1)..<end, with: rest)
-        for i in (list + 1)..<lists.count {
-            lists[i].start += delta
-        }
+        return true
     }
 
     @discardableResult
@@ -128,10 +174,20 @@ struct PlayQueue: Equatable, Sendable {
                 lists.removeFirst(first)
                 for i in lists.indices { lists[i].start = max(0, lists[i].start - drop) }
                 songs.removeFirst(drop)
+                places.removeFirst(drop)
             }
             index = songs.count
-            lists.append(List(start: index, context: more.context))
-            original = more.original
+            lists.append(List(start: index, context: more.context, original: more.original))
+            if more.songs == more.original {
+                places.append(contentsOf: more.original.indices)
+            } else {
+                // Each shuffled or rotated occurrence still refers to its own place in the original list.
+                var occurrences: [String: [Int]] = [:]
+                for i in more.original.indices.reversed() {
+                    occurrences[more.original[i], default: []].append(i)
+                }
+                places += more.songs.map { occurrences[$0]!.removeLast() }
+            }
             songs += more.songs
         }
         return true

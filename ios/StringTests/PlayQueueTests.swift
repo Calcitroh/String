@@ -27,6 +27,46 @@ final class PlayQueueTests: XCTestCase {
             liked: [], playlists: [], tint: .mono, art: .tinted)
     }()
 
+    func test_editAndJumpToTheSecondOccurrenceThenContinueToTheNextAlbum() {
+        var q = PlayQueue(songs: ["a1", "a2"], from: 0, context: .album("A"))
+        q.insert("a2", at: .next)
+        q.insert("c1", at: .end)
+        XCTAssertEqual(q.upcoming(in: library, limit: 10).map(\.song), ["a2", "a2", "c1"])
+        XCTAssertTrue(q.jump(to: .index(2), song: "a2", in: library))
+        XCTAssertEqual(q.index, 2)
+        XCTAssertEqual(q.upNext(in: library), "c1")
+        q.next(in: library)
+        XCTAssertTrue(q.jump(to: .continuation, song: "b1", in: library))
+        XCTAssertEqual(q.context, .album("B"))
+    }
+
+    func test_explicitNextAndEndSurviveShuffleAndRepeat() {
+        var q = PlayQueue(songs: ["a1", "a2", "b1"], from: 0, context: .liked, repeatMode: .one, seed: 17)
+        q.insert("c1", at: .end)
+        q.insert("b2", at: .next)
+        q.setShuffle(true)
+        XCTAssertEqual(q.upNext(in: library), "a1")
+        XCTAssertEqual(q.upcoming(in: library, limit: 10).first?.song, "b2")
+        XCTAssertEqual(q.songs.last, "c1")
+        q.setShuffle(false)
+        XCTAssertEqual(q.songs, ["a1", "b2", "a2", "b1", "c1"])
+        q.repeatMode = .all
+        XCTAssertTrue(q.jump(to: .index(4), song: "c1", in: library))
+        XCTAssertEqual(q.upNext(in: library), "a1")
+    }
+
+    func test_editAnEarlierListKeepsTheFollowingAlbumBoundary() {
+        var q = PlayQueue(songs: ["a1", "a2"], from: 1, context: .album("A"))
+        q.next(in: library)
+        q.previous(at: 0)
+        q.insert("c1", at: .end)
+        q.next(in: library)
+        XCTAssertEqual(q.context, .album("A"))
+        q.next(in: library)
+        XCTAssertEqual(q.context, .album("B"))
+        XCTAssertEqual(q.current, "b1")
+    }
+
     func test_previousAtThreeAndAHalfSecondsGoesBackASong() {
         var queue = PlayQueue(songs: ["a1", "a2"], from: 1, context: .album("A"))
         queue.previous(at: 3.5)

@@ -307,19 +307,37 @@ final class PlayerEngine {
         applyModes()
     }
 
-    private func withModes(_ play: Play) -> Play {
-        var result = play
-        result.queue.setShuffle(shuffled)
-        result.queue.repeatMode = repeatMode
-        return result
+    func enqueue(_ id: String, at placement: PlayQueue.Placement) {
+        guard queue != nil else {
+            play([id], from: 0, context: .songs)
+            return
+        }
+        editQueue { $0.insert(id, at: placement) }
+    }
+
+    func jump(to destination: PlayQueue.Destination, song: String) {
+        follow()
+        guard var queue, queue.jump(to: destination, song: song, in: library()) else { return }
+        playing = true
+        fetchPause = nil
+        unsent.remove(song)
+        restart(newPlay(queue), frame: 0)
+    }
+
+    private func applyModes() {
+        editQueue { queue in
+            queue.setShuffle(shuffled)
+            queue.repeatMode = repeatMode
+        }
     }
 
     /// Keep every buffer whose song still agrees with the new order. The node can only discard its whole schedule.
-    private func applyModes() {
+    private func editQueue(_ edit: (inout PlayQueue) -> Void) {
         let clock = played
         follow(at: clock)
         guard let current else { return }
-        let updated = withModes(current)
+        var updated = current
+        edit(&updated.queue)
         var cursor = updated.queue
         let lib = library()
         if clock >= schedule.end, !buffered.isEmpty {
@@ -344,8 +362,9 @@ final class PlayerEngine {
                 // Freeze the device clock before taking the frame to resume. A join may have passed during planning.
                 let clock = pauseClock()
                 follow(at: clock)
-                if let audible = self.current {
-                    restart(withModes(audible), frame: schedule.position(at: clock)?.frame ?? feedFrom, reuseFrom: clock)
+                if var audible = self.current {
+                    edit(&audible.queue)
+                    restart(audible, frame: schedule.position(at: clock)?.frame ?? feedFrom, reuseFrom: clock)
                 }
                 return
             }
