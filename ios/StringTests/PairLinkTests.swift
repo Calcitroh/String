@@ -48,6 +48,21 @@ final class PairLinkTests: XCTestCase {
         XCTAssertNil(PairLink.typed(address: "100.101.102.103:port", code: "ABCD2345"))
     }
 
+    func test_invalidHostsAreRejectedByTypedAddressesLinksAndStoredPairings() async throws {
+        for host in ["a:b:c", "host/path", "host@other", "a..b", "10.200.10.999", "bad host", "-host"] {
+            XCTAssertNil(PairLink.typed(address: host, code: "ABCD2345"), host)
+            var link = URLComponents(string: "string-phone://pair")!
+            link.queryItems = ["h": host, "p": "47533", "c": "ABCD2345"].map { URLQueryItem(name: $0.key, value: $0.value) }
+            XCTAssertNil(PairLink.parse(try XCTUnwrap(link.url)), host)
+            do throws(HubError) {
+                _ = try await HubClient(host: host, port: 47533, session: StubProtocol.session()).snapshot(token: "t", etag: nil)
+                XCTFail("Invalid host accepted")
+            } catch {
+                guard case .refused = error else { return XCTFail("Unexpected error for invalid address") }
+            }
+        }
+    }
+
     func test_shownAsTheStringShowsIt() {
         XCTAssertEqual(PairLink(host: "h", port: 1, code: "ABCD2345").shownCode, "ABCD-2345")
     }

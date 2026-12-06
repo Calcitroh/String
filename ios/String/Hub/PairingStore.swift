@@ -7,6 +7,10 @@ struct Pairing: Codable, Equatable, Sendable {
     var port: Int
     var token: String
     var phone: String
+    /// The local library and outbox for this profile. The original install uses the unscoped folder.
+    var scope: String? = nil
+
+    var shownAddress: String { PairLink(host: host, port: port, code: "").shownAddress }
 }
 
 protocol PairingStore: Sendable {
@@ -45,14 +49,7 @@ struct KeychainPairingStore: PairingStore {
 
     func save(_ pairing: Pairing) throws {
         let data = try JSONEncoder().encode(pairing)
-        SecItemDelete(query as CFDictionary)
-        var add = query
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(add as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw KeychainError(status: status)
-        }
+        try saveKeychainItem(data, query: query)
     }
 
     func clear() {
@@ -62,6 +59,20 @@ struct KeychainPairingStore: PairingStore {
 
 struct KeychainError: Error {
     let status: OSStatus
+}
+
+func saveKeychainItem(_ data: Data, query: [String: Any]) throws {
+    let update = [kSecValueData as String: data]
+    let changed = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+    if changed == errSecSuccess { return }
+    guard changed == errSecItemNotFound else { throw KeychainError(status: changed) }
+    var add = query
+    add[kSecValueData as String] = data
+    add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    let status = SecItemAdd(add as CFDictionary, nil)
+    guard status == errSecSuccess else {
+        throw KeychainError(status: status)
+    }
 }
 
 /// A pairing kept in memory, for tests and the screenshot mockups.

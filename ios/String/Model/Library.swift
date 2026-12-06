@@ -9,6 +9,8 @@ struct Song: Identifiable, Hashable, Sendable {
     let number, disc, year: Int
     /// Navidrome's id for the song's file, where the phone gets its copy; nil when Navidrome doesn't have it.
     var navidrome: String? = nil
+    var revision: String? = nil
+    var mappingMissing = false
 }
 
 struct Album: Identifiable, Sendable {
@@ -42,6 +44,7 @@ enum CoverArt: Sendable {
 /// The whole library the phone shows: filled from String on the PC, or from `SampleLibrary` for the mockups.
 struct Library: Sendable {
     let songs: [Song]
+    var confirmedComplete = false
     let albums: [Album]
     let artists: [Artist]
     /// Newest first, as String sends them.

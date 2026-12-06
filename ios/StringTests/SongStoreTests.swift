@@ -49,6 +49,26 @@ final class SongStoreTests: XCTestCase {
         XCTAssertEqual(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
     }
 
+    func test_indexFailureKeepsThePreviousRevisionPlayable() throws {
+        let store = SongStore(folder: folder)
+        try arrive(store, "m")
+        let before = try XCTUnwrap(store.file(navidrome: "m"))
+        let fm = FileManager.default
+        let index = folder.appending(path: "songs.json")
+        let saved = folder.appending(path: "original-index")
+        try fm.moveItem(at: index, to: saved)
+        try fm.createDirectory(at: index, withIntermediateDirectories: false)
+        try Data([1]).write(to: index.appending(path: "block-replacement"))
+        let incoming = store.incoming(navidrome: "m")
+        try Data("fLaC replacement".utf8).write(to: incoming)
+        XCTAssertThrowsError(try store.keep(navidrome: "m", from: incoming, revision: "2"))
+        XCTAssertEqual(store.file(navidrome: "m"), before)
+        XCTAssertEqual(try Data(contentsOf: before), Data("fLaC made-up sound".utf8))
+        try fm.removeItem(at: index)
+        try fm.moveItem(at: saved, to: index)
+        XCTAssertEqual(SongStore(folder: folder).file(navidrome: "m"), before)
+    }
+
     func test_removedSongsLeaveThePhone() throws {
         let store = SongStore(folder: folder)
         try arrive(store, "nd0001")

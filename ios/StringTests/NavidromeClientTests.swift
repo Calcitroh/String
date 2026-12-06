@@ -90,10 +90,11 @@ final class NavidromeClientTests: XCTestCase {
     }
 
     func test_aSongIsMovedIntoPlaceWhole() async throws {
-        StubProtocol.answer(200, "OggS made-up sound", headers: ["Content-Type": "audio/ogg"])
+        let tone = try StubProtocol.tone("opus")
+        StubProtocol.answer { _ in (200, ["Content-Type": "audio/ogg"], tone) }
         let file = folder.appending(path: "songs/one.opus")
         try await client().download(id: "nd0001", to: file)
-        XCTAssertEqual(try Data(contentsOf: file), Data("OggS made-up sound".utf8))
+        XCTAssertEqual(try Data(contentsOf: file), tone)
         let request = try XCTUnwrap(StubProtocol.requests.first)
         XCTAssertEqual(request.url?.path(), "/rest/download")
         XCTAssertEqual(items(request)["id"], "nd0001")
@@ -111,6 +112,18 @@ final class NavidromeClientTests: XCTestCase {
         let e = await error { try await self.client().download(id: "nd9999", to: file) }
         XCTAssertEqual(e, .failed(70, "Song not found"))
         XCTAssertEqual(try Data(contentsOf: file), Data("the old copy".utf8))
+    }
+
+    func test_nonAudioAndEmptySuccessResponsesLeaveTheDestinationUntouched() async throws {
+        let file = folder.appending(path: "song.flac")
+        let client = try client()
+        for (type, body) in [("text/html", "<html>Sign in"), ("audio/flac", ""),
+                             ("application/octet-stream", "<html>Proxy"), ("audio/flac", "fLaC broken")] {
+            StubProtocol.answer(200, body, headers: ["Content-Type": type])
+            let failure = await error { try await client.download(id: "x", to: file) }
+            XCTAssertEqual(failure, .unexpected(200))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        }
     }
 
     func test_aCoverAtTheSizeAskedFor() async throws {

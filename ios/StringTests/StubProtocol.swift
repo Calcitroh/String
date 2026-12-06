@@ -28,6 +28,13 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         answer { _ in (status, headers, Data(body.utf8)) }
     }
 
+    static func tone(_ ext: String = "flac") throws -> Data {
+        guard let file = Bundle(for: StubProtocol.self).url(forResource: "tone.\(ext)", withExtension: nil) else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        return try Data(contentsOf: file)
+    }
+
     static func fail(_ code: URLError.Code) {
         answer { _ in throw URLError(code) }
     }

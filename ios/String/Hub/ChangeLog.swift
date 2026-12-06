@@ -13,6 +13,9 @@ final class ChangeLog {
     /// Changes not yet applied by String, oldest first.
     private(set) var pending: [Change]
 
+    private(set) var unsaved = false
+    @ObservationIgnored private var retry: Task<Void, Never>?
+    @ObservationIgnored var acceptingPlaysSince: Date?
     private let file: URL
     private let now: () -> Date
     @ObservationIgnored private var next: Int
@@ -69,6 +72,7 @@ final class ChangeLog {
 
     /// The play in progress, as heard so far (`ended` false), or as it ended.
     func play(_ kind: Change.Kind, started: Date, ended: Bool) {
+        if let acceptingPlaysSince, started < acceptingPlaysSince { return }
         let at = Self.ms(started)
         if let open = playing, open.at != at {
             // A new play before the last one was ended: the last one ends as it was.
@@ -98,6 +102,10 @@ final class ChangeLog {
         Int64((date.timeIntervalSince1970 * 1000).rounded())
     }
 
+    func retrySave() {
+        if unsaved { save() }
+    }
+
     private func save() {
         let saved = Saved(device: device, next: next, changes: pending, playing: playing)
         do {
@@ -112,7 +120,16 @@ final class ChangeLog {
             values.isExcludedFromBackup = true
             try marked.setResourceValues(values)
         } catch {
-            // A full phone: the change stays in memory and is tried again with the next save.
+            unsaved = true
+            if retry == nil {
+                retry = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(15))
+                    self?.retry = nil
+                    self?.retrySave()
+                }
+            }
+            return
         }
+        unsaved = false
     }
 }

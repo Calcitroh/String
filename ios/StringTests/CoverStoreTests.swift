@@ -109,6 +109,26 @@ final class CoverStoreTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 1)
     }
 
+    func test_onlyACompleteCatalogPrunesOrphanCoversAndMissMarkers() async throws {
+        let fm = FileManager.default
+        let store = CoverStore(folder: folder)
+        serveCover()
+        await store.follow(library(), active: true, wifi: true, client: try client())
+        let file = try XCTUnwrap(store.file(seed: "album/1"))
+        let marker = file.appendingPathExtension("missing")
+        try Data([0]).write(to: marker)
+        let other = folder.appending(path: "unrelated")
+        try Data([0]).write(to: other)
+        var empty = Library.empty
+        await store.follow(empty, active: true, wifi: false, client: nil)
+        XCTAssertTrue(fm.fileExists(atPath: file.path))
+        empty.confirmedComplete = true
+        await store.follow(empty, active: true, wifi: false, client: nil)
+        XCTAssertFalse(fm.fileExists(atPath: file.path))
+        XCTAssertFalse(fm.fileExists(atPath: marker.path))
+        XCTAssertTrue(fm.fileExists(atPath: other.path))
+    }
+
     func test_noRequestsOnMobileDataOrInBackground() async throws {
         serveCover()
         let store = CoverStore(folder: folder)

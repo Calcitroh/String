@@ -6,6 +6,8 @@ import Observation
 struct SongFile: Codable, Equatable, Sendable {
     let file: String
     let bytes: Int64
+    var revision: String? = nil
+    var song: String? = nil
 }
 
 /// The phone's own copy of the songs: Navidrome's original files, unchanged, in Application Support (iOS never clears
@@ -16,18 +18,38 @@ struct SongFile: Codable, Equatable, Sendable {
 final class SongStore {
     let folder: URL
     private(set) var files: [String: SongFile]
+    private(set) var indexProblem = false
+    @ObservationIgnored private var checkedLegacy: Set<String> = []
 
     init(folder: URL) {
         self.folder = folder
-        let listed = (try? Data(contentsOf: folder.appending(path: "songs.json")))
-            .flatMap { try? JSONDecoder().decode([String: SongFile].self, from: $0) } ?? [:]
-        files = listed.filter { _, song in
-            let size = (try? FileManager.default.attributesOfItem(atPath: folder.appending(path: song.file).path))?[
-                .size] as? NSNumber
-            return size?.int64Value == song.bytes
+        let fm = FileManager.default
+        let index = folder.appending(path: "songs.json")
+        var listed: [String: SongFile] = [:]
+        do {
+            listed = try JSONDecoder().decode([String: SongFile].self, from: Data(contentsOf: index))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // A first download may have been interrupted before the first index commit.
+        } catch {
+            files = [:]
+            indexProblem = true
+            return
         }
-        if files.count != listed.count {
-            save()
+        files = listed.filter { _, song in
+            guard song.file == URL(fileURLWithPath: song.file).lastPathComponent else { return false }
+            let size = (try? fm.attributesOfItem(atPath: folder.appending(path: song.file).path))?[.size] as? NSNumber
+            return song.bytes > 0 && size?.int64Value == song.bytes
+        }
+        let live = Set(files.values.map(\.file))
+        for (directory, staging) in [(folder, false), (folder.appending(path: "incoming"), true)] {
+            let urls = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
+            for url in urls where !live.contains(url.lastPathComponent) {
+                let stem = url.deletingPathExtension().lastPathComponent
+                let legacy = stem.utf8.count == 32 && stem.allSatisfy { $0.isASCII && $0.isHexDigit }
+                guard UUID(uuidString: stem) != nil || (staging && legacy),
+                      (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                try? fm.removeItem(at: url)
+            }
         }
     }
 
@@ -44,7 +66,20 @@ final class SongStore {
 
     /// The song's file on the phone, or nil when it isn't here yet.
     func file(navidrome: String) -> URL? {
-        files[navidrome].map { folder.appending(path: $0.file) }
+        guard let song = files[navidrome] else { return nil }
+        let url = folder.appending(path: song.file)
+        // Older downloads were indexed even for an HTML proxy response. Validate them on first use.
+        if UUID(uuidString: url.deletingPathExtension().lastPathComponent) == nil, !checkedLegacy.contains(song.file) {
+            // File protection can temporarily prevent reads. Only discard a file the decoder could examine.
+            guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+            try? handle.close()
+            guard NavidromeClient.containsAudio(url) else {
+                remove([navidrome])
+                return nil
+            }
+            checkedLegacy.insert(song.file)
+        }
+        return url
     }
 
     /// Where a download lands before it is kept.
@@ -53,35 +88,47 @@ final class SongStore {
     }
 
     /// Takes a whole downloaded file into the copy, named by what it holds.
-    func keep(navidrome: String, from file: URL) throws {
-        let files = FileManager.default
+    func keep(navidrome: String, from file: URL, revision: String? = nil, song: String? = nil) throws {
+        guard !indexProblem else { throw CocoaError(.fileReadCorruptFile) }
         try prepare()
         let reader = try FileHandle(forReadingFrom: file)
+        defer { try? reader.close() }
         let head = try reader.read(upToCount: 64) ?? Data()
-        try? reader.close()
-        let name = "\(Self.name(navidrome)).\(Self.kind(of: head))"
+        guard !head.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        let name = "\(UUID().uuidString).\(Self.kind(of: head))"
         let target = folder.appending(path: name)
-        if let old = self.files[navidrome], old.file != name {
-            try? files.removeItem(at: folder.appending(path: old.file))
+        let fm = FileManager.default
+        let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        let old = files[navidrome]
+        var updated = files
+        updated[navidrome] = SongFile(file: name, bytes: Int64(bytes), revision: revision, song: song)
+        try fm.moveItem(at: file, to: target)
+        do {
+            try commit(updated)
+        } catch {
+            try? fm.removeItem(at: target)
+            throw error
         }
-        if files.fileExists(atPath: target.path) {
-            _ = try files.replaceItemAt(target, withItemAt: file)
-        } else {
-            try files.moveItem(at: file, to: target)
-        }
-        let bytes = (try files.attributesOfItem(atPath: target.path)[.size] as? NSNumber)?.int64Value ?? 0
-        self.files[navidrome] = SongFile(file: name, bytes: bytes)
-        save()
+        if let old { try? fm.removeItem(at: folder.appending(path: old.file)) }
     }
 
-    /// Removes these files from the phone.
-    func remove(_ navidrome: [String]) {
-        for id in navidrome {
-            if let song = files.removeValue(forKey: id) {
-                try? FileManager.default.removeItem(at: folder.appending(path: song.file))
-            }
-        }
-        save()
+    /// Commit the new index first. A failed commit leaves every old song playable.
+    @discardableResult
+    func remove(_ navidrome: [String]) -> Bool {
+        guard !navidrome.isEmpty else { return true }
+        guard !indexProblem else { return false }
+        var updated = files
+        let gone = navidrome.compactMap { updated.removeValue(forKey: $0) }
+        do {
+            try commit(updated)
+        } catch { return false }
+        for song in gone { try? FileManager.default.removeItem(at: folder.appending(path: song.file)) }
+        return true
+    }
+
+    private func commit(_ updated: [String: SongFile]) throws {
+        try JSONEncoder().encode(updated).write(to: folder.appending(path: "songs.json"), options: .atomic)
+        files = updated
     }
 
     /// The kind of sound a file holds, from its first bytes: the decoder takes it as a hint.
@@ -112,10 +159,5 @@ final class SongStore {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try marked.setResourceValues(values)
-    }
-
-    private func save() {
-        try? prepare()
-        try? JSONEncoder().encode(files).write(to: folder.appending(path: "songs.json"), options: .atomic)
     }
 }

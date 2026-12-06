@@ -20,7 +20,13 @@ enum SyncStatus: Equatable, Sendable {
 @Observable
 final class LibraryStore {
     /// What the phone shows: String's last library with the phone's changes on top.
-    var library: Library? { base?.applying(taken + changes.pending) }
+    private(set) var library: Library?
+    private(set) var pcName: String?
+    private(set) var scope: String?
+    @ObservationIgnored weak var songSync: SongSync?
+    @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var pairAttempt = UUID()
+    @ObservationIgnored private var mappings: [String: String] = [:]
     private(set) var status: SyncStatus
     private(set) var pairing: Pairing?
     /// When the phone's copy was last known to match String's.
@@ -29,7 +35,8 @@ final class LibraryStore {
     private(set) var complete = false
 
     /// The changes made on this phone that String hasn't had yet.
-    let changes: ChangeLog
+    private(set) var changes: ChangeLog
+    private let legacyChanges: ChangeLog
     /// The sync a change started, for the tests to wait on.
     @ObservationIgnored private(set) var changeSync: Task<Void, Never>?
 
@@ -46,13 +53,15 @@ final class LibraryStore {
     static let part = 500
 
     private let pairings: PairingStore
-    private let cache: SnapshotCache
+    private let root: SnapshotCache
+    private var cache: SnapshotCache
     private let session: URLSession
-    private let lyrics: LyricsStore
+    private var lyrics: LyricsStore
     private var lyricsShifts: [String: Double] = [:]
     private let now: () -> Date
     @ObservationIgnored private var etag: String?
     @ObservationIgnored private var running = false
+    @ObservationIgnored private var waiters: [CheckedContinuation<Void, Never>] = []
     /// A change came in while a sync ran: it goes round once more.
     @ObservationIgnored private var again = false
 
@@ -61,31 +70,54 @@ final class LibraryStore {
         now: @escaping () -> Date = Date.init
     ) {
         self.pairings = pairings
-        self.changes = changes
-        self.cache = cache
+        self.legacyChanges = changes
+        self.root = cache
         self.session = session
-        lyrics = LyricsStore(folder: cache.folder.appending(path: "lyrics"), now: now)
         self.now = now
         let pairing = pairings.load()
-        var library: Library?
-        var etag: String?
-        var syncedAt: Date?
-        var complete = false
-        var shifts: [String: Double] = [:]
+        let scope = pairing == nil ? cache.lastScope : pairing?.scope
+        let active = cache.scoped(scope)
+        self.scope = scope
+        self.cache = active
+        self.changes = scope == nil ? changes : ChangeLog(file: active.folder.appending(path: "changes.json"), now: now)
+        lyrics = LyricsStore(folder: active.folder.appending(path: "lyrics"), now: now)
+        self.pairing = pairing
+        status = .notPaired
+        restore()
+        status = pairing == nil ? .notPaired : syncedAt.map { .synced($0) } ?? .syncing
+    }
+
+    private func restore() {
         if let kept = cache.load(), let snapshot = try? Snapshot.decode(kept.body) {
-            library = Library(snapshot: snapshot)
+            mappings = kept.mappings
+            install(snapshot, mappings: associations(for: snapshot), confirmed: false)
             etag = kept.etag
             syncedAt = kept.at
-            complete = snapshot.complete
-            shifts = snapshot.lyricsShift
         }
-        lyricsShifts = shifts
-        self.complete = complete
-        self.pairing = pairing
-        base = library
-        self.etag = etag
-        self.syncedAt = syncedAt
-        status = pairing == nil ? .notPaired : syncedAt.map { .synced($0) } ?? .syncing
+    }
+
+    private func associations(for snapshot: Snapshot) -> [String: String] {
+        var next = snapshot.complete ? [:] : mappings
+        for song in snapshot.songs {
+            next[song.id] = song.navidrome.flatMap { $0.isEmpty ? nil : $0 } ?? mappings[song.id]
+        }
+        return next
+    }
+
+    private func install(_ snapshot: Snapshot, mappings: [String: String], confirmed: Bool) {
+        self.mappings = mappings
+        var incoming = Library(snapshot: snapshot, previousMappings: mappings)
+        incoming.confirmedComplete = confirmed && snapshot.complete
+        if confirmed, let profile = snapshot.profile { root.bind(profile: profile, to: scope) }
+        base = incoming
+        complete = snapshot.complete
+        lyricsShifts = snapshot.lyricsShift
+        pcName = snapshot.pcName.flatMap { $0.isEmpty ? nil : $0 }
+        refreshLibrary()
+    }
+
+    private func refreshLibrary() {
+        library = base?.applying(taken + changes.pending)
     }
 
     /// Hands String the phone's changes, then brings the copy up to date, if the phone is paired and String answers.
@@ -98,10 +130,15 @@ final class LibraryStore {
         }
         guard !running else {
             again = true
+            await withCheckedContinuation { waiters.append($0) }
             return
         }
         running = true
-        defer { running = false }
+        defer {
+            running = false
+            for waiter in waiters { waiter.resume() }
+            waiters.removeAll()
+        }
         skipped = []
         repeat {
             again = false
@@ -113,6 +150,8 @@ final class LibraryStore {
         guard let pairing else {
             return
         }
+        let epoch = generation
+        changes.retrySave()
         let before = status
         if base == nil {
             status = .syncing
@@ -120,9 +159,11 @@ final class LibraryStore {
         let client = HubClient(host: pairing.host, port: pairing.port, session: session)
         let fetched: SnapshotFetch
         do {
-            try await send(client, token: pairing.token)
+            try await send(client, token: pairing.token, epoch: epoch)
+            guard generation == epoch else { return }
             fetched = try await client.snapshot(token: pairing.token, etag: base == nil ? nil : etag)
         } catch {
+            guard generation == epoch else { return }
             switch error {
             case .unpaired: forget()
             case .cancelled: status = before
@@ -130,10 +171,18 @@ final class LibraryStore {
             }
             return
         }
+        guard generation == epoch else { return }
         switch fetched {
         case .unchanged:
             let at = now()
-            taken = []
+            if complete, base?.confirmedComplete == false {
+                base?.confirmedComplete = true
+                library?.confirmedComplete = true
+            }
+            if !taken.isEmpty {
+                taken = []
+                refreshLibrary()
+            }
             syncedAt = at
             status = .synced(at)
         case .new(let body, let tag):
@@ -145,15 +194,20 @@ final class LibraryStore {
                 return
             }
             let at = now()
-            base = Library(snapshot: snapshot)
-            lyricsShifts = snapshot.lyricsShift
+            let next = associations(for: snapshot)
+            do {
+                try cache.save(body: body, etag: tag, at: at, mappings: next)
+            } catch {
+                status = .away(syncedAt, .refused("This phone couldn't save the updated library. Check its free space."))
+                return
+            }
             taken = []
-            complete = snapshot.complete
+            install(snapshot, mappings: next, confirmed: true)
             etag = tag
             syncedAt = at
             status = .synced(at)
-            try? cache.save(body: body, etag: tag, at: at)
         }
+        songSync?.submit(self)
     }
 
     func lyricsShift(_ song: String) -> Double {
@@ -175,13 +229,14 @@ final class LibraryStore {
 
     /// Hands String the waiting changes, oldest first, in parts. Throws only when String can't be reached or forgot
     /// this phone: a String that isn't taking changes (switch off, older, or troubled) never holds the library up.
-    private func send(_ client: HubClient, token: String) async throws(HubError) {
+    private func send(_ client: HubClient, token: String, epoch: UUID) async throws(HubError) {
         while !changes.pending.isEmpty {
             let part = Array(changes.pending.prefix(Self.part))
             let reply: ChangesReply
             do {
                 reply = try await client.send(token: token, device: changes.device, changes: part)
             } catch {
+                guard generation == epoch else { throw .cancelled }
                 switch error {
                 case .unexpected, .newerString:
                     waiting = true
@@ -192,12 +247,15 @@ final class LibraryStore {
                     throw error
                 }
             }
+            guard generation == epoch else { throw .cancelled }
             waiting = reply.waiting
             skipped += reply.skipped
+            let applied = min(reply.applied, part.last?.seq ?? 0)
             let passed = Set(reply.skipped.map(\.seq))
-            taken += part.filter { $0.seq <= reply.applied && !passed.contains($0.seq) }
+            taken += part.filter { $0.seq <= applied && !passed.contains($0.seq) }
             let left = changes.pending.count
-            changes.drop(through: reply.applied)
+            changes.drop(through: applied)
+            if !passed.isEmpty { refreshLibrary() }
             if reply.waiting || changes.pending.count == left {
                 return
             }
@@ -206,7 +264,8 @@ final class LibraryStore {
 
     /// Notes a change made on the phone; String gets it at once when it can.
     private func record(_ kind: Change.Kind) {
-        changes.record(kind)
+        let edit = changes.record(kind)
+        library = library?.applying([edit])
         guard pairing != nil else {
             return
         }
@@ -222,6 +281,10 @@ final class LibraryStore {
 
     /// Pairs with String at `link` and fetches the library; returns why it didn't work, or nil.
     func pair(_ link: PairLink, name: String) async -> HubError? {
+        changes.retrySave()
+        guard !changes.unsaved else { return .refused("Free some space so this phone can save its waiting changes first.") }
+        let attempt = UUID()
+        pairAttempt = attempt
         let client = HubClient(host: link.host, port: link.port, session: session)
         let paired: Paired
         do {
@@ -229,9 +292,45 @@ final class LibraryStore {
         } catch {
             return error
         }
-        let made = Pairing(host: link.host, port: link.port, token: paired.token, phone: paired.phone)
-        try? pairings.save(made)
+        guard pairAttempt == attempt else { return .cancelled }
+        // An older PC gives each new pairing its own scope. Its address cannot identify a profile.
+        let identity = paired.profile ?? "pair-\(SnapshotCache.folderName(for: paired.token))"
+        let legacyProfile = root.load().flatMap { try? Snapshot.decode($0.body).profile }
+        let destination: String?
+        if let profile = paired.profile, let binding = root.binding(for: profile) {
+            destination = binding.scope
+        } else {
+            destination = paired.profile != nil && paired.profile == legacyProfile ? nil : identity
+        }
+        let made = Pairing(host: link.host, port: link.port, token: paired.token, phone: paired.phone, scope: destination)
+        changes.retrySave()
+        guard !changes.unsaved else { return .refused("Free some space so this phone can save its waiting changes first.") }
+        do {
+            try pairings.save(made)
+        } catch {
+            return .refused("This phone couldn't save the pairing in Keychain. Make a new code on the PC and try again.")
+        }
+        generation = UUID()
+        if destination != scope {
+            scope = destination
+            cache = root.scoped(destination)
+            changes = destination == nil ? legacyChanges : ChangeLog(file: cache.folder.appending(path: "changes.json"), now: now)
+            changes.acceptingPlaysSince = now()
+            lyrics = LyricsStore(folder: cache.folder.appending(path: "lyrics"), now: now)
+            base = nil
+            library = nil
+            pcName = nil
+            complete = false
+            syncedAt = nil
+            lyricsShifts = [:]
+            mappings = [:]
+            taken = []
+            skipped = []
+            waiting = false
+            restore()
+        }
         pairing = made
+        songSync?.select(destination)
         etag = nil
         status = .syncing
         await sync()
@@ -240,12 +339,17 @@ final class LibraryStore {
 
     /// Forgets the pairing on this phone. The copy of the library stays.
     func unpair() {
+        try? root.remember(scope: scope)
+        generation = UUID()
+        pairAttempt = UUID()
         pairings.clear()
         pairing = nil
         status = .notPaired
     }
 
     private func forget() {
+        try? root.remember(scope: scope)
+        generation = UUID()
         pairings.clear()
         pairing = nil
         status = .forgotten
@@ -278,6 +382,7 @@ final class LibraryStore {
 
     /// What Home says about the phone's changes, or nil when there's nothing to say.
     var changesLine: String? {
+        if changes.unsaved { return "This phone couldn't save your changes. Keep String open while it tries again." }
         func count(_ n: Int) -> String { n == 1 ? "1 change" : "\(n) changes" }
         if let first = skipped.first {
             return "String skipped \(count(skipped.count)): \(first.why)"

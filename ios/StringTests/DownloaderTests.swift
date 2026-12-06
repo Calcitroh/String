@@ -35,7 +35,8 @@ final class DownloaderTests: XCTestCase {
                 throw URLError(.cannotConnectToHost)
             }
             let json = body.hasPrefix("{")
-            return (200, ["Content-Type": json ? "application/json" : "audio/flac"], Data(body.utf8))
+            let data = json ? Data(body.utf8) : try StubProtocol.tone()
+            return (200, ["Content-Type": json ? "application/json" : "audio/flac"], data)
         }
     }
 

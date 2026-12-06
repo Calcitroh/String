@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// Where String on the PC listens and the pairing code it shows. It comes from the link in String's QR code
 /// (`string-phone://pair?h=<address>&p=<port>&c=<code>`, which the iPhone's Camera opens in this app) or from what the
@@ -35,7 +36,7 @@ struct PairLink: Hashable, Sendable {
         func value(_ name: String) -> String? {
             items.first { $0.name == name }?.value
         }
-        guard let host = value("h"), !host.isEmpty, let port = value("p").flatMap({ Int($0) }),
+        guard let host = value("h"), validHost(host), let port = value("p").flatMap({ Int($0) }),
             (1...65535).contains(port), let code = normalCode(value("c") ?? "")
         else {
             return nil
@@ -74,6 +75,7 @@ struct PairLink: Hashable, Sendable {
                 port = p
             }
             host = String(host[host.index(after: host.startIndex)..<close])
+            guard host.contains(":") else { return nil }
         } else if host.filter({ $0 == ":" }).count == 1 {
             let parts = host.split(separator: ":", omittingEmptySubsequences: false)
             guard let p = Int(parts[1]), (1...65535).contains(p) else {
@@ -82,10 +84,21 @@ struct PairLink: Hashable, Sendable {
             port = p
             host = String(parts[0])
         }
-        guard !host.isEmpty, !host.contains(where: \.isWhitespace) else {
+        guard validHost(host) else {
             return nil
         }
         return PairLink(host: host, port: port, code: code)
+    }
+
+    static func validHost(_ host: String) -> Bool {
+        if host.contains(":") { return IPv6Address(host) != nil && !host.contains("%") }
+        let domain = host.hasSuffix(".") ? host.dropLast() : host[...]
+        guard !domain.isEmpty, host.utf8.count <= 253 else { return false }
+        if domain.allSatisfy({ $0.isNumber || $0 == "." }) { return IPv4Address(host) != nil }
+        return domain.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { label in
+            (1...63).contains(label.count) && label.first != "-" && label.last != "-" &&
+                label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        }
     }
 
     /// The code upper-cased with dashes and spaces dropped, if it is eight of String's letters.

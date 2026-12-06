@@ -10,6 +10,7 @@ struct Snapshot: Decodable, Sendable {
         let number, disc, year: Int
         /// The song's id in Navidrome, where the phone downloads it from; nil when Navidrome doesn't have it.
         let navidrome: String?
+        let revision: String?
     }
 
     struct AlbumDoc: Decodable, Sendable {
@@ -35,6 +36,8 @@ struct Snapshot: Decodable, Sendable {
     }
 
     let api: Int
+    let pcName: String?
+    let profile: String?
     /// True when String had finished reading the whole library: only then may the phone drop songs missing from it.
     let complete: Bool
     let tint: String
@@ -74,13 +77,14 @@ enum SnapshotError: Error, Equatable {
 }
 
 extension Library {
-    init(snapshot s: Snapshot) {
+    init(snapshot s: Snapshot, previousMappings: [String: String] = [:]) {
         self.init(
             songs: s.songs.map {
                 Song(
                     id: $0.id, title: $0.title, artist: $0.artist, album: $0.album, albumKey: $0.albumKey,
                     artistKey: $0.artistKey, duration: $0.duration, number: $0.number, disc: $0.disc, year: $0.year,
-                    navidrome: $0.navidrome)
+                    navidrome: $0.navidrome.flatMap { $0.isEmpty ? nil : $0 } ?? previousMappings[$0.id],
+                    revision: $0.revision, mappingMissing: $0.navidrome?.isEmpty != false)
             },
             albums: s.albums.map { Album(key: $0.key, name: $0.name, artist: $0.artist, year: $0.year, songs: $0.songs) },
             artists: s.artists.map { Artist(key: $0.key, name: $0.name, songs: $0.songs) },

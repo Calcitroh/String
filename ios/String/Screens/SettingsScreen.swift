@@ -10,6 +10,8 @@ struct SettingsScreen: View {
     var pair: () -> Void = {}
     var navidromeSaved: () -> Void = {}
     @State private var unpairAsked = false
+    @State private var loginAttempt = 0
+    @State private var loginSaveFailed = false
 
     /// The version and build, and for a TestFlight build the day it was made and the day it stops opening.
     private var version: String {
@@ -29,10 +31,11 @@ struct SettingsScreen: View {
                     VStack(alignment: .leading, spacing: 12) {
                         PanelTitle(title: "String on your PC", note: "Your library")
                         if let hub, let pairing = hub.pairing {
-                            Fact(name: "Paired with", value: pairing.host)
+                            Fact(name: "Paired with", value: hub.pcName ?? pairing.shownAddress)
                             Fact(
                                 name: "Last synced",
                                 value: hub.syncedAt.map { LibraryStore.when($0, now: Date()) } ?? "Not yet")
+                            if hub.changes.unsaved, let message = hub.changesLine { Words(message) }
                             if let line = hub.awayLine {
                                 Words(line)
                             }
@@ -53,7 +56,19 @@ struct SettingsScreen: View {
                         }
                     }
                 }
-                NavidromePanel(saved: navidromeSaved)
+                NavidromePanel()
+                    .id(loginAttempt)
+                    .onReceive(NotificationCenter.default.publisher(for: KeychainNavidromeLoginStore.didSave)) { _ in
+                        loginSaveFailed = false
+                        navidromeSaved()
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: KeychainNavidromeLoginStore.saveFailed)) { _ in
+                        loginAttempt += 1
+                        loginSaveFailed = true
+                    }
+                if loginSaveFailed {
+                    Words("This phone couldn't save the Navidrome login in Keychain. Try again after unlocking it.")
+                }
                 HairlinePanel {
                     VStack(alignment: .leading, spacing: 12) {
                         PanelTitle(title: "Storage", note: "On this phone")

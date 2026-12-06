@@ -62,10 +62,110 @@ final class LibraryStoreTests: XCTestCase {
         let s = store(nil) { self.first }
         let error = await s.pair(PairLink(host: "100.101.102.103", port: 47533, code: "ABCD2345"), name: "iPhone")
         XCTAssertNil(error)
-        XCTAssertEqual(s.pairing, paired)
+        XCTAssertEqual(s.pairing?.token, paired.token)
+        XCTAssertEqual(s.pairing?.host, paired.host)
         XCTAssertEqual(s.library?.songs.count, 8)
         XCTAssertEqual(s.status, .synced(first))
-        XCTAssertEqual(SnapshotCache(folder: folder).load()?.etag, #""v1""#)
+        XCTAssertEqual(SnapshotCache(folder: folder).scoped(s.pairing?.scope).load()?.etag, #""v1""#)
+    }
+
+    func test_switchingProfilesAtTheSameAddressParksAndRestoresTheOutbox() async throws {
+        let body = try SnapshotTests.fixture()
+        let s = store(nil) { self.first }
+        let link = PairLink(host: "pc", port: 47533, code: "ABCD2345")
+        func profile(_ id: String) {
+            StubProtocol.answer { req in
+                switch req.url?.path {
+                case "/v1/pair": (200, [:], Data(#"{"token":"token-\#(id)","phone":"phone","profile":"\#(id)"}"#.utf8))
+                case "/v1/changes": (200, [:], Data(#"{"applied":0,"waiting":true,"skipped":[]}"#.utf8))
+                default: (200, [:], body)
+                }
+            }
+        }
+        profile("a")
+        _ = await s.pair(link, name: "Phone")
+        s.like(lamps)
+        await s.changeSync?.value
+        let device = s.changes.device
+        profile("b")
+        _ = await s.pair(link, name: "Phone")
+        XCTAssertFalse(calls.contains("POST /v1/changes"))
+        XCTAssertTrue(s.changes.pending.isEmpty)
+        XCTAssertNotEqual(s.changes.device, device)
+        profile("a")
+        _ = await s.pair(link, name: "Phone")
+        XCTAssertTrue(calls.contains("POST /v1/changes"))
+        XCTAssertEqual(s.changes.device, device)
+        XCTAssertEqual(s.changes.pending.first?.kind, .like(song: lamps))
+    }
+
+    func test_missingMediaAssociationSurvivesRestartAndThePCNameComesFromTheSnapshot() async throws {
+        let original = try SnapshotTests.fixture()
+        var doc = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+        var songs = try XCTUnwrap(doc["songs"] as? [[String: Any]])
+        let index = try XCTUnwrap(songs.firstIndex { $0["navidrome"] as? String != nil })
+        let media = try XCTUnwrap(songs[index]["navidrome"] as? String)
+        let id = try XCTUnwrap(songs[index]["id"] as? String)
+        let s = store(paired) { self.first }
+        StubProtocol.answer { _ in (200, [:], original) }
+        await s.sync()
+        songs[index]["navidrome"] = NSNull()
+        doc["pcName"] = "Studio"
+        doc["songs"] = songs
+        let missing = try JSONSerialization.data(withJSONObject: doc)
+        StubProtocol.answer { _ in (200, [:], missing) }
+        await s.sync()
+        let reopened = store(paired) { self.later }
+        XCTAssertEqual(reopened.library?.song(id)?.navidrome, media)
+        XCTAssertEqual(reopened.library?.song(id)?.mappingMissing, true)
+        XCTAssertEqual(reopened.pcName, "Studio")
+    }
+
+    func test_lateUnauthorizedReplyCannotForgetANewerUnpairDecision() async throws {
+        let s = store(paired) { self.first }
+        let release = DispatchSemaphore(value: 0)
+        StubProtocol.answer { _ in
+            guard release.wait(timeout: .now() + 4) == .success else { throw URLError(.timedOut) }
+            return (401, [:], Data())
+        }
+        let request = Task { await s.sync() }
+        for _ in 0..<100 where StubProtocol.requests.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(StubProtocol.requests.count, 1)
+        s.unpair()
+        release.signal()
+        await request.value
+        XCTAssertEqual(s.status, .notPaired)
+        XCTAssertNil(s.pairing)
+    }
+
+    func test_manualSyncDrivesTheConnectedSongStore() async throws {
+        let s = store(paired) { self.first }
+        let files = SongStore(folder: folder.appending(path: "songs"))
+        let suite = "manual-sync-\(UUID().uuidString)"
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        let songs = SongSync(store: files, downloader: Downloader(store: files), login: { nil },
+                             session: { _ in StubProtocol.session() }, defaults: UserDefaults(suiteName: suite)!)
+        songs.follow(s)
+        try answerWithTheFixture()
+        await s.sync()
+        for _ in 0..<100 where !songs.waitingForLogin { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(songs.waitingForLogin)
+    }
+
+    func test_aSnapshotThatCouldNotBeSavedCannotDriveRemovals() async throws {
+        let s = store(paired) { self.first }
+        try answerWithTheFixture()
+        await s.sync()
+        let count = s.library?.songs.count
+        let archive = folder.appending(path: "snapshot.plist")
+        let fm = FileManager.default
+        try fm.removeItem(at: archive)
+        try fm.createDirectory(at: archive, withIntermediateDirectories: false)
+        try Data([1]).write(to: archive.appending(path: "block-replacement"))
+        StubProtocol.answer(200, #"{"api":1,"complete":true,"songs":[],"liked":[],"albums":[],"artists":[],"playlists":[],"lyricsShift":{},"tint":"mono","art":"tinted"}"#)
+        await s.sync()
+        XCTAssertEqual(s.library?.songs.count, count)
+        guard case .away = s.status else { return XCTFail("A failed snapshot save reported success") }
     }
 
     func test_aWrongCodeSaysWhyAndPairsNothing() async {

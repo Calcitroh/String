@@ -4,6 +4,7 @@ import Foundation
 struct Paired: Equatable, Sendable, Decodable {
     let token: String
     let phone: String
+    var profile: String? = nil
 }
 
 enum SnapshotFetch: Equatable, Sendable {
@@ -66,7 +67,7 @@ struct HubClient: Sendable {
     }
 
     func pair(code: String, name: String) async throws(HubError) -> Paired {
-        var request = URLRequest(url: url("/v1/pair"), timeoutInterval: 10)
+        var request = URLRequest(url: try url("/v1/pair"), timeoutInterval: 10)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONEncoder().encode(["code": code, "name": name])
@@ -82,7 +83,7 @@ struct HubClient: Sendable {
 
     /// The library, unless the phone's copy (`etag`) is still current.
     func snapshot(token: String, etag: String?) async throws(HubError) -> SnapshotFetch {
-        var request = URLRequest(url: url("/v1/snapshot"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        var request = URLRequest(url: try url("/v1/snapshot"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if let etag {
             request.setValue(etag, forHTTPHeaderField: "If-None-Match")
@@ -104,7 +105,7 @@ struct HubClient: Sendable {
             let device: String
             let changes: [Change]
         }
-        var request = URLRequest(url: url("/v1/changes"), timeoutInterval: 30)
+        var request = URLRequest(url: try url("/v1/changes"), timeoutInterval: 30)
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -119,9 +120,11 @@ struct HubClient: Sendable {
         return reply
     }
 
-    private func url(_ path: String) -> URL {
+    private func url(_ path: String) throws(HubError) -> URL {
+        guard PairLink.validHost(host), (1...65535).contains(port) else { throw .refused("Check the PC address and port.") }
         let host = host.contains(":") ? "[\(host)]" : host
-        return URL(string: "http://\(host):\(port)\(path)")!
+        guard let url = URL(string: "http://\(host):\(port)\(path)") else { throw .refused("Check the PC address and port.") }
+        return url
     }
 
     func lyrics(song: String, token: String, localOnly: Bool, wifiOnly: Bool) async throws(HubError) -> SongLyrics {
@@ -129,7 +132,7 @@ struct HubClient: Sendable {
             let song: String
             let localOnly: Bool
         }
-        var request = URLRequest(url: url("/v1/lyrics"), timeoutInterval: 10)
+        var request = URLRequest(url: try url("/v1/lyrics"), timeoutInterval: 10)
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
