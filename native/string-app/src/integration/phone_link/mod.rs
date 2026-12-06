@@ -57,6 +57,7 @@ struct Made {
     generation: u64,
     complete: bool,
     tint: Value,
+    theme: Value,
     art: Value,
     shift: Value,
     loops: Value,
@@ -139,6 +140,7 @@ impl PhoneLink {
             generation: s.generation,
             complete,
             tint: s.setting("tint").clone(),
+            theme: s.setting("theme").clone(),
             art: s.setting("artMono").clone(),
             shift: s.field("lyricsShift").clone(),
             loops: s.field("loops").clone(),
@@ -327,6 +329,20 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(2), "still listening");
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    #[test]
+    fn a_theme_switch_remakes_the_phones_copy() {
+        let dir = tempdir().unwrap();
+        let mut l = link(dir.path(), true);
+        let ctx = egui::Context::default();
+        let mut s = fixture::session(json!({"set": {"phoneLink": true}}));
+        l.tick(&mut s, true, &ctx);
+        let theme = |l: &PhoneLink| l.shared.source.lock().unwrap().as_ref().map(|x| x.theme);
+        assert_eq!(theme(&l), Some("string"));
+        s.set_setting("theme", "forest".into());
+        l.tick(&mut s, true, &ctx);
+        assert_eq!(theme(&l), Some("forest"));
     }
 
     #[test]

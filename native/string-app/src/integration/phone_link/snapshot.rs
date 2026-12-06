@@ -14,7 +14,7 @@ pub struct Source {
     pub(super) profile: Option<String>,
     tint: &'static str,
     /// Settings → Themes: "string" or "forest".
-    theme: &'static str,
+    pub(super) theme: &'static str,
     art: &'static str,
     songs: Vec<SongOut>,
     albums: Vec<AlbumOut>,
