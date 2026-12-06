@@ -52,6 +52,8 @@ struct Shell: View {
     @State private var typing = false
     /// The PC's listening Stats, kept on the phone; the mockups' made-up week.
     @State private var stats: StatsStore
+    /// String's genre buttons, kept on the phone; the mockups' made-up ones.
+    @State private var genres: GenreStore
 
     /// `opening`: String's link handed over at launch, opened as the Camera's would be. `playlist`: the playlist the
     /// `playlist` route opens, by name (the first one without it).
@@ -104,6 +106,7 @@ struct Shell: View {
         _searchQuery = State(initialValue: searchStart)
         _lately = State(initialValue: hub == nil ? PlayedLately() : PlayedLately.load())
         _stats = State(initialValue: hub == nil ? StatsStore(sample: .sample(library)) : .standard())
+        _genres = State(initialValue: hub == nil ? GenreStore(sample: .sample(library)) : .standard())
     }
 
     /// The song playing, by id: changes when the song does, not as it plays on.
@@ -269,7 +272,7 @@ struct Shell: View {
             case .home:
                 HomeScreen(
                     library: library, recent: playedLately, liked: liked, hub: hub, songs: songs, stats: stats,
-                    open: open,
+                    genres: genres, open: open,
                     newPlaylist: { naming = true },
                     openLiked: {
                         section = .liked

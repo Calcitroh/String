@@ -432,6 +432,11 @@ impl eframe::App for App {
             self.scan.last_clean,
         );
         self.platform.phone_link.tick(&mut s, complete, ctx);
+        if *s.setting("phoneLink") == true {
+            // The phones' Genres row is Home's own: handed over when it changes (`index` is cached).
+            let index = self.platform.genres.index(&s);
+            self.platform.phone_link.offer_genres(&index);
+        }
         if self.platform.phone_link.applied && !self.platform.phone.busy() {
             // The phone has let its changes go: they are written now, not after the usual wait (unless the phone
             // listening worker holds saving back, as it does for autosave).

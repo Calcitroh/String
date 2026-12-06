@@ -2,6 +2,7 @@
 //! Off unless `set.phoneLink` is on. See DEVELOPING.md, "Phone link".
 pub mod addr;
 pub mod changes;
+mod genres;
 mod lyrics;
 pub mod phones;
 pub mod serve;
@@ -197,6 +198,11 @@ impl PhoneLink {
         if let Some(r) = self.running.take() {
             r.stop();
         }
+    }
+
+    /// Hands the phones String's genre buttons (`genres::GenreIndex`), when the link is on.
+    pub fn offer_genres(&self, index: &std::sync::Arc<crate::genres::GenreIndex>) {
+        genres::offer(&self.shared, index);
     }
 
     pub fn status(&self) -> &LinkStatus {

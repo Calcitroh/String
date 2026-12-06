@@ -11,6 +11,8 @@ struct HomeScreen: View {
     var songs: SongSync?
     /// The PC's listening Stats, for the Your listening card.
     var stats: StatsStore?
+    /// String's genre buttons.
+    var genres: GenreStore?
     var open: (Place) -> Void = { _ in }
     /// Asks for a new playlist's name (the shell's prompt).
     var newPlaylist: () -> Void = {}
@@ -176,6 +178,9 @@ struct HomeScreen: View {
                     }
                     .buttonStyle(.plain)
                 }
+                if let genres, let playable = genres.genres?.playable(in: library), !playable.isEmpty {
+                    GenreRow(genres: playable, tint: library.tint)
+                }
                 if let stats, hub?.pairing != nil || stats.stats != nil {
                     ListeningCard(store: stats, tint: library.tint) {
                         open(.stats)
@@ -228,6 +233,9 @@ struct HomeScreen: View {
             .padding(.bottom, 20)
         }
         .scrollIndicators(.hidden)
+        .task {
+            genres?.refresh(pairing: hub?.pairing)
+        }
     }
 }
 

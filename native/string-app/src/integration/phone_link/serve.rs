@@ -95,6 +95,8 @@ pub struct Shared {
     pub stats: Mutex<Option<(Instant, Arc<Vec<u8>>)>>,
     /// A phone asked for Stats and the copy is old: the main loop makes a new one.
     pub stats_wanted: AtomicBool,
+    /// Home's genre buttons for the phones, made when String's own index changes.
+    pub genres: Mutex<Option<Arc<super::genres::Made>>>,
 }
 
 impl Shared {
@@ -116,6 +118,7 @@ impl Shared {
             wait: Duration::from_secs(5),
             stats: Mutex::new(None),
             stats_wanted: AtomicBool::new(false),
+            genres: Mutex::new(None),
         }
     }
 
@@ -192,6 +195,8 @@ pub fn route(req: &Req, shared: &Shared, now: i64) -> Reply {
         }
         "/v1/stats" if req.method != "GET" => Reply::empty(405),
         "/v1/stats" => super::stats::answer(req, shared, now),
+        "/v1/genres" if req.method != "GET" => Reply::empty(405),
+        "/v1/genres" => super::genres::answer(req, shared, now),
         "/v1/hello" | "/v1/snapshot" if req.method != "GET" => Reply::empty(405),
         "/v1/hello" | "/v1/snapshot" => {
             let known = req

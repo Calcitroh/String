@@ -2,11 +2,18 @@ import Foundation
 import Observation
 
 extension HubClient {
-    /// The listening String on the PC counts (`/v1/stats`), as its Stats page shows it.
-    func stats(token: String) async throws(HubError) -> ListeningStats {
-        let host = host.contains(":") ? "[\(host)]" : host
-        var request = URLRequest(url: URL(string: "http://\(host):\(port)/v1/stats")!, timeoutInterval: 15)
+    /// A GET of one of String's read-only documents (`/v1/stats`, `/v1/genres`) with the phone's token: nil when the
+    /// phone's copy (`etag`) is still current.
+    func document(_ path: String, token: String, etag: String? = nil) async throws(HubError) -> (Data, etag: String?)? {
+        let shown = host.contains(":") ? "[\(host)]" : host
+        guard PairLink.validHost(host), (1...65535).contains(port),
+            let url = URL(string: "http://\(shown):\(port)\(path)")
+        else { throw .refused("Check the PC address and port.") }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let etag {
+            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
         let data: Data
         let response: URLResponse
         do {
@@ -23,8 +30,15 @@ extension HubClient {
             throw .unreachable
         }
         guard let http = response as? HTTPURLResponse else { throw .unexpected(0) }
+        if http.statusCode == 304, etag != nil { return nil }
         guard http.statusCode == 200 else { throw Self.error(http.statusCode, data) }
-        guard let stats = try? JSONDecoder().decode(ListeningStats.self, from: data) else {
+        return (data, http.value(forHTTPHeaderField: "ETag"))
+    }
+
+    /// The listening String on the PC counts (`/v1/stats`), as its Stats page shows it.
+    func stats(token: String) async throws(HubError) -> ListeningStats {
+        guard let got = try await document("/v1/stats", token: token) else { throw .unexpected(304) }
+        guard let stats = try? JSONDecoder().decode(ListeningStats.self, from: got.0) else {
             throw .unexpected(200)
         }
         guard stats.v == 1 else { throw .newerString }
