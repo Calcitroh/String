@@ -91,6 +91,22 @@ final class LyricsTests: XCTestCase {
         XCTAssertEqual(unpaired, later)
     }
 
+    func testARecheckWithoutWordsKeepsTheWordsOnThePhone() async throws {
+        let start = Date(timeIntervalSince1970: 1_760_000_000)
+        var now = start
+        let store = LyricsStore(folder: folder, now: { now })
+        let session = StubProtocol.session()
+        StubProtocol.answer(200, synced)
+        let first = try await store.load(song: song, pairing: paired, session: session, localOnly: true)
+        // The PC lost its copy since: it hasn't looked again yet.
+        StubProtocol.answer(200, #"{"status":"unsearched","shift":0,"lines":[]}"#)
+        now = start.addingTimeInterval(120)
+        let again = try await store.load(song: song, pairing: paired, session: session, localOnly: true, recheckAfter: 60)
+        XCTAssertEqual(again, first)
+        let offline = try await store.load(song: song, pairing: nil, session: session, localOnly: true)
+        XCTAssertEqual(offline, first, "the words kept on the phone are still there with String out of reach")
+    }
+
     func testFailedAndLookingRepliesLeaveNoDiskEntry() async throws {
         let store = LyricsStore(folder: folder, now: Date.init)
         let session = StubProtocol.session()

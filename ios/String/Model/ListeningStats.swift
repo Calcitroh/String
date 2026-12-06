@@ -12,6 +12,56 @@ struct ListeningStats: Codable, Equatable, Sendable {
     /// "mon" or "sun", where the PC is.
     var weekStart: String
     var periods: [Period]
+    /// The last full Monday-to-Sunday week, as the PC's "Your week" recap counts it; nil from an older PC, or with
+    /// under ten minutes of listening.
+    var lastWeek: Week? = nil
+
+    /// A week's recap: its time, top artists and songs, each day's listening and the new find.
+    struct Week: Codable, Equatable, Sendable {
+        /// Monday and Sunday, "2026-11-23".
+        var from: String
+        var to: String
+        var total: Double
+        /// The week before's total, when it had any listening.
+        var previous: Double?
+        /// The top five.
+        var artists: [ArtistRank]
+        var songs: [SongRank]
+        /// Seconds per day, Monday first.
+        var days: [Double]
+        var busiestDay: Int
+        var busiestHour: Int
+        /// The week's most-listened song never heard before it.
+        var newSong: SongRank?
+        /// Opened or put off on the PC.
+        var seen: Bool
+
+        /// "Nov 23 – 29", or "Nov 30 – Dec 6" across two months.
+        var dates: String {
+            guard let a = ListeningStats.day(from), let b = ListeningStats.day(to) else { return "Last week" }
+            let start = "\(ListeningStats.monthNames[a.month - 1]) \(a.day)"
+            let end = a.month == b.month ? "\(b.day)" : "\(ListeningStats.monthNames[b.month - 1]) \(b.day)"
+            return "\(start) – \(end)"
+        }
+    }
+
+    /// The PC writes its dates in the Gregorian calendar: the phone counts days the same way, in its own time zone,
+    /// whatever calendar it shows (Buddhist, Japanese).
+    static var gregorian: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        return calendar
+    }
+
+    /// The Monday of the last full week before `date`'s, "2026-11-23": the week a recap is for.
+    static func lastFullWeek(_ date: Date, calendar: Calendar = ListeningStats.gregorian) -> String {
+        // Calendar weekdays count from Sunday as 1.
+        let fromMonday = (calendar.component(.weekday, from: date) + 5) % 7
+        guard let monday = calendar.date(byAdding: .day, value: -fromMonday - 7, to: calendar.startOfDay(for: date))
+        else { return "" }
+        let c = calendar.dateComponents([.year, .month, .day], from: monday)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
 
     enum Kind: String, CaseIterable, Sendable {
         case day, week, month, year, all
@@ -119,7 +169,7 @@ struct ListeningStats: Codable, Equatable, Sendable {
     }
 
     /// Whether this copy was counted on `date`'s day, so its Today and This week are today's and this week's.
-    func isCurrent(on date: Date, calendar: Calendar = .current) -> Bool {
+    func isCurrent(on date: Date, calendar: Calendar = ListeningStats.gregorian) -> Bool {
         let c = calendar.dateComponents([.year, .month, .day], from: date)
         guard let year = c.year, let month = c.month, let day = c.day else { return false }
         return period(.day)?.from == String(format: "%04d-%02d-%02d", year, month, day)
@@ -294,6 +344,11 @@ extension ListeningStats {
                        previous: 1_196_000, scale: 9),
                 period(.all, "2025-03-01", "2026-12-31", months(from: 2025, 3, before + year), current: 21,
                        previous: nil, scale: 14),
-            ])
+            ],
+            lastWeek: Week(
+                from: "2026-11-23", to: "2026-11-29", total: 31_200, previous: 27_400,
+                artists: Array(artists.prefix(5)), songs: Array(songs.prefix(5)),
+                days: [3_900, 5_200, 2_100, 4_800, 6_900, 5_100, 3_200], busiestDay: 4, busiestHour: 22,
+                newSong: songs.dropFirst(6).first, seen: false))
     }
 }

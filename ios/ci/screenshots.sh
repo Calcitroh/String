@@ -124,8 +124,14 @@ for id in nd0001 nd0007; do
 done
 sleep 2
 shot hub-songs-settings.png -screen settings
-kept="$(xcrun simctl get_app_container "$udid" "$bundle" data)/Library/Application Support/String/songs/songs.json"
-python3 -c 'import json,sys; n=len(json.load(open(sys.argv[1]))); print(f"{n} songs kept on the phone"); sys.exit(n != 2)' "$kept" || { echo "the phone didn't keep both songs"; cat "$kept" 2> /dev/null; exit 1; }
+# Each profile keeps its songs in a folder of its own (songs/profiles/<profile>/songs.json).
+kept="$(xcrun simctl get_app_container "$udid" "$bundle" data)/Library/Application Support/String/songs"
+python3 -c '
+import json, pathlib, sys
+counts = [len(json.load(open(p))) for p in pathlib.Path(sys.argv[1]).rglob("songs.json")]
+n = max(counts, default=0)
+print(f"{n} songs kept on the phone")
+sys.exit(n != 2)' "$kept" || { echo "the phone didn't keep both songs"; find "$kept" -name songs.json -exec cat {} \; 2> /dev/null; exit 1; }
 kill "$navidrome"
 wait "$navidrome" 2> /dev/null || true
 # Playing from the songs on the phone: the first songs in the library aren't on it, so they're skipped with a note;

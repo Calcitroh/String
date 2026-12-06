@@ -83,13 +83,19 @@ final class StatsStore {
     init(file: URL?, session: URLSession = HubClient.session()) {
         self.file = file
         self.session = session
-        guard let file, let data = try? Data(contentsOf: file),
-            let saved = try? JSONDecoder().decode(Saved.self, from: data)
-        else { return }
+        guard let file else { return }
+        // Marked before it's read: a copy this version can't read stays out of the backup too.
+        Self.keepOutOfBackups(file)
+        guard let data = try? Data(contentsOf: file) else { return }
+        guard let saved = try? JSONDecoder().decode(Saved.self, from: data) else {
+            // An older copy, kept by the PC's address alone, can't say whose listening it is: it goes, and a new
+            // one comes from the PC.
+            try? FileManager.default.removeItem(at: file)
+            return
+        }
         stats = saved.stats
         at = saved.at
         place = saved.place
-        Self.keepOutOfBackups(file)
     }
 
     /// The mockups' made-up listening, never saved or asked for.
@@ -157,6 +163,9 @@ final class StatsStore {
             }
         }
     }
+
+    /// The mockups' made-up listening.
+    var isSample: Bool { file == nil }
 
     /// Whether the copy was counted today (the mockups' always is): an older one is named by its dates, not "Today".
     var upToDate: Bool {

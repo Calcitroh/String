@@ -21,6 +21,8 @@ struct HomeScreen: View {
     /// The song playing, by id, marked in Liked lately.
     var playing: String?
     @Environment(PlayerEngine.self) private var player: PlayerEngine?
+    /// The Monday of the week whose card was put away with ×.
+    @AppStorage("weekPutAway") private var weekPutAway = ""
 
     private var coverTint: Tint? {
         library.art == .tinted ? library.tint : nil
@@ -188,6 +190,14 @@ struct HomeScreen: View {
                     .task {
                         stats.refresh(pairing: hub?.pairing, fresh: 300)
                     }
+                }
+                if let stats, let week = stats.stats?.lastWeek, !week.seen, week.from != weekPutAway,
+                    stats.isSample || week.from == ListeningStats.lastFullWeek(Date())
+                {
+                    YourWeekCard(
+                        week: week, library: library, tint: library.tint,
+                        play: { ids in player?.play(ids, from: 0, context: .week) },
+                        dismiss: { weekPutAway = week.from })
                 }
                 if !shelf.keys.isEmpty {
                     VStack(alignment: .leading, spacing: 14) {

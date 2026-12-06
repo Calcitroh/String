@@ -129,10 +129,15 @@ final class PlayerEngineTests: XCTestCase {
         _ = heard(player, 90_000)
         var told = try XCTUnwrap(player.lockTold)
         XCTAssertEqual(told.frame - told.clock, 0, "no jump yet: the lock screen's count is right")
+        // Locked, String wakes as the loop goes round rather than at the next refill, seconds later.
+        XCTAssertEqual(try XCTUnwrap(player.loopWakeIn), 6_000 / 48_000.0, accuracy: 1e-9)
         _ = heard(player, 30_000)
         told = try XCTUnwrap(player.lockTold)
         XCTAssertEqual(told.frame - told.clock, 48_000 - 96_000, "told the place after the jump back")
         XCTAssertGreaterThan(told.clock, 96_000)
+        XCTAssertEqual(try XCTUnwrap(player.loopWakeIn), 24_000 / 48_000.0, accuracy: 1e-9)
+        player.setBackground(false)
+        XCTAssertNil(player.loopWakeIn, "in sight, the screen follows the music anyway")
     }
 
     func test_aLoopInFrames() {
@@ -635,20 +640,24 @@ final class PlayerEngineTests: XCTestCase {
 
     func test_playPressedAgainAsksAPCThatWasAwayOnceMore() async {
         var requests: [String] = []
-        var back = false
+        // The PC being reachable and the song being on the phone are two things: it's here only once it's fetched.
+        var reachable = false
+        var saved = false
         let player = PlayerEngine(
             library: { [library] in library },
-            file: { song in back && song.id == "s1" ? URL(filePath: "/made-up/s1") : nil },
+            file: { song in saved && song.id == "s1" ? URL(filePath: "/made-up/s1") : nil },
             open: { _ in Tone(frames: 150_001, value: 0.25) },
             fetch: { song in
                 requests.append(song.id)
-                return back ? .ready : .failed(.unreachable)
+                guard reachable else { return .failed(.unreachable) }
+                saved = true
+                return .ready
             }, output: .offline)
         player.play(["s1"], from: 0, context: .playlist("p"))
         await player.settled()
         XCTAssertEqual(requests, ["s1"])
         XCTAssertEqual(player.note, PlaybackFetchResult.failed(.unreachable).pauseReason)
-        back = true
+        reachable = true
         player.pause()
         player.resume()
         await player.settled()

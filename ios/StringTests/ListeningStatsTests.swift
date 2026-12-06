@@ -46,6 +46,43 @@ final class ListeningStatsTests: XCTestCase {
         XCTAssertNil(ListeningStats.day("soon"))
     }
 
+    func test_readsLastWeeksRecap() throws {
+        let json = #"""
+            {"v":1,"streak":0,"weekStart":"mon","periods":[],
+             "lastWeek":{"from":"2026-11-23","to":"2026-11-29","total":1300,"previous":60,
+               "artists":[{"name":"Artist","key":"artist","seconds":1300}],
+               "songs":[{"id":"s1","title":"One","artist":"Artist","seconds":900},
+                        {"title":"Gone","artist":"Artist","seconds":400}],
+               "days":[0,900,0,0,0,400,0],"busiestDay":1,"busiestHour":21,
+               "newSong":{"title":"Gone","artist":"Artist","seconds":400},"seen":false}}
+            """#
+        let stats = try JSONDecoder().decode(ListeningStats.self, from: Data(json.utf8))
+        let week = try XCTUnwrap(stats.lastWeek)
+        XCTAssertEqual(week.from, "2026-11-23")
+        XCTAssertEqual(week.days, [0, 900, 0, 0, 0, 400, 0])
+        XCTAssertEqual(week.busiestDay, 1)
+        XCTAssertEqual(week.songs.map(\.id), ["s1", nil])
+        XCTAssertEqual(week.newSong?.title, "Gone")
+        XCTAssertFalse(week.seen)
+        XCTAssertEqual(week.dates, "Nov 23 – 29")
+        // An older PC sends none.
+        XCTAssertNil(try JSONDecoder().decode(ListeningStats.self, from: Data(pc.utf8)).lastWeek)
+    }
+
+    func test_lastWeekIsTheMondayToSundayBeforeThisOne() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        func monday(_ y: Int, _ m: Int, _ d: Int) throws -> String {
+            let date = try XCTUnwrap(calendar.date(from: DateComponents(year: y, month: m, day: d, hour: 12)))
+            return ListeningStats.lastFullWeek(date, calendar: calendar)
+        }
+        XCTAssertEqual(try monday(2026, 12, 5), "2026-11-23")  // a Saturday
+        XCTAssertEqual(try monday(2026, 11, 30), "2026-11-23")  // a Monday
+        XCTAssertEqual(try monday(2026, 12, 6), "2026-11-23")  // a Sunday
+        XCTAssertEqual(try monday(2026, 12, 7), "2026-11-30")
+        XCTAssertEqual(try monday(2027, 1, 3), "2026-12-21")
+    }
+
     func test_aCopyIsCurrentOnlyOnTheDayItWasCounted() throws {
         let stats = try JSONDecoder().decode(ListeningStats.self, from: Data(pc.utf8))
         var calendar = Calendar(identifier: .gregorian)
@@ -166,6 +203,18 @@ final class ListeningStatsTests: XCTestCase {
         XCTAssertNil(store.stats, "another profile's listening goes at once")
         store.cancel()
         XCTAssertEqual(store.state, .idle)
+    }
+
+    /// A copy kept by an older version (by the PC's address alone) can't say whose listening it is: it goes.
+    @MainActor
+    func test_anOlderCopyKeptByAddressAloneGoes() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "stats-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let old = #"{"at":0,"host":"100.101.102.103","stats":{"v":1,"streak":0,"weekStart":"mon","periods":[]}}"#
+        try Data(old.utf8).write(to: file)
+        let store = StatsStore(file: file)
+        XCTAssertNil(store.stats)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 
     func test_anOlderPCSaysSo() async {

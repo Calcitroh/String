@@ -21,6 +21,8 @@ struct LiveRecord: View {
     @Environment(CoverStore.self) private var covers: CoverStore?
     @Environment(\.displayScale) private var scale
     @Environment(\.accessibilityReduceMotion) private var still
+    /// Control Center or a call over the app leaves it inactive: nothing to draw for, so nothing is measured.
+    @Environment(\.scenePhase) private var phase
     @State private var image: CGImage?
 
     private struct Request: Equatable {
@@ -63,9 +65,10 @@ struct LiveRecord: View {
         }
         .aspectRatio(1, contentMode: .fit)
         .accessibilityHidden(true)
-        .onAppear { player?.wantsBands = !still }
+        .onAppear { player?.wantsBands = !still && phase == .active }
         .onDisappear { player?.wantsBands = false }
-        .onChange(of: still) { _, now in player?.wantsBands = !now }
+        .onChange(of: still) { _, now in player?.wantsBands = !now && phase == .active }
+        .onChange(of: phase) { _, now in player?.wantsBands = !still && now == .active }
     }
 }
 

@@ -13,6 +13,8 @@ struct PlayQueue: Equatable, Sendable {
         case genre(String)
         /// Stats' Top songs.
         case top
+        /// Home's Your week card: last week's top songs.
+        case week
     }
 
     enum Repeat: String, Sendable {

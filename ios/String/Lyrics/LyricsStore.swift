@@ -45,6 +45,9 @@ final class LyricsStore {
         previous?.cancel()
         generation += 1
         let attempt = generation
+        // Words kept here, when this is only a recheck: an answer without words (the PC lost its copy) never
+        // replaces them.
+        let keptWords = recheck ? kept.flatMap { $0.lines.isEmpty ? nil : $0 } : nil
         let task = Task {
             // URLSession cancellation is asynchronous. Let the previous call unwind before starting the next.
             _ = await previous?.result
@@ -52,6 +55,9 @@ final class LyricsStore {
             let client = HubClient(host: pairing.host, port: pairing.port, session: session)
             let answer = try await client.lyrics(song: song, token: pairing.token, localOnly: localOnly, wifiOnly: filling)
             try Task.checkCancellation()
+            if let keptWords, answer.lines.isEmpty, answer.status != .looking {
+                return keptWords
+            }
             if answer.status != .looking {
                 try? await cache.save(.init(answer: answer, at: now(), host: pairing.host, port: pairing.port), for: song)
             }

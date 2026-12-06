@@ -51,6 +51,8 @@ final class GenreStore {
     private(set) var genres: Genres?
     @ObservationIgnored private let file: URL?
     @ObservationIgnored private var saved: Saved?
+    /// Whose genres are kept or asked for: the PC and profile (`Pairing.place`).
+    @ObservationIgnored private var place: String?
     @ObservationIgnored private(set) var asking = false
     /// Counts asks, so an answer for a pairing replaced since is dropped.
     @ObservationIgnored private var round = 0
@@ -69,12 +71,18 @@ final class GenreStore {
     init(file: URL?, session: URLSession = HubClient.session()) {
         self.file = file
         self.session = session
-        guard let file, let data = try? Data(contentsOf: file),
-            let saved = try? JSONDecoder().decode(Saved.self, from: data)
-        else { return }
+        guard let file else { return }
+        // Marked before it's read: a copy this version can't read stays out of the backup too.
+        StatsStore.keepOutOfBackups(file)
+        guard let data = try? Data(contentsOf: file) else { return }
+        guard let saved = try? JSONDecoder().decode(Saved.self, from: data) else {
+            // An older copy, kept by the PC's address alone: it goes, and a new one comes from the PC.
+            try? FileManager.default.removeItem(at: file)
+            return
+        }
         self.saved = saved
         genres = saved.genres
-        StatsStore.keepOutOfBackups(file)
+        place = saved.place
     }
 
     /// The mockups' made-up genres, never saved or asked for.
@@ -92,13 +100,15 @@ final class GenreStore {
     func refresh(pairing: Pairing?, fresh: TimeInterval = 600) {
         guard file != nil, let pairing else { return }
         let here = pairing.place
-        if let saved, saved.place != here {
-            self.saved = nil
+        if let place, place != here {
+            // Another PC or profile: its genres aren't these, and an answer on its way for the last one is dropped.
+            saved = nil
             genres = nil
             failed = nil
             round += 1
             asking = false
         }
+        place = here
         if asking { return }
         if let saved, Date().timeIntervalSince(saved.at) < fresh {
             return

@@ -95,10 +95,17 @@ struct LyricsScreen: View {
             answer = result
             if result.status == .synced || result.status == .plain {
                 // The words kept on the phone show at once; String is asked once more for a translation made since.
-                if load.reachable, let fresh = try? await hub.songLyrics(song.id, localOnly: true, recheckAfter: 60),
-                   fresh.status == .synced || fresh.status == .plain {
+                // It may still be looking (another lookup on its way): asked again a few times while Lyrics is open.
+                guard load.reachable else { return }
+                for delay in [0, 2, 4, 8] {
+                    if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
+                    guard let fresh = try? await hub.songLyrics(song.id, localOnly: true, recheckAfter: 60) else {
+                        return
+                    }
                     try Task.checkCancellation()
-                    if fresh != result { answer = fresh }
+                    if fresh.status == .looking { continue }
+                    if fresh.status == .synced || fresh.status == .plain, fresh != result { answer = fresh }
+                    return
                 }
                 return
             }

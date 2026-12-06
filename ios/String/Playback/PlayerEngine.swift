@@ -110,6 +110,9 @@ final class PlayerEngine {
     /// The song frame the lock screen was last told, and the clock then: it counts on by itself from there, so a jump
     /// it wasn't told about (a loop going round) is seen as the song drifting from that count.
     @ObservationIgnored private(set) var lockTold: (clock: Int64, frame: Int64)?
+    /// Locked, with a loop on: how long until it goes round, when String wakes to tell the lock screen.
+    @ObservationIgnored private(set) var loopWakeIn: TimeInterval?
+    @ObservationIgnored private var loopWake: Timer?
     @ObservationIgnored private var watchers: [any NSObjectProtocol] = []
 
     static let rate = SongDecoder.rate
@@ -984,6 +987,7 @@ final class PlayerEngine {
         let frame = at?.frame ?? feedFrom
         // Over half a second from where the lock screen's own count has got to: a loop went round.
         let drifted = audible && lockTold.map { abs((frame - $0.frame) - (clock - $0.clock)) > Int64(Self.rate / 2) } == true
+        armLoopWake(at: frame, audible: audible, song: id)
         if background, !drifted, shown?.id == id, shown?.playing == audible, now?.playing == playing { return }
         guard let id, let song = library().song(id) else {
             now = nil
@@ -995,6 +999,28 @@ final class PlayerEngine {
             publish()
             lockTold = (clock, frame)
         }
+    }
+
+    /// In the background the lock screen hears from String only at refills, seconds apart, so a short loop could go
+    /// round several times while its time ran on past the loop's end. With a loop on, String wakes once as it goes
+    /// round and tells the lock screen the place it went back to.
+    private func armLoopWake(at frame: Int64, audible: Bool, song id: String?) {
+        loopWake?.invalidate()
+        loopWake = nil
+        loopWakeIn = nil
+        guard background, audible, let id, let song = library().song(id),
+            let span = library().loop(id)?.frames(rate: Self.rate, of: Int64(song.duration * Self.rate)),
+            let end = span.b, end > frame
+        else { return }
+        let left = Double(end - frame) / Self.rate
+        loopWakeIn = left
+        guard output == .device else { return }
+        let timer = Timer(timeInterval: left + 0.05, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.follow() }
+        }
+        timer.tolerance = 0.05
+        RunLoop.main.add(timer, forMode: .common)
+        loopWake = timer
     }
 
     /// Tells the lock screen and Control Center the song, its length and place (it counts on from there itself), and

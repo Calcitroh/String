@@ -136,6 +136,7 @@ extension NowPlayingScreen {
         case .search?: "Search"
         case .genre(let name)?: name
         case .top?: "Your top songs"
+        case .week?: "Your week"
         case nil: song.album
         }
     }
