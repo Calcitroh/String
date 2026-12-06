@@ -65,6 +65,32 @@ final class LyricsTests: XCTestCase {
         XCTAssertEqual(StubProtocol.requests.count, 1)
     }
 
+    func testKeptWordsAreAskedForAgainAfterAMinuteForATranslationMadeSince() async throws {
+        let start = Date(timeIntervalSince1970: 1_760_000_000)
+        var now = start
+        let store = LyricsStore(folder: folder, now: { now })
+        let session = StubProtocol.session()
+        StubProtocol.answer(200, synced)
+        let first = try await store.load(song: song, pairing: paired, session: session, localOnly: true)
+        XCTAssertNil(first.tr)
+        let translated = #"{"status":"synced","shift":0.5,"lines":[{"t":2,"text":"Glow"},{"t":5,"text":"Again"}],"tr":["Brilla","Otra vez"]}"#
+        StubProtocol.answer(200, translated)
+        now = start.addingTimeInterval(59)
+        let soon = try await store.load(song: song, pairing: paired, session: session, localOnly: true, recheckAfter: 60)
+        XCTAssertNil(soon.tr)
+        XCTAssertTrue(StubProtocol.requests.isEmpty, "words just fetched aren't asked for again")
+        now = start.addingTimeInterval(60)
+        let later = try await store.load(song: song, pairing: paired, session: session, localOnly: true, recheckAfter: 60)
+        XCTAssertEqual(later.translation(1), "Otra vez")
+        XCTAssertEqual(StubProtocol.requests.count, 1)
+        StubProtocol.fail(.notConnectedToInternet)
+        now = start.addingTimeInterval(600)
+        let away = try await store.load(song: song, pairing: paired, session: session, localOnly: true, recheckAfter: 60)
+        XCTAssertEqual(away, later, "with String out of reach the kept words still show")
+        let unpaired = try await store.load(song: song, pairing: nil, session: session, localOnly: true, recheckAfter: 60)
+        XCTAssertEqual(unpaired, later)
+    }
+
     func testFailedAndLookingRepliesLeaveNoDiskEntry() async throws {
         let store = LyricsStore(folder: folder, now: Date.init)
         let session = StubProtocol.session()
@@ -123,6 +149,21 @@ final class LyricsTests: XCTestCase {
         let plain = SongLyrics(status: .plain, lines: [.init(t: nil, text: "Words")])
         XCTAssertNil(plain.lit(at: 4))
         XCTAssertNil(plain.seekTime(for: 0))
+    }
+
+    func testThePCsTranslationShowsUnderItsLineAndOnlyWhenItFits() throws {
+        let fits = #"{"status":"synced","shift":0,"lines":[{"t":1,"text":"Glow"},{"t":2,"text":"Oh"},{"t":3,"text":""}],"tr":["Brilla","oh ",null]}"#
+        let words = try JSONDecoder().decode(SongLyrics.self, from: Data(fits.utf8))
+        XCTAssertEqual(words.translation(0), "Brilla")
+        XCTAssertNil(words.translation(1), "a line the translation leaves as it is shows once")
+        XCTAssertNil(words.translation(2))
+        XCTAssertNil(words.translation(3))
+        let again = try JSONDecoder().decode(SongLyrics.self, from: JSONEncoder().encode(words))
+        XCTAssertEqual(again, words, "the phone keeps the translation with the words it saved")
+        let short = #"{"status":"synced","shift":0,"lines":[{"t":1,"text":"Glow"},{"t":2,"text":"Fade"}],"tr":["Brilla"]}"#
+        XCTAssertNil(try JSONDecoder().decode(SongLyrics.self, from: Data(short.utf8)).tr)
+        let older = #"{"status":"plain","shift":0,"lines":[{"t":null,"text":"Glow"}]}"#
+        XCTAssertNil(try JSONDecoder().decode(SongLyrics.self, from: Data(older.utf8)).translation(0))
     }
 
     func testFillSkipsCellularAndAdvancesThroughSmallLocalOnlyBatches() async throws {

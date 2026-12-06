@@ -93,6 +93,15 @@ struct LyricsScreen: View {
             var result = try await hub.songLyrics(song.id, localOnly: true)
             try Task.checkCancellation()
             answer = result
+            if result.status == .synced || result.status == .plain {
+                // The words kept on the phone show at once; String is asked once more for a translation made since.
+                if load.reachable, let fresh = try? await hub.songLyrics(song.id, localOnly: true, recheckAfter: 60),
+                   fresh.status == .synced || fresh.status == .plain {
+                    try Task.checkCancellation()
+                    if fresh != result { answer = fresh }
+                }
+                return
+            }
             guard result.status == .looking || result.status == .unsearched else { return }
             // Like the PC, skipping out of Lyrics within 1.2 s never starts an online lookup.
             try await Task.sleep(for: .milliseconds(1200))
@@ -205,11 +214,22 @@ private struct LyricsWords: View, Equatable {
     private func words(_ line: SongLyrics.Line, _ i: Int) -> some View {
         let lit = active == i
         let dim = i < (active ?? 0) ? Color(white: 0.38) : Palette.faint.color
-        return Text(verbatim: line.text.isEmpty ? "♪" : line.text)
-            .font(Typeface.ui(25, .semibold))
-            .foregroundStyle(lit ? .white : (answer.status == .synced ? dim : Palette.secondary.color))
-            .shadow(color: lit ? .white.opacity(0.27) : .clear, radius: 5)
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(verbatim: line.text.isEmpty ? "♪" : line.text)
+                .font(Typeface.ui(25, .semibold))
+                .foregroundStyle(lit ? .white : (answer.status == .synced ? dim : Palette.secondary.color))
+                .shadow(color: lit ? .white.opacity(0.27) : .clear, radius: 5)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            // The PC's translation, half as big under the line, as String on the PC shows it: lighter while sung.
+            if let translated = answer.translation(i) {
+                Text(verbatim: translated)
+                    .font(Typeface.ui(15))
+                    .foregroundStyle((lit ? Palette.secondary : Palette.faint).color)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }

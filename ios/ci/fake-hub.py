@@ -77,8 +77,14 @@ def make_handler(body, changes_file=None, hold=False):
                     (20, "A silver wake behind us"),
                     (25, "A little further out to sea"),
                 ]]
-            self.answer_json(200, {"status": "synced" if lines else "none", "lines": lines,
-                                   "shift": snapshot["lyricsShift"].get(song["id"], 0)})
+            reply = {"status": "synced" if lines else "none", "lines": lines,
+                     "shift": snapshot["lyricsShift"].get(song["id"], 0)}
+            if lines:
+                # String on the PC sends the translation it made of these words, one per line.
+                reply["tr"] = ["Una ventana despierta al otro lado de la bahía", "La última barca vuelve a casa",
+                               "Cuento las luces sobre el agua", "Una a una se alejan",
+                               "Una estela plateada detrás de nosotros", "Un poco más mar adentro"]
+            self.answer_json(200, reply)
 
         def changes(self):
             if self.headers.get("Authorization") != f"Bearer {TOKEN}":

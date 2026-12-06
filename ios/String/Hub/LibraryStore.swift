@@ -214,9 +214,10 @@ final class LibraryStore {
         (min(30, max(-30, lyricsShifts[song] ?? 0)) * 10).rounded() / 10
     }
 
-    func songLyrics(_ song: String, localOnly: Bool) async throws -> SongLyrics {
+    func songLyrics(_ song: String, localOnly: Bool, recheckAfter: TimeInterval? = nil) async throws -> SongLyrics {
         return try await lyrics.load(song: song, pairing: pairing, session: session, localOnly: localOnly,
-                                     snapshotShift: lyricsShift(song), snapshotDate: syncedAt)
+                                     snapshotShift: lyricsShift(song), snapshotDate: syncedAt,
+                                     recheckAfter: recheckAfter)
     }
 
     func fillLyrics(kept: Set<String>) async {

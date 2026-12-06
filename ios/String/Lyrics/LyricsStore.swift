@@ -19,7 +19,7 @@ final class LyricsStore {
 
     func load(
         song: String, pairing: Pairing?, session: URLSession, localOnly: Bool, filling: Bool = false,
-        snapshotShift: Double? = nil, snapshotDate: Date? = nil
+        snapshotShift: Double? = nil, snapshotDate: Date? = nil, recheckAfter: TimeInterval? = nil
     ) async throws -> SongLyrics {
         var entry = await cache.read(song)
         if let pairing, let saved = entry, pairing.host != saved.host || pairing.port != saved.port {
@@ -30,7 +30,10 @@ final class LyricsStore {
         if let entry, let snapshotDate, snapshotDate >= entry.at, let snapshotShift {
             kept?.shift = snapshotShift
         }
-        if let entry, entry.isFresh(at: now()), let kept, localOnly || kept.status != .unsearched {
+        // `recheckAfter`: words kept longer than that are asked for again while String is reachable (the PC may have
+        // translated them since); they still show if it can't answer.
+        let recheck = pairing != nil && recheckAfter.map { now().timeIntervalSince(entry?.at ?? now()) >= $0 } == true
+        if let entry, entry.isFresh(at: now()), let kept, localOnly || kept.status != .unsearched, !recheck {
             return kept
         }
         guard let pairing else {
