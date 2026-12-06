@@ -9,7 +9,7 @@ final class ScreenRouteTests: XCTestCase {
         XCTAssertEqual(
             ScreenRoute.allCases.map(\.rawValue),
             ["home", "albums", "artists", "songs", "liked", "playlist", "album", "nowplaying", "queue", "search",
-             "settings", "pair", "addtoplaylist", "newplaylist", "stats"])
+             "settings", "pair", "addtoplaylist", "newplaylist", "stats", "week"])
     }
 
     /// The screenshot run opens a playlist by its name.

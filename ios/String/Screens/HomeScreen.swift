@@ -20,6 +20,9 @@ struct HomeScreen: View {
     var openLiked: () -> Void = {}
     /// The song playing, by id, marked in Liked lately.
     var playing: String?
+    /// A part of Home to open scrolled to (the screenshot run's `week` route).
+    var start: String?
+    static let weekCard = "week"
     @Environment(PlayerEngine.self) private var player: PlayerEngine?
     /// The Monday of the week whose card was put away with ×.
     @AppStorage("weekPutAway") private var weekPutAway = ""
@@ -83,168 +86,177 @@ struct HomeScreen: View {
     private var full: some View {
         let total = library.songs.reduce(0) { $0 + $1.duration }
         let shelf = self.row
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HeadingText(greeting, size: 22)
-                        Text(verbatim: "\(library.songs.count) SONGS · \(length(total, short: false).uppercased())")
-                            .font(Typeface.mono(11))
-                            .foregroundStyle(Palette.faint.color)
-                        if let line = BuildLife.current?.warning(now: Date()) {
-                            AwayLine(text: line)
-                        }
-                        if let line = hub?.awayLine {
-                            AwayLine(text: line)
-                        }
-                        if let line = hub?.changesLine {
-                            AwayLine(text: line)
-                        }
-                        if let line = songs?.line {
-                            AwayLine(text: line)
-                        }
-                        if let song = player?.fetching {
-                            AwayLine(text: "Getting \(song.title) from your PC…")
-                        } else if let note = player?.note {
-                            AwayLine(text: note)
-                        }
-                        if let songs, let question = songs.question {
-                            AwayLine(text: question)
-                            HStack(spacing: 10) {
-                                OutlineButton(title: "Remove") { songs.removeAsked() }
-                                OutlineButton(title: "Keep them") { songs.keepAsked() }
+        return ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HeadingText(greeting, size: 22)
+                            Text(verbatim: "\(library.songs.count) SONGS · \(length(total, short: false).uppercased())")
+                                .font(Typeface.mono(11))
+                                .foregroundStyle(Palette.faint.color)
+                            if let line = BuildLife.current?.warning(now: Date()) {
+                                AwayLine(text: line)
                             }
-                            .padding(.top, 4)
-                        }
-                    }
-                    Spacer()
-                    GlyphButton(symbol: "gearshape", size: 18, color: Palette.muted, label: "Settings") {
-                        open(.settings)
-                    }
-                    .offset(x: 8, y: -6)
-                }
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                    Button {
-                        player?.playShuffled(library.songs.map(\.id), context: .songs)
-                    } label: {
-                        Shortcut(title: "Shuffle everything") {
-                            Image(systemName: "shuffle")
-                                .font(.system(size: 17, weight: .medium))
-                                .foregroundStyle(Palette.secondary.color)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background(Palette.raised.color)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    Button(action: openLiked) {
-                        Shortcut(title: "Liked songs") {
-                            Image(systemName: "heart.fill")
-                                .font(.system(size: 16))
-                                .foregroundStyle(Palette.text.color)
-                                .shadow(color: .white.opacity(0.35), radius: 6)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background(Palette.panel2.color)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    ForEach(tiles) { tile in
-                        switch tile {
-                        case .playlist(let playlist):
-                            Button {
-                                open(.playlist(playlist.id))
-                            } label: {
-                                Shortcut(title: playlist.name) {
-                                    PlaylistCover(playlist: playlist, library: library)
+                            if let line = hub?.awayLine {
+                                AwayLine(text: line)
+                            }
+                            if let line = hub?.changesLine {
+                                AwayLine(text: line)
+                            }
+                            if let line = songs?.line {
+                                AwayLine(text: line)
+                            }
+                            if let song = player?.fetching {
+                                AwayLine(text: "Getting \(song.title) from your PC…")
+                            } else if let note = player?.note {
+                                AwayLine(text: note)
+                            }
+                            if let songs, let question = songs.question {
+                                AwayLine(text: question)
+                                HStack(spacing: 10) {
+                                    OutlineButton(title: "Remove") { songs.removeAsked() }
+                                    OutlineButton(title: "Keep them") { songs.keepAsked() }
                                 }
+                                .padding(.top, 4)
                             }
-                            .buttonStyle(.plain)
-                        case .album(let album):
-                            Button {
-                                open(.album(album.key))
-                            } label: {
-                                Shortcut(title: album.name) {
-                                    CoverView(seed: album.key, tint: coverTint)
+                        }
+                        Spacer()
+                        GlyphButton(symbol: "gearshape", size: 18, color: Palette.muted, label: "Settings") {
+                            open(.settings)
+                        }
+                        .offset(x: 8, y: -6)
+                    }
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                        Button {
+                            player?.playShuffled(library.songs.map(\.id), context: .songs)
+                        } label: {
+                            Shortcut(title: "Shuffle everything") {
+                                Image(systemName: "shuffle")
+                                    .font(.system(size: 17, weight: .medium))
+                                    .foregroundStyle(Palette.secondary.color)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .background(Palette.raised.color)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        Button(action: openLiked) {
+                            Shortcut(title: "Liked songs") {
+                                Image(systemName: "heart.fill")
+                                    .font(.system(size: 16))
+                                    .foregroundStyle(Palette.text.color)
+                                    .shadow(color: .white.opacity(0.35), radius: 6)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .background(Palette.panel2.color)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        ForEach(tiles) { tile in
+                            switch tile {
+                            case .playlist(let playlist):
+                                Button {
+                                    open(.playlist(playlist.id))
+                                } label: {
+                                    Shortcut(title: playlist.name) {
+                                        PlaylistCover(playlist: playlist, library: library)
+                                    }
                                 }
+                                .buttonStyle(.plain)
+                            case .album(let album):
+                                Button {
+                                    open(.album(album.key))
+                                } label: {
+                                    Shortcut(title: album.name) {
+                                        CoverView(seed: album.key, tint: coverTint)
+                                    }
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
+                        }
+                        Button(action: newPlaylist) {
+                            Shortcut(title: "Make a playlist") {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 17, weight: .medium))
+                                    .foregroundStyle(Palette.muted.color)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .overlay(Rectangle().strokeBorder(Palette.hair2.color, lineWidth: 1))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if let genres, let playable = genres.genres?.playable(in: library), !playable.isEmpty {
+                        GenreRow(genres: playable, tint: library.tint)
+                    }
+                    if let stats, hub?.pairing != nil || stats.stats != nil {
+                        ListeningCard(store: stats, tint: library.tint) {
+                            open(.stats)
+                        }
+                        .task {
+                            stats.refresh(pairing: hub?.pairing, fresh: 300)
                         }
                     }
-                    Button(action: newPlaylist) {
-                        Shortcut(title: "Make a playlist") {
-                            Image(systemName: "plus")
-                                .font(.system(size: 17, weight: .medium))
-                                .foregroundStyle(Palette.muted.color)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .overlay(Rectangle().strokeBorder(Palette.hair2.color, lineWidth: 1))
-                        }
+                    if let stats, let week = stats.stats?.lastWeek, !week.seen, week.from != weekPutAway,
+                        stats.isSample || week.from == ListeningStats.lastFullWeek(Date())
+                    {
+                        YourWeekCard(
+                            week: week, library: library, tint: library.tint,
+                            play: { ids in player?.play(ids, from: 0, context: .week) },
+                            dismiss: { weekPutAway = week.from })
+                        .id(Self.weekCard)
                     }
-                    .buttonStyle(.plain)
-                }
-                if let genres, let playable = genres.genres?.playable(in: library), !playable.isEmpty {
-                    GenreRow(genres: playable, tint: library.tint)
-                }
-                if let stats, hub?.pairing != nil || stats.stats != nil {
-                    ListeningCard(store: stats, tint: library.tint) {
-                        open(.stats)
-                    }
-                    .task {
-                        stats.refresh(pairing: hub?.pairing, fresh: 300)
-                    }
-                }
-                if let stats, let week = stats.stats?.lastWeek, !week.seen, week.from != weekPutAway,
-                    stats.isSample || week.from == ListeningStats.lastFullWeek(Date())
-                {
-                    YourWeekCard(
-                        week: week, library: library, tint: library.tint,
-                        play: { ids in player?.play(ids, from: 0, context: .week) },
-                        dismiss: { weekPutAway = week.from })
-                }
-                if !shelf.keys.isEmpty {
-                    VStack(alignment: .leading, spacing: 14) {
-                        SectionHeading(shelf.title)
-                        // The row runs to the screen's edges, so a card scrolls out of sight there instead of being
-                        // cut 18 points short; the first card still lines up with the heading.
-                        ScrollView(.horizontal) {
-                            HStack(alignment: .top, spacing: 14) {
-                                ForEach(shelf.keys, id: \.self) { key in
-                                    if let album = library.album(key) {
-                                        Button {
-                                            open(.album(key))
-                                        } label: {
-                                            AlbumCard(album: album, tint: coverTint, side: 136)
+                    if !shelf.keys.isEmpty {
+                        VStack(alignment: .leading, spacing: 14) {
+                            SectionHeading(shelf.title)
+                            // The row runs to the screen's edges, so a card scrolls out of sight there instead of being
+                            // cut 18 points short; the first card still lines up with the heading.
+                            ScrollView(.horizontal) {
+                                HStack(alignment: .top, spacing: 14) {
+                                    ForEach(shelf.keys, id: \.self) { key in
+                                        if let album = library.album(key) {
+                                            Button {
+                                                open(.album(key))
+                                            } label: {
+                                                AlbumCard(album: album, tint: coverTint, side: 136)
+                                            }
+                                            .buttonStyle(.plain)
                                         }
-                                        .buttonStyle(.plain)
                                     }
                                 }
                             }
+                            .contentMargins(.horizontal, 18, for: .scrollContent)
+                            .padding(.horizontal, -18)
+                            .scrollIndicators(.hidden)
                         }
-                        .contentMargins(.horizontal, 18, for: .scrollContent)
-                        .padding(.horizontal, -18)
-                        .scrollIndicators(.hidden)
                     }
-                }
-                if !library.liked.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        SectionHeading("Liked lately")
-                        let ids = library.liked.map(\.song)
-                        ForEach(Array(library.liked.prefix(4).enumerated()), id: \.element.song) { i, like in
-                            if let song = library.song(like.song) {
-                                SongRow(
-                                    song: song, lead: .cover, liked: true, current: song.id == playing,
-                                    tint: library.tint, coverTint: coverTint)
-                                .plays(ids, from: i, context: .liked)
+                    if !library.liked.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            SectionHeading("Liked lately")
+                            let ids = library.liked.map(\.song)
+                            ForEach(Array(library.liked.prefix(4).enumerated()), id: \.element.song) { i, like in
+                                if let song = library.song(like.song) {
+                                    SongRow(
+                                        song: song, lead: .cover, liked: true, current: song.id == playing,
+                                        tint: library.tint, coverTint: coverTint)
+                                    .plays(ids, from: i, context: .liked)
+                                }
                             }
                         }
                     }
                 }
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+                .padding(.bottom, 20)
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 14)
-            .padding(.bottom, 20)
-        }
-        .scrollIndicators(.hidden)
-        .task {
-            genres?.refresh(pairing: hub?.pairing)
+            .scrollIndicators(.hidden)
+            .task {
+                genres?.refresh(pairing: hub?.pairing)
+            }
+            .task {
+                // Once Home has drawn: the card comes in with the first copy of Stats.
+                guard let start else { return }
+                try? await Task.sleep(for: .milliseconds(400))
+                scroll.scrollTo(start, anchor: .center)
+            }
         }
     }
 }

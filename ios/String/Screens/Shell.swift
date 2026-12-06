@@ -30,6 +30,8 @@ struct Shell: View {
     let library: Library
     /// What the mockups show playing; with a player, what it plays.
     private let given: NowPlaying?
+    /// The screenshot run's `week` route: Home opens scrolled down to last week's card.
+    private let homeStart: String?
     @Environment(PlayerEngine.self) private var player: PlayerEngine?
     /// The mockups' albums played lately; with String on the PC, the phone keeps its own (`lately`).
     let recent: [String]
@@ -94,7 +96,9 @@ struct Shell: View {
         case .settings: stack = [.settings]
         case .pair: stack = [.pair(nil)]
         case .stats: stack = [.stats]
+        case .week: break
         }
+        homeStart = route == .week ? HomeScreen.weekCard : nil
         if hub != nil, let opening {
             (tab, stack, overlay) = (.home, [.pair(opening)], nil)
         }
@@ -284,7 +288,7 @@ struct Shell: View {
                         section = .liked
                         tab = .library
                     },
-                    playing: playing)
+                    playing: playing, start: homeStart)
             case .library:
                 LibraryScreen(
                     library: library, section: $section, liked: liked, emptyLine: hub?.emptyLine, open: open,

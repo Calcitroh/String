@@ -5,6 +5,8 @@ enum ScreenRoute: String, CaseIterable {
     case addtoplaylist, newplaylist
     /// Stats, as Home's Your listening opens it.
     case stats
+    /// Home scrolled down to last week's card.
+    case week
 
     static func from(arguments: [String]) -> ScreenRoute {
         launch(arguments: arguments).screen
