@@ -86,37 +86,83 @@ final class Downloader {
     @ObservationIgnored private var retired = false
     func retire() {
         retired = true
-        for flight in transfers.values { flight.task.cancel() }
+        for flight in transfers.values {
+            flight.task.cancel()
+            for waiter in flight.waiters.values { waiter.reply.resume(returning: .finished(.cancelled)) }
+        }
+        transfers.removeAll()
     }
 
-    @ObservationIgnored private var transfers: [String: (revision: String?, task: Task<NavidromeError?, Never>)] = [:]
+    private enum Outcome: Sendable {
+        case finished(NavidromeError?), retry
+    }
+
+    private struct Transfer {
+        let revision: String?
+        let task: Task<Void, Never>
+        // A different revision waits for the writer, but doesn't need its bytes.
+        var waiters: [UUID: (sharesRevision: Bool, reply: CheckedContinuation<Outcome, Never>)] = [:]
+    }
+    @ObservationIgnored private var transfers: [String: Transfer] = [:]
 
     /// Playback and the bulk fill await the same transfer. A newer revision waits for the older write to finish.
     func fetch(_ item: DownloadPlan.Fetch, with client: NavidromeClient) async -> NavidromeError? {
-        guard !retired else { return .cancelled }
+        while !Task.isCancelled && !retired {
+            let waiter = UUID()
+            let outcome = await withTaskCancellationHandler {
+                await withCheckedContinuation { reply in
+                    join(item, client: client, waiter: waiter, reply: reply)
+                }
+            } onCancel: {
+                Task { @MainActor in self.cancel(waiter, for: item.navidrome) }
+            }
+            if case .finished(let result) = outcome { return Task.isCancelled ? .cancelled : result }
+        }
+        return .cancelled
+    }
+
+    private func join(_ item: DownloadPlan.Fetch, client: NavidromeClient, waiter: UUID,
+                      reply: CheckedContinuation<Outcome, Never>) {
+        guard !retired, !Task.isCancelled else { reply.resume(returning: .finished(.cancelled)); return }
         let id = item.navidrome
         if let flight = transfers[id] {
-            let result = await flight.task.value
-            if flight.revision == item.revision { return result }
-            return await fetch(item, with: client)
+            transfers[id]?.waiters[waiter] = (flight.revision == item.revision, reply)
+            return
         }
         if let file = store.files[id], item.revision == nil || item.revision == file.revision {
-            if store.file(navidrome: id) != nil { return nil }
+            if store.downloadedFile(navidrome: id) != nil { reply.resume(returning: .finished(nil)); return }
             // File protection or a failed index change can leave an inaccessible entry in place.
-            if store.files[id] != nil { return .couldNotSave }
+            if store.files[id] != nil { reply.resume(returning: .finished(.couldNotSave)); return }
         }
-        let task = Task<NavidromeError?, Never> {
-            defer { self.transfers[id] = nil }
-            let target = store.folder.appending(path: "incoming/\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: target) }
-            do throws(NavidromeError) { try await client.download(id: id, to: target) }
-            catch { return error }
-            guard !retired else { return .cancelled }
-            do { try store.keep(navidrome: id, from: target, revision: item.revision, song: item.song) }
-            catch { return .couldNotSave }
-            return nil
+        let task = Task {
+            let result = await download(item, with: client)
+            // A cancelled writer may finish after a new request for this ID has started.
+            guard !Task.isCancelled, let flight = transfers.removeValue(forKey: id) else { return }
+            for waiter in flight.waiters.values {
+                waiter.reply.resume(returning: waiter.sharesRevision ? .finished(result) : .retry)
+            }
         }
-        transfers[id] = (item.revision, task)
-        return await task.value
+        transfers[id] = Transfer(revision: item.revision, task: task, waiters: [waiter: (true, reply)])
+    }
+
+    private func cancel(_ waiter: UUID, for id: String) {
+        guard let departed = transfers[id]?.waiters.removeValue(forKey: waiter) else { return }
+        departed.reply.resume(returning: .finished(.cancelled))
+        guard let flight = transfers[id], !flight.waiters.values.contains(where: { $0.sharesRevision }) else { return }
+        transfers[id] = nil
+        flight.task.cancel()
+        for waiting in flight.waiters.values { waiting.reply.resume(returning: .retry) }
+    }
+
+    private func download(_ item: DownloadPlan.Fetch, with client: NavidromeClient) async -> NavidromeError? {
+        guard !Task.isCancelled else { return .cancelled }
+        let target = store.folder.appending(path: "incoming/\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: target) }
+        do throws(NavidromeError) { try await client.download(id: item.navidrome, to: target) }
+        catch { return error }
+        guard !Task.isCancelled, !retired else { return .cancelled }
+        do { try store.keep(navidrome: item.navidrome, from: target, revision: item.revision, song: item.song) }
+        catch { return .couldNotSave }
+        return nil
     }
 }

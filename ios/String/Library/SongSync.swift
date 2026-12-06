@@ -76,18 +76,29 @@ final class SongSync {
 
     /// Brings the copy in step with `songs`; returns once the downloads it started have finished or paused.
     func follow(songs: [(id: String, navidrome: String?)], complete: Bool) async {
-        await reconcile(Inventory(songs: songs, complete: complete, revisions: [:], unmapped: []))
+        queue(Inventory(songs: songs, complete: complete, revisions: [:], unmapped: []))
+        await reconcile()
     }
 
-    private func reconcile(_ inventory: Inventory) async {
+    private func queue(_ inventory: Inventory) {
         pending = inventory
         askingToRemove = nil
+        match(inventory)
+    }
+
+    private func match(_ inventory: Inventory) {
+        store.match(inventory.songs, complete: inventory.complete, revisions: inventory.revisions)
+    }
+
+    private func reconcile() async {
         guard !working else { return }
         working = true
         defer { working = false }
         while let latest = pending {
             pending = nil
             await fill(latest)
+            // The previous fill may have saved more files after the next inventory was queued.
+            if let pending { match(pending) }
         }
     }
 
@@ -102,12 +113,15 @@ final class SongSync {
                 keptAnyway = stillKept
                 defaults.set(Array(stillKept), forKey: keepKey)
             }
-            // An older cache may have lost an association before the upgrade. Wait for its mapping to return.
-            let unknown = Set(inventory.songs.filter { $0.navidrome == nil }.map { $0.id })
+            let listed = Set(inventory.songs.map { $0.id })
+            // Without an owner in a legacy index, a missing song could be any one of those files.
+            let allAccountedFor = inventory.songs.allSatisfy { song in
+                song.navidrome.map { store.hasCopy(navidrome: $0) } ?? false
+            }
             let gone = plan.remove.filter { id in
                 guard !keptAnyway.contains(id) else { return false }
-                guard let owner = store.files[id]?.song else { return unknown.isEmpty }
-                return !unknown.contains(owner)
+                guard let file = store.files[id] else { return false }
+                return file.owners.isEmpty ? allAccountedFor : file.owners.isDisjoint(with: listed)
             }
             if gone.count > DownloadPlan.askAbove {
                 askingToRemove = gone
@@ -147,11 +161,8 @@ final class SongSync {
             revisions: Dictionary(library.songs.compactMap { song in song.revision.map { (song.id, $0) } },
                                   uniquingKeysWith: { first, _ in first }),
             unmapped: Set(library.songs.filter(\.mappingMissing).map(\.id)))
-        pending = inventory
-        askingToRemove = nil
-        Task {
-            if !working, let pending { await reconcile(pending) }
-        }
+        queue(inventory)
+        Task { await reconcile() }
     }
 
     private var filledOnce: Bool { defaults.bool(forKey: filledKey) }
@@ -162,7 +173,7 @@ final class SongSync {
         guard let id = song.navidrome else {
             return .missing
         }
-        if store.file(navidrome: id) != nil {
+        if store.file(navidrome: id, song: song.id) != nil {
             return .ready
         }
         guard !song.mappingMissing else { return .missing }
@@ -207,8 +218,7 @@ final class SongSync {
 
     /// What Settings shows: how many of the library's songs are on the phone, and the space the files take.
     func storage(songs: [(id: String, navidrome: String?)]) -> Storage {
-        let kept = store.kept
-        let here = songs.filter { song in song.navidrome.map { kept.contains($0) } ?? false }.count
+        let here = songs.filter { song in song.navidrome.map { store.hasCopy(navidrome: $0) } ?? false }.count
         return Storage(onPhone: here, total: songs.count, bytes: store.bytes)
     }
 }

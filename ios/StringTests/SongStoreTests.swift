@@ -63,9 +63,10 @@ final class SongStoreTests: XCTestCase {
         XCTAssertEqual(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
     }
 
-    func test_indexFailureKeepsThePreviousRevisionPlayable() throws {
+    func test_indexFailureKeepsThePreviousRevisionAndRemappedCopyPlayable() throws {
         let store = SongStore(folder: folder)
         try arrive(store, "m")
+        store.match([("track", "m")], complete: true)
         let before = try XCTUnwrap(store.file(navidrome: "m"))
         let fm = FileManager.default
         let index = folder.appending(path: "songs.json")
@@ -77,6 +78,11 @@ final class SongStoreTests: XCTestCase {
         try Data("fLaC replacement".utf8).write(to: incoming)
         XCTAssertThrowsError(try store.keep(navidrome: "m", from: incoming, revision: "2"))
         XCTAssertEqual(store.file(navidrome: "m"), before)
+        store.match([("track", "new-id")], complete: true)
+        try Data("fLaC replacement".utf8).write(to: incoming)
+        XCTAssertThrowsError(try store.keep(navidrome: "new-id", from: incoming, revision: "2", song: "track"))
+        XCTAssertEqual(store.file(navidrome: "new-id"), before)
+        XCTAssertEqual(store.kept, ["m"])
         XCTAssertEqual(try Data(contentsOf: before), try StubProtocol.tone())
         try fm.removeItem(at: index)
         try fm.moveItem(at: saved, to: index)
@@ -92,6 +98,21 @@ final class SongStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: gone.path))
         XCTAssertEqual(store.kept, ["nd0007"])
         XCTAssertEqual(SongStore(folder: folder).kept, ["nd0007"])
+    }
+
+    func test_remapWaitsForTheRequestedRevisionOfAnAlreadyCachedMediaID() throws {
+        let store = SongStore(folder: folder)
+        try arrive(store, "old")
+        store.match([("track", "old")], complete: true)
+        let old = try XCTUnwrap(store.file(navidrome: "old"))
+        try arrive(store, "new")
+        store.match([("track", "new")], complete: true, revisions: ["track": "v2"])
+        XCTAssertEqual(store.file(navidrome: "new"), old)
+        let incoming = store.incoming(navidrome: "new")
+        try StubProtocol.tone().write(to: incoming)
+        try store.keep(navidrome: "new", from: incoming, revision: "v2", song: "track")
+        XCTAssertEqual(store.kept, ["new"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
     }
 
     /// Files are named by what they hold (Navidrome's headers don't always say), so the decoder gets the right hint.

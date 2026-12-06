@@ -79,6 +79,82 @@ final class SongSyncTests: XCTestCase {
         XCTAssertEqual(store.kept, [])
     }
 
+    func test_remappedSongPlaysOfflineUntilItsReplacementLands() async throws {
+        let store = try store(holding: [])
+        let sync = sync(store, login: login)
+        let tone = try StubProtocol.tone()
+        StubProtocol.answer { _ in (200, ["Content-Type": "audio/flac"], tone) }
+        await sync.follow(songs: [("track", "old")], complete: true)
+        let old = try XCTUnwrap(store.file(navidrome: "old"))
+
+        StubProtocol.fail(.cannotConnectToHost)
+        await sync.follow(songs: [("track", "new")], complete: true)
+        XCTAssertEqual(store.file(navidrome: "new"), old, "the player's lookup still opens the saved song")
+        XCTAssertEqual(try Data(contentsOf: old), tone)
+        XCTAssertEqual(sync.storage(songs: [("track", "new")]).onPhone, 1)
+
+        let reopened = self.sync(SongStore(folder: folder), login: nil)
+        XCTAssertEqual(reopened.store.file(navidrome: "new"), old, "the player can open it before sync runs")
+        let song = Song(id: "track", title: "", artist: "", album: "", albumKey: "", artistKey: "",
+                        duration: 1, number: 1, disc: 1, year: 0, navidrome: "new")
+        let result = await reopened.fetchNow(song)
+        XCTAssertEqual(result, .ready, "a tap also works before the first sync after restart")
+        XCTAssertEqual(reopened.store.file(navidrome: "new"), old)
+
+        let replacement = try StubProtocol.tone("mp3")
+        StubProtocol.answer { _ in (200, ["Content-Type": "audio/mpeg"], replacement) }
+        await sync.follow(songs: [("track", "new")], complete: true)
+        let new = try XCTUnwrap(SongStore(folder: folder).file(navidrome: "new"))
+        XCTAssertEqual(try Data(contentsOf: new), replacement)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+    }
+
+    func test_remappedSongIsExcludedFromTheRemovalQuestionAndKeep() async throws {
+        let removed = (1...21).map { "gone-\($0)" }
+        let store = try store(holding: removed)
+        let sync = sync(store, login: login)
+        let tone = try StubProtocol.tone()
+        StubProtocol.answer { _ in (200, ["Content-Type": "audio/flac"], tone) }
+        await sync.follow(songs: [("track", "old")], complete: false)
+        let old = try XCTUnwrap(store.file(navidrome: "old"))
+        StubProtocol.answer(404)
+        await sync.follow(songs: [("track", "new")], complete: true)
+        XCTAssertEqual(sync.askingToRemove, removed.sorted())
+        sync.keepAsked()
+        XCTAssertEqual(store.file(navidrome: "new"), old)
+        StubProtocol.answer { _ in (200, ["Content-Type": "audio/flac"], tone) }
+        await sync.follow(songs: [("track", "new")], complete: true)
+        XCTAssertEqual(store.kept, Set(removed + ["new"]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+        XCTAssertNil(sync.askingToRemove)
+    }
+
+    func test_sharedFileStaysUntilBothRemappedSongsHaveReplacements() async throws {
+        let store = try store(holding: [])
+        let initial = sync(store, login: login)
+        let tone = try StubProtocol.tone()
+        StubProtocol.answer { _ in (200, ["Content-Type": "audio/flac"], tone) }
+        await initial.follow(songs: [("a", "shared"), ("b", "shared")], complete: true)
+        let old = try XCTUnwrap(store.file(navidrome: "shared"))
+
+        let reopened = SongStore(folder: folder)
+        let songs = sync(reopened, login: login)
+        let remapped: [(id: String, navidrome: String?)] = [("a", "new-a"), ("b", "new-b")]
+        StubProtocol.answer { request in
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+            if query?.contains(URLQueryItem(name: "id", value: "new-b")) == true { throw URLError(.timedOut) }
+            return (200, ["Content-Type": "audio/flac"], tone)
+        }
+        await songs.follow(songs: remapped, complete: true)
+        XCTAssertEqual(reopened.kept, ["shared", "new-a"])
+        XCTAssertEqual(reopened.file(navidrome: "new-b"), old)
+        XCTAssertEqual(songs.storage(songs: remapped).onPhone, 2)
+        StubProtocol.answer { _ in (200, ["Content-Type": "audio/flac"], tone) }
+        await songs.follow(songs: remapped, complete: true)
+        XCTAssertEqual(reopened.kept, ["new-a", "new-b"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+    }
+
     func test_withoutALoginNothingIsFetched() async throws {
         let store = try store(holding: [])
         let songs = sync(store, login: nil)
