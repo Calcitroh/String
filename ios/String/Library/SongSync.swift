@@ -66,6 +66,11 @@ final class SongSync {
         scope = newScope
         let folder = newScope.map { rootFolder.appending(path: "profiles/\(SnapshotCache.folderName(for: $0))") } ?? rootFolder
         store = SongStore(folder: folder)
+        // Before profiles, the songs lived in the songs folder itself: the first profile opened takes them in.
+        if newScope != nil, store.adopt(from: rootFolder), let kept = defaults.stringArray(forKey: "songs.keep") {
+            defaults.set(Array(Set(kept).union(defaults.stringArray(forKey: keepKey) ?? [])), forKey: keepKey)
+            defaults.removeObject(forKey: "songs.keep")
+        }
         downloader = Downloader(store: store)
         pending = nil
         askingToRemove = nil
@@ -187,7 +192,7 @@ final class SongSync {
             return .failed(.badAddress)
         }
         let item = DownloadPlan.Fetch(song: song.id, navidrome: id, revision: song.revision)
-        if let error = await downloader.fetch(item, with: client) { return PlaybackFetchResult(error) }
+        if let error = await downloader.fetch(item, with: client, asked: true) { return PlaybackFetchResult(error) }
         return .ready
     }
 

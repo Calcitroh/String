@@ -169,6 +169,48 @@ final class SongStore {
         return url
     }
 
+    /// Songs kept before each profile had a folder of its own (`old`, the songs folder itself): those this copy lacks
+    /// move in, a song it already has again is deleted there, and the old list goes, so the phone neither fetches them
+    /// again nor keeps two copies. True when there was an old copy.
+    @discardableResult
+    func adopt(from old: URL) -> Bool {
+        let fm = FileManager.default
+        let index = old.appending(path: "songs.json")
+        guard !indexProblem, old.standardizedFileURL != folder.standardizedFileURL,
+              let data = try? Data(contentsOf: index),
+              let listed = try? JSONDecoder().decode([String: SongFile].self, from: data) else { return false }
+        do { try prepare() } catch { return true }
+        var updated = files
+        var moved: [(from: URL, to: URL)] = []
+        var extra: [URL] = []
+        for (id, song) in listed {
+            guard song.file == URL(fileURLWithPath: song.file).lastPathComponent, !song.file.isEmpty else { continue }
+            let from = old.appending(path: song.file)
+            let size = (try? fm.attributesOfItem(atPath: from.path))?[.size] as? NSNumber
+            guard updated[id] == nil, song.bytes > 0, size?.int64Value == song.bytes else {
+                extra.append(from)
+                continue
+            }
+            let to = folder.appending(path: song.file)
+            guard !fm.fileExists(atPath: to.path), (try? fm.moveItem(at: from, to: to)) != nil else {
+                extra.append(from)
+                continue
+            }
+            moved.append((from, to))
+            updated[id] = song
+        }
+        do {
+            try commit(updated)
+        } catch {
+            // Nothing is lost: the old list still names every file where it was.
+            for file in moved { try? fm.moveItem(at: file.to, to: file.from) }
+            return true
+        }
+        try? fm.removeItem(at: index)
+        for url in extra { try? fm.removeItem(at: url) }
+        return true
+    }
+
     /// Where a download lands before it is kept.
     nonisolated func incoming(navidrome: String) -> URL {
         folder.appending(path: "incoming/\(Self.name(navidrome))")

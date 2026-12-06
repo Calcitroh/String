@@ -12,6 +12,48 @@ private final class PendingSongProtocol: URLProtocol, @unchecked Sendable {
     override func stopLoading() { NotificationCenter.default.post(name: Self.stopped, object: nil) }
 }
 
+/// A slow fill: the song asked for ("asked") is answered at once, every other one is held until `release()`, and a held
+/// request URLSession stops before its answer is noted.
+private final class SlowFillProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var released = false
+    nonisolated(unsafe) private static var startedIDs: [String] = []
+    nonisolated(unsafe) private static var stoppedIDs: [String] = []
+    nonisolated(unsafe) static var tone = Data()
+    private var answered = false
+
+    static var started: [String] { lock.withLock { startedIDs } }
+    static var stopped: [String] { lock.withLock { stoppedIDs } }
+    static func reset() { lock.withLock { (released, startedIDs, stoppedIDs) = (false, [], []) } }
+    static func release() { lock.withLock { released = true } }
+
+    private var id: String {
+        URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "id" }?.value
+            ?? ""
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let id = self.id
+        let answer = Self.lock.withLock {
+            Self.startedIDs.append(id)
+            return Self.released || id == "asked"
+        }
+        guard answer else { return }
+        Self.lock.withLock { answered = true }
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "audio/flac"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.tone)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {
+        let id = self.id
+        Self.lock.withLock { if !answered { Self.stoppedIDs.append(id) } }
+    }
+}
+
 /// Songs coming down from Navidrome a few at a time: each one kept as it lands, a refusal or a silent PC pausing the
 /// rest with the reason in plain words, and a song Navidrome lacks skipped without stopping the others.
 @MainActor
@@ -125,6 +167,35 @@ final class DownloaderTests: XCTestCase {
         await bulk.value
         XCTAssertEqual(store.kept, ["n1"])
         XCTAssertEqual(StubProtocol.requests.count, 1)
+    }
+
+    /// A song someone is waiting to hear doesn't share the connection with the fill: the fill's songs stop, wait for
+    /// it, and then come down as before.
+    func test_aSongAskedForGoesBeforeTheFill() async throws {
+        SlowFillProtocol.reset()
+        SlowFillProtocol.tone = try StubProtocol.tone()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SlowFillProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let client = try NavidromeClient(login: login, session: session)
+        let store = SongStore(folder: folder)
+        let downloader = Downloader(store: store, window: 2)
+        let bulk = Task { await downloader.run(plan(["n1", "n2", "n3"]), client: client) }
+        for _ in 0..<300 where SlowFillProtocol.started.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(Set(SlowFillProtocol.started), ["n1", "n2"])
+
+        let asked = DownloadPlan.Fetch(song: "song-asked", navidrome: "asked", revision: nil)
+        let result = await downloader.fetch(asked, with: client, asked: true)
+        XCTAssertNil(result)
+        XCTAssertEqual(store.kept, ["asked"])
+        XCTAssertEqual(SlowFillProtocol.started.last, "asked", "nothing new started while it came")
+
+        SlowFillProtocol.release()
+        await bulk.value
+        XCTAssertEqual(Set(SlowFillProtocol.stopped), ["n1", "n2"], "the fill made way")
+        XCTAssertEqual(store.kept, ["asked", "n1", "n2", "n3"])
+        XCTAssertEqual(downloader.state, .finished(skipped: 0))
     }
 
     func test_aRefusedLoginPausesAndKeepsWhatArrived() async throws {

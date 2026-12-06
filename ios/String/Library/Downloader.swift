@@ -86,6 +86,7 @@ final class Downloader {
     @ObservationIgnored private var retired = false
     func retire() {
         retired = true
+        wakeTheFill()
         for flight in transfers.values {
             flight.task.cancel()
             for waiter in flight.waiters.values { waiter.reply.resume(returning: .finished(.cancelled)) }
@@ -100,18 +101,36 @@ final class Downloader {
     private struct Transfer {
         let revision: String?
         let task: Task<Void, Never>
-        // A different revision waits for the writer, but doesn't need its bytes.
-        var waiters: [UUID: (sharesRevision: Bool, reply: CheckedContinuation<Outcome, Never>)] = [:]
+        // A different revision waits for the writer, but doesn't need its bytes. `asked`: a song someone is waiting
+        // to hear.
+        var waiters: [UUID: (sharesRevision: Bool, asked: Bool, reply: CheckedContinuation<Outcome, Never>)] = [:]
     }
     @ObservationIgnored private var transfers: [String: Transfer] = [:]
+    /// Songs someone is waiting to hear: while any is coming, the fill makes way and starts nothing new.
+    @ObservationIgnored private var askedFor = 0
+    @ObservationIgnored private var heldFill: [CheckedContinuation<Void, Never>] = []
 
     /// Playback and the bulk fill await the same transfer. A newer revision waits for the older write to finish.
-    func fetch(_ item: DownloadPlan.Fetch, with client: NavidromeClient) async -> NavidromeError? {
+    /// `asked`: someone is waiting to hear this song, so the fill's other songs stop and wait until it has come (they
+    /// would share the connection with it four to one).
+    func fetch(_ item: DownloadPlan.Fetch, with client: NavidromeClient, asked: Bool = false) async -> NavidromeError? {
+        if asked {
+            askedFor += 1
+            makeWay(for: item.navidrome)
+        }
+        defer {
+            if asked {
+                askedFor -= 1
+                if askedFor == 0 { wakeTheFill() }
+            }
+        }
         while !Task.isCancelled && !retired {
+            if !asked { await whileSongsAreAskedFor() }
+            guard !Task.isCancelled && !retired else { break }
             let waiter = UUID()
             let outcome = await withTaskCancellationHandler {
                 await withCheckedContinuation { reply in
-                    join(item, client: client, waiter: waiter, reply: reply)
+                    join(item, client: client, waiter: waiter, asked: asked, reply: reply)
                 }
             } onCancel: {
                 Task { @MainActor in self.cancel(waiter, for: item.navidrome) }
@@ -121,12 +140,37 @@ final class Downloader {
         return .cancelled
     }
 
-    private func join(_ item: DownloadPlan.Fetch, client: NavidromeClient, waiter: UUID,
+    /// Stops the fill's transfers that nobody is waiting to hear; their callers fetch them again afterwards.
+    private func makeWay(for id: String) {
+        for (other, flight) in transfers where other != id && !flight.waiters.values.contains(where: { $0.asked }) {
+            transfers[other] = nil
+            flight.task.cancel()
+            for waiting in flight.waiters.values { waiting.reply.resume(returning: .retry) }
+        }
+    }
+
+    private func whileSongsAreAskedFor() async {
+        while askedFor > 0 && !retired && !Task.isCancelled {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { heldFill.append($0) }
+            } onCancel: {
+                Task { @MainActor in self.wakeTheFill() }
+            }
+        }
+    }
+
+    private func wakeTheFill() {
+        let held = heldFill
+        heldFill = []
+        for waiting in held { waiting.resume() }
+    }
+
+    private func join(_ item: DownloadPlan.Fetch, client: NavidromeClient, waiter: UUID, asked: Bool,
                       reply: CheckedContinuation<Outcome, Never>) {
         guard !retired, !Task.isCancelled else { reply.resume(returning: .finished(.cancelled)); return }
         let id = item.navidrome
         if let flight = transfers[id] {
-            transfers[id]?.waiters[waiter] = (flight.revision == item.revision, reply)
+            transfers[id]?.waiters[waiter] = (flight.revision == item.revision, asked, reply)
             return
         }
         if let file = store.files[id], item.revision == nil || item.revision == file.revision {
@@ -142,7 +186,7 @@ final class Downloader {
                 waiter.reply.resume(returning: waiter.sharesRevision ? .finished(result) : .retry)
             }
         }
-        transfers[id] = Transfer(revision: item.revision, task: task, waiters: [waiter: (true, reply)])
+        transfers[id] = Transfer(revision: item.revision, task: task, waiters: [waiter: (true, asked, reply)])
     }
 
     private func cancel(_ waiter: UUID, for id: String) {

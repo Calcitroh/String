@@ -155,6 +155,51 @@ final class SongSyncTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
     }
 
+    /// Before each profile had a folder of its own, the songs lived in the songs folder itself. The first profile
+    /// opened takes them in, with the songs kept on purpose, so the phone neither fetches them all again nor keeps
+    /// them twice; another profile starts empty.
+    func test_songsKeptBeforeProfilesMoveIntoTheFirstProfile() async throws {
+        let root = try store(holding: ["n1", "n2"])
+        let names = root.files.mapValues(\.file)
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(["n2"], forKey: "songs.keep")
+        let songs = sync(root, login: login)
+        songs.select("pc-a")
+        XCTAssertEqual(songs.store.kept, ["n1", "n2"])
+        XCTAssertNotEqual(songs.store.folder.standardizedFileURL, folder.standardizedFileURL)
+        let fm = FileManager.default
+        for (id, name) in names {
+            XCTAssertTrue(fm.fileExists(atPath: songs.store.folder.appending(path: name).path), "\(id) moved in")
+            XCTAssertFalse(fm.fileExists(atPath: folder.appending(path: name).path), "\(id) not left behind")
+        }
+        XCTAssertFalse(fm.fileExists(atPath: folder.appending(path: "songs.json").path), "the old list goes")
+        XCTAssertNil(defaults.stringArray(forKey: "songs.keep"))
+        XCTAssertEqual(defaults.stringArray(forKey: "songs.keep.\(SnapshotCache.folderName(for: "pc-a"))"), ["n2"])
+
+        songs.select("pc-b")
+        XCTAssertEqual(songs.store.kept, [])
+        songs.select("pc-a")
+        XCTAssertEqual(songs.store.kept, ["n1", "n2"])
+    }
+
+    /// A song the profile already fetched again keeps that copy, and the old one is deleted, not kept twice.
+    func test_aSongFetchedAgainKeepsTheNewCopyAndTheOldOneGoes() async throws {
+        let root = try store(holding: ["n1", "n2"])
+        let oldName = try XCTUnwrap(root.files["n1"]).file
+        let profile = SongStore(folder: folder.appending(path: "profiles/\(SnapshotCache.folderName(for: "pc-a"))"))
+        let incoming = profile.incoming(navidrome: "n1")
+        try FileManager.default.createDirectory(
+            at: incoming.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("fLaC fetched again".utf8).write(to: incoming)
+        try profile.keep(navidrome: "n1", from: incoming)
+        let freshName = try XCTUnwrap(profile.files["n1"]).file
+        let songs = sync(root, login: login)
+        songs.select("pc-a")
+        XCTAssertEqual(songs.store.kept, ["n1", "n2"])
+        XCTAssertEqual(songs.store.files["n1"]?.file, freshName)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appending(path: oldName).path))
+    }
+
     func test_withoutALoginNothingIsFetched() async throws {
         let store = try store(holding: [])
         let songs = sync(store, login: nil)

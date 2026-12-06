@@ -28,7 +28,8 @@ struct MiniPlayer: View {
                         .font(Typeface.ui(14.5, .semibold))
                         .foregroundStyle(Palette.text.color)
                         .lineLimit(1)
-                    Text(now.song.artist)
+                    // A song not on the phone yet plays once it has come from the PC: say so, or it looks stuck.
+                    Text(player?.fetching?.id == now.song.id ? "Getting it from your PC…" : now.song.artist)
                         .font(Typeface.ui(12))
                         .foregroundStyle(Palette.muted.color)
                         .lineLimit(1)

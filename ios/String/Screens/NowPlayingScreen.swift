@@ -71,9 +71,11 @@ struct NowPlayingScreen: View {
                         .font(Typeface.ui(17))
                         .foregroundStyle(Palette.secondary.color)
                         .lineLimit(1)
-                    Text(verbatim: "\(song.album) · \(song.year)")
+                    // A song not on the phone yet plays once it has come from the PC: say so, or it looks stuck.
+                    let coming = player?.fetching?.id == song.id
+                    Text(verbatim: coming ? "Getting it from your PC…" : "\(song.album) · \(song.year)")
                         .font(Typeface.mono(12))
-                        .foregroundStyle(Palette.faint.color)
+                        .foregroundStyle(coming ? Palette.secondary.color : Palette.faint.color)
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 24)
