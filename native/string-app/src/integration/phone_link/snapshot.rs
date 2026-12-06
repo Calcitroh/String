@@ -13,6 +13,8 @@ pub struct Source {
     pub(super) pc_name: Option<String>,
     pub(super) profile: Option<String>,
     tint: &'static str,
+    /// Settings → Themes: "string" or "forest".
+    theme: &'static str,
     art: &'static str,
     songs: Vec<SongOut>,
     albums: Vec<AlbumOut>,
@@ -97,6 +99,7 @@ struct Doc<'a> {
     profile: Option<&'a str>,
     complete: bool,
     tint: &'a str,
+    theme: &'a str,
     art: &'a str,
     songs: Vec<SongDoc<'a>>,
     albums: &'a [AlbumOut],
@@ -257,6 +260,10 @@ impl Source {
                 Some("ember") => "ember",
                 _ => "mono",
             },
+            theme: match s.setting("theme").as_str() {
+                Some("forest") => "forest",
+                _ => "string",
+            },
             art: if *s.setting("artMono") == false {
                 "colour"
             } else {
@@ -285,6 +292,7 @@ pub fn build(source: &Source, navidrome: &HashMap<String, String>) -> Built {
         profile: source.profile.as_deref(),
         complete: source.complete,
         tint: source.tint,
+        theme: source.theme,
         art: source.art,
         songs: source
             .songs
@@ -477,6 +485,13 @@ mod tests {
         let snapshot = doc(&session(json!({})), &ids);
         let one = snapshot["songs"].as_array().unwrap().iter().find(|song| song["id"] == ONE).unwrap();
         assert_eq!(one["navidrome"], "m1");
+    }
+
+    #[test]
+    fn the_theme_goes_to_the_phone() {
+        assert_eq!(doc(&session(json!({})), &none())["theme"], "string");
+        assert_eq!(doc(&session(json!({"set": {"theme": "forest"}})), &none())["theme"], "forest");
+        assert_eq!(doc(&session(json!({"set": {"theme": "lagoon"}})), &none())["theme"], "string");
     }
 
     #[test]
