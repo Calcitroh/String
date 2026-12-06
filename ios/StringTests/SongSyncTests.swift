@@ -60,9 +60,15 @@ final class SongSyncTests: XCTestCase {
         await songs.follow(songs: [], complete: true)
         songs.keepAsked()
         XCTAssertNil(songs.askingToRemove)
-        await songs.follow(songs: [], complete: true)
-        XCTAssertNil(songs.askingToRemove, "the same songs aren't asked about twice")
-        XCTAssertEqual(store.kept.count, 21)
+        let restarted = sync(SongStore(folder: folder), login: login)
+        await restarted.follow(songs: [], complete: true)
+        XCTAssertNil(restarted.askingToRemove, "Keep survives a restart")
+        XCTAssertEqual(restarted.store.kept.count, 21)
+        await restarted.follow(songs: [("returned", "n1")], complete: true)
+        XCTAssertEqual(restarted.store.kept.count, 21, "The other twenty are still protected")
+        await restarted.follow(songs: [], complete: true)
+        XCTAssertEqual(restarted.store.kept.count, 20)
+        XCTAssertFalse(restarted.store.kept.contains("n1"), "A returning file retires its old Keep decision")
     }
 
     func test_twentyGoneGoQuietly() async throws {
@@ -82,7 +88,7 @@ final class SongSyncTests: XCTestCase {
     }
 
     func test_theFirstFillIsOnWiFiOnly() async throws {
-        StubProtocol.answer(200, "fLaC made-up sound", headers: ["Content-Type": "audio/flac"])
+        StubProtocol.answer { _ in (200, ["Content-Type": "audio/flac"], try StubProtocol.tone()) }
         let store = try store(holding: [])
         let asked = WifiAsked()
         let songs = sync(store, login: login, wifiOnly: asked)
@@ -94,9 +100,51 @@ final class SongSyncTests: XCTestCase {
         XCTAssertNil(songs.line)
     }
 
+    func test_skipsAndAnIncompleteInventoryKeepTheAutomaticFillOnWiFi() async throws {
+        let store = try store(holding: [])
+        let asked = WifiAsked()
+        let songs = sync(store, login: login, wifiOnly: asked)
+        StubProtocol.answer(404)
+        await songs.follow(songs: [("a", "n1")], complete: true)
+        StubProtocol.answer { _ in (200, ["Content-Type": "audio/flac"], try StubProtocol.tone()) }
+        await songs.follow(songs: [("a", "n1")], complete: false)
+        await songs.follow(songs: [("a", "n1"), ("b", "n2")], complete: true)
+        XCTAssertEqual(asked.asked, [true, true, true])
+        await songs.follow(songs: [("a", "n1"), ("b", "n2"), ("c", "n3")], complete: true)
+        XCTAssertEqual(asked.asked.last, false)
+    }
+
+    func test_playbackJoinsTheBulkTransferAndANewerInventoryRunsAfterIt() async throws {
+        let store = try store(holding: [])
+        let sync = sync(store, login: login)
+        let release = DispatchSemaphore(value: 0)
+        let tone = try StubProtocol.tone()
+        StubProtocol.answer { req in
+            if URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems?.contains(
+                URLQueryItem(name: "id", value: "n1")) == true {
+                guard release.wait(timeout: .now() + 4) == .success else { throw URLError(.timedOut) }
+            }
+            return (200, ["Content-Type": "audio/flac"], tone)
+        }
+        let bulk = Task { await sync.follow(songs: [("a", "n1")], complete: false) }
+        for _ in 0..<100 where StubProtocol.requests.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(StubProtocol.requests.count, 1)
+        let song = Song(id: "a", title: "", artist: "", album: "", albumKey: "", artistKey: "",
+                        duration: 1, number: 1, disc: 1, year: 0, navidrome: "n1")
+        let tap = Task { await sync.fetchNow(song) }
+        await Task.yield()
+        await sync.follow(songs: [("a", "n1"), ("b", "n2")], complete: true)
+        release.signal()
+        let result = await tap.value
+        await bulk.value
+        XCTAssertEqual(result, .ready)
+        XCTAssertEqual(store.kept, ["n1", "n2"])
+        XCTAssertEqual(StubProtocol.requests.count, 2)
+    }
+
     /// A song asked to play that isn't on the phone comes first, whole, on any network.
     func test_aSongAskedForComesNow() async throws {
-        StubProtocol.answer(200, "fLaC made-up sound", headers: ["Content-Type": "audio/flac"])
+        StubProtocol.answer { _ in (200, ["Content-Type": "audio/flac"], try StubProtocol.tone()) }
         let store = try store(holding: [])
         let asked = WifiAsked()
         let songs = sync(store, login: login, wifiOnly: asked)

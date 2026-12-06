@@ -20,18 +20,16 @@ struct QueueScreen: View {
     private static let most = 200
 
     /// The songs after the one playing, as the player will play them; for the mockup, the rest of its album.
-    private var upNext: [Song] {
+    private var upNext: [(destination: PlayQueue.Destination, song: Song)] {
         guard let player else {
             let album = library.album(now.song.albumKey)?.songs ?? []
-            return album.drop(while: { $0 != now.song.id }).dropFirst().compactMap { library.song($0) }
+            return album.drop(while: { $0 != now.song.id }).dropFirst().enumerated().compactMap { index, id in
+                library.song(id).map { (.index(index), $0) }
+            }
         }
-        guard let queue = player.queue else { return [] }
-        let songs = queue.songs.dropFirst(queue.index + 1).prefix(Self.most).compactMap { library.song($0) }
-        // At a list's end, what String plays after it.
-        if songs.isEmpty, let next = queue.upNext(in: library).flatMap({ library.song($0) }), next.id != now.song.id {
-            return [next]
-        }
-        return songs
+        return player.queue?.upcoming(in: library, limit: Self.most).compactMap { entry in
+            library.song(entry.song).map { (entry.destination, $0) }
+        } ?? []
     }
 
     var body: some View {
@@ -71,10 +69,13 @@ struct QueueScreen: View {
                             if next.isEmpty {
                                 Words("Nothing after this song.")
                             }
-                            ForEach(Array(next.enumerated()), id: \.offset) { _, song in
+                            ForEach(next, id: \.destination) { entry in
+                                let song = entry.song
                                 SongRow(
                                     song: song, lead: .cover, liked: liked.contains(song.id), tint: library.tint,
                                     coverTint: coverTint)
+                                .onTapGesture { player?.jump(to: entry.destination, song: song.id) }
+                                .accessibilityAddTraits(.isButton)
                             }
                         case .recent:
                             HeadingText("Played lately", size: 11, color: Palette.faint)

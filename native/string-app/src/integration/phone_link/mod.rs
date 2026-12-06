@@ -72,7 +72,7 @@ pub struct PhoneLink {
     next_check: Instant,
     made: Option<Made>,
     /// Phones' changes were applied since String last saved for them: it saves at once rather than after the usual
-    /// wait, since the phone has let them go.
+    /// wait, so the phone can receive a durable acknowledgement promptly.
     pub(crate) applied: bool,
 }
 
@@ -114,7 +114,9 @@ impl PhoneLink {
     /// Once a frame. While `set.phoneLink` is off and nothing listens, it does nothing.
     pub fn tick(&mut self, s: &mut Session, complete: bool, ctx: &egui::Context) {
         if *s.setting("phoneLink") != true {
+            self.shared.writes.store(false, std::sync::atomic::Ordering::Relaxed);
             if self.status != LinkStatus::Off {
+                self.shared.inbox.lock().unwrap().clear();
                 self.stop();
                 self.status = LinkStatus::Off;
                 self.made = None;
@@ -139,7 +141,11 @@ impl PhoneLink {
             lyrics_online: *s.setting("lyricsOnline") == true,
         };
         if self.made.as_ref() != Some(&made) {
-            *self.shared.source.lock().unwrap() = Some(Arc::new(Source::from_session(s, complete)));
+            let mut source = Source::from_session(s, complete);
+            source.pc_name = std::env::var("COMPUTERNAME").ok().filter(|n| !n.is_empty());
+            let profile = self.shared.phones.lock().unwrap().profile.clone();
+            source.profile = (!profile.is_empty()).then_some(profile);
+            *self.shared.source.lock().unwrap() = Some(Arc::new(source));
             self.made = Some(made);
         }
         // Answered only now: a phone asks for the library next, and gets the copy that has its changes.
@@ -342,18 +348,49 @@ mod tests {
         ]}))
         .unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        l.shared.inbox.lock().unwrap().push((batch, tx));
+        let code = l.start_pairing();
+        let (_, phone) = l.shared.phones.lock().unwrap().pair(&code, "Phone", now_ms()).unwrap();
+        l.shared.inbox.lock().unwrap().push((phone, batch, tx));
         l.tick(&mut s, true, &ctx);
         let out = rx.try_recv().unwrap();
         assert_eq!(out.applied, 2);
         assert_eq!(out.skipped, [(1, "That playlist is gone from String.".to_string())]);
         assert_eq!(s.field("liked")[one], 200);
-        assert!(l.applied, "String saves at once: the phone has let these go");
+        assert!(l.applied, "String schedules a save for the waiting phone");
         let log = std::fs::read_to_string(dir.path().join("errors.log")).unwrap();
         assert!(log.contains("That playlist is gone from String."), "{log}");
         let mut off = fixture::session(json!({"set": {"phoneLink": true}}));
         l.tick(&mut off, true, &ctx);
         assert!(!l.shared.writes.load(std::sync::atomic::Ordering::Relaxed), "off by default");
+    }
+
+    #[test]
+    fn a_queued_batch_needs_the_switch_and_the_same_paired_phone_at_application() {
+        let dir = tempdir().unwrap();
+        let mut l = link(dir.path(), true);
+        let ctx = egui::Context::default();
+        let mut s = fixture::session(json!({"set": {"phoneLink": true, "phoneChanges": true}}));
+        l.tick(&mut s, true, &ctx);
+        let code = l.start_pairing();
+        let (_, phone) = l.shared.phones.lock().unwrap().pair(&code, "Phone", now_ms()).unwrap();
+        let queue = || {
+            let batch = serde_json::from_value(json!({"device":"dev","changes":[
+                {"seq":1,"at":1,"kind":"like","song":"one"}
+            ]})).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            l.shared.inbox.lock().unwrap().push((phone.clone(), batch, tx));
+            rx
+        };
+        let off = queue();
+        l.shared.writes.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(serve::drain(&l.shared, &mut s, &l.log).is_empty());
+        assert!(off.try_recv().is_err());
+        l.shared.writes.store(true, std::sync::atomic::Ordering::Relaxed);
+        let removed = queue();
+        l.remove(&phone).unwrap();
+        assert!(serve::drain(&l.shared, &mut s, &l.log).is_empty());
+        assert!(removed.try_recv().is_err());
+        assert!(s.field("phoneApplied").is_null());
     }
 
     /// A phone asks for the library as soon as it hears back: the answer waits until String's copy has its changes.
@@ -372,7 +409,9 @@ mod tests {
             .unwrap()
         };
         let (tx, rx) = std::sync::mpsc::channel();
-        l.shared.inbox.lock().unwrap().push((batch(1, "like", 200), tx));
+        let code = l.start_pairing();
+        let (_, phone) = l.shared.phones.lock().unwrap().pair(&code, "Phone", now_ms()).unwrap();
+        l.shared.inbox.lock().unwrap().push((phone.clone(), batch(1, "like", 200), tx));
         let replies = serve::drain(&l.shared, &mut s, &l.log);
         assert!(rx.try_recv().is_err(), "answered before String's copy has the like");
         assert!(!replies.is_empty());
@@ -381,7 +420,7 @@ mod tests {
         // Through the main loop: answered, with a new copy of the library out.
         let before = l.shared.source.lock().unwrap().clone().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        l.shared.inbox.lock().unwrap().push((batch(2, "unlike", 300), tx));
+        l.shared.inbox.lock().unwrap().push((phone, batch(2, "unlike", 300), tx));
         l.tick(&mut s, true, &ctx);
         assert_eq!(rx.try_recv().unwrap().applied, 2);
         let after = l.shared.source.lock().unwrap().clone().unwrap();

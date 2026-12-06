@@ -52,6 +52,18 @@ final class DownloadPlanTests: XCTestCase {
         XCTAssertEqual(plan.remove, [])
     }
 
+    func test_revisionAndMissingMappingAreIndependent() {
+        let songs: [(id: String, navidrome: String?)] = [("a", "n1"), ("b", "n2")]
+        let plan = DownloadPlan(songs: songs, complete: true, kept: ["n1", "n2", "gone"],
+                                revisions: ["a": "new", "b": "new"], storedRevisions: ["n1": "old", "n2": "old"],
+                                unmapped: ["b"])
+        XCTAssertEqual(plan.fetch, [.init(song: "a", navidrome: "n1", revision: "new")])
+        XCTAssertEqual(plan.remove, ["gone"])
+        let current = DownloadPlan(songs: songs, complete: true, kept: ["n1", "n2"], revisions: ["a": "new"],
+                                   storedRevisions: ["n1": "new"])
+        XCTAssertTrue(current.fetch.isEmpty)
+    }
+
     func test_twoSongsOnOneFileFetchItOnce() {
         let plan = DownloadPlan(songs: [("s1", "n1"), ("s2", "n1")], complete: true, kept: [])
         XCTAssertEqual(fetched(plan), ["s1=n1"])

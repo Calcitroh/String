@@ -78,6 +78,21 @@ final class PlayerEngineTests: XCTestCase {
         return Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
     }
 
+    func test_playNextReplacesTheBufferedJoinAndJumpStartsTheChosenOccurrence() {
+        let player = engine()
+        player.play(["s1", "s2"], from: 0, context: .songs)
+        _ = heard(player, 200)
+        player.enqueue("s3", at: .next)
+        let join = heard(player, 900)
+        XCTAssertTrue(join.prefix(800).allSatisfy { $0 == 0.25 })
+        XCTAssertTrue(join.suffix(100).allSatisfy { $0 == 0.75 })
+        player.enqueue("s2", at: .end)
+        player.pause()
+        player.jump(to: .index(3), song: "s2")
+        XCTAssertEqual(player.queue?.index, 3)
+        XCTAssertTrue(heard(player, 50).allSatisfy { $0 == 0.5 })
+    }
+
     func test_songsJoinSampleForSample() {
         let player = engine()
         player.play(["s1", "s2", "s3"], from: 0, context: .album("A"))

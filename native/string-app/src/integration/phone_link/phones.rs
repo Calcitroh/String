@@ -34,6 +34,8 @@ struct Saved {
 
 #[derive(Serialize, Deserialize, Default)]
 struct File {
+    #[serde(default)]
+    profile: String,
     phones: Vec<Saved>,
 }
 
@@ -73,6 +75,8 @@ impl fmt::Display for PairError {
 
 pub struct Phones {
     path: PathBuf,
+    pub(super) profile: String,
+    readable: bool,
     phones: Vec<Saved>,
     code: Option<Code>,
 }
@@ -134,11 +138,19 @@ impl Phones {
                 ),
             },
         };
-        let phones = Phones {
+        let migrate = file.profile.is_empty() && !file.phones.is_empty();
+        let mut phones = Phones {
             path,
+            readable: problem.is_none(),
+            profile: if file.profile.is_empty() { hex(&random::<16>()) } else { file.profile },
             phones: file.phones,
             code: None,
         };
+        if migrate && let Err(e) = phones.save() {
+            // Old tokens still work. Advertise an identity only once it can survive a restart.
+            phones.profile.clear();
+            return (phones, Some(format!("Profile identity could not be saved: {e}")));
+        }
         (phones, problem)
     }
 
@@ -201,6 +213,7 @@ impl Phones {
             return Err(PairError::Wrong);
         }
         self.code = None;
+        if self.profile.is_empty() { self.profile = hex(&random::<16>()); }
         let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random::<32>());
         let id = format!("p-{}", hex(&random::<4>()));
         self.phones.push(Saved {
@@ -231,6 +244,14 @@ impl Phones {
         found
     }
 
+    pub(super) fn root(&self) -> &Path {
+        self.path.parent().expect("pairing file has a data folder")
+    }
+
+    pub(super) fn contains(&self, id: &str) -> bool {
+        self.phones.iter().any(|phone| phone.id == id)
+    }
+
     pub fn list(&self) -> Vec<PhoneInfo> {
         self.phones
             .iter()
@@ -245,12 +266,21 @@ impl Phones {
 
     /// Forgets a phone: its token stops working at once.
     pub fn remove(&mut self, id: &str) -> io::Result<()> {
-        self.phones.retain(|p| p.id != id);
-        self.save()
+        let Some(index) = self.phones.iter().position(|p| p.id == id) else { return Ok(()) };
+        let removed = self.phones.remove(index);
+        if let Err(error) = self.save() {
+            self.phones.insert(index, removed);
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn save(&self) -> io::Result<()> {
+        if !self.readable {
+            return Err(io::Error::other("The existing pairing file could not be read."));
+        }
         let text = serde_json::to_string_pretty(&File {
+            profile: self.profile.clone(),
             phones: self.phones.clone(),
         })
         .expect("plain JSON values");
@@ -393,5 +423,7 @@ mod tests {
         let (phones, problem) = Phones::load(dir.path());
         assert!(phones.list().is_empty());
         assert!(problem.is_some());
+        assert!(phones.save().is_err());
+        assert_eq!(std::fs::read_to_string(dir.path().join(FILE)).unwrap(), "{\"phones\": [");
     }
 }

@@ -6,8 +6,9 @@ import Observation
 @MainActor
 @Observable
 final class SongSync {
-    let store: SongStore
-    let downloader: Downloader
+    private(set) var store: SongStore
+    private(set) var downloader: Downloader
+    private let rootFolder: URL
     /// Navidrome ids of files String no longer has, waiting for the person's yes.
     private(set) var askingToRemove: [String]?
     /// Songs the phone should fetch but can't: no Navidrome login yet.
@@ -19,70 +20,141 @@ final class SongSync {
     /// Files the person chose to keep after String stopped listing them: not asked about again.
     @ObservationIgnored private var keptAnyway: Set<String> = []
 
-    private static let filledKey = "songs.filledOnce"
+    private var scope: String?
+    private var scopeSuffix: String { scope.map { ".\(SnapshotCache.folderName(for: $0))" } ?? "" }
+    private var filledKey: String { "songs.completeFill.v2" + scopeSuffix }
+    private var keepKey: String { "songs.keep" + scopeSuffix }
+    private var removalFailed = false
+
+    private struct Inventory {
+        let songs: [(id: String, navidrome: String?)]
+        let complete: Bool
+        let revisions: [String: String]
+        let unmapped: Set<String>
+    }
+    @ObservationIgnored private var pending: Inventory?
+    @ObservationIgnored private var working = false
 
     init(
         store: SongStore, downloader: Downloader, login: @escaping @MainActor () -> NavidromeLogin?,
         session: @escaping @MainActor (_ wifiOnly: Bool) -> URLSession, defaults: UserDefaults
     ) {
+        rootFolder = store.folder
         self.store = store
         self.downloader = downloader
         self.login = login
         self.session = session
         self.defaults = defaults
+        keptAnyway = Set(defaults.stringArray(forKey: "songs.keep") ?? [])
     }
 
     /// The app's own: the songs in Application Support, the login from the Keychain.
     static func standard() -> SongSync {
         let store = SongStore.standard()
         let logins = KeychainNavidromeLoginStore()
-        return SongSync(
+        let sync = SongSync(
             store: store, downloader: Downloader(store: store), login: { logins.load() },
             session: { NavidromeClient.session(wifiOnly: $0) }, defaults: .standard)
+        let pairing = KeychainPairingStore().load()
+        sync.select(pairing == nil ? SnapshotCache.standard().lastScope : pairing?.scope)
+        return sync
+    }
+
+    func select(_ newScope: String?) {
+        guard newScope != scope else { return }
+        downloader.retire()
+        scope = newScope
+        let folder = newScope.map { rootFolder.appending(path: "profiles/\(SnapshotCache.folderName(for: $0))") } ?? rootFolder
+        store = SongStore(folder: folder)
+        downloader = Downloader(store: store)
+        pending = nil
+        askingToRemove = nil
+        removalFailed = false
+        waitingForLogin = false
+        keptAnyway = Set(defaults.stringArray(forKey: keepKey) ?? [])
     }
 
     /// Brings the copy in step with `songs`; returns once the downloads it started have finished or paused.
     func follow(songs: [(id: String, navidrome: String?)], complete: Bool) async {
-        let plan = DownloadPlan(songs: songs, complete: complete, kept: store.kept)
-        let gone = plan.remove.filter { !keptAnyway.contains($0) }
-        if gone.count > DownloadPlan.askAbove {
-            askingToRemove = gone
-        } else {
-            askingToRemove = nil
-            store.remove(gone)
+        await reconcile(Inventory(songs: songs, complete: complete, revisions: [:], unmapped: []))
+    }
+
+    private func reconcile(_ inventory: Inventory) async {
+        pending = inventory
+        askingToRemove = nil
+        guard !working else { return }
+        working = true
+        defer { working = false }
+        while let latest = pending {
+            pending = nil
+            await fill(latest)
         }
-        guard !plan.fetch.isEmpty else {
-            waitingForLogin = false
-            return
-        }
-        guard let login = login(), let client = try? NavidromeClient(login: login, session: session(!filledOnce))
-        else {
-            waitingForLogin = true
-            return
+    }
+
+    private func fill(_ inventory: Inventory) async {
+        let plan = DownloadPlan(songs: inventory.songs, complete: inventory.complete, kept: store.kept,
+                                revisions: inventory.revisions, storedRevisions: store.files.compactMapValues(\.revision),
+                                unmapped: inventory.unmapped)
+        if inventory.complete {
+            let live = Set(inventory.songs.compactMap { $0.navidrome })
+            let stillKept = keptAnyway.subtracting(live)
+            if stillKept != keptAnyway {
+                keptAnyway = stillKept
+                defaults.set(Array(stillKept), forKey: keepKey)
+            }
+            // An older cache may have lost an association before the upgrade. Wait for its mapping to return.
+            let unknown = Set(inventory.songs.filter { $0.navidrome == nil }.map { $0.id })
+            let gone = plan.remove.filter { id in
+                guard !keptAnyway.contains(id) else { return false }
+                guard let owner = store.files[id]?.song else { return unknown.isEmpty }
+                return !unknown.contains(owner)
+            }
+            if gone.count > DownloadPlan.askAbove {
+                askingToRemove = gone
+            } else {
+                removalFailed = !store.remove(gone)
+            }
         }
         waitingForLogin = false
-        guard !downloader.isRunning else {
-            return
+        if !plan.fetch.isEmpty {
+            guard let login = login(), let client = try? NavidromeClient(login: login, session: session(!filledOnce)) else {
+                waitingForLogin = true
+                return
+            }
+            let activeStore = store
+            await downloader.run(plan, client: client)
+            guard store === activeStore, pending == nil, case .finished(skipped: 0) = downloader.state else { return }
         }
-        await downloader.run(plan, client: client)
-        if case .finished = downloader.state {
-            defaults.set(true, forKey: Self.filledKey)
+        guard !filledOnce, inventory.complete, !inventory.songs.isEmpty, plan.notInNavidrome.isEmpty else { return }
+        let upToDate = inventory.songs.allSatisfy { song in
+            guard let id = song.navidrome, let file = store.files[id] else { return false }
+            return inventory.revisions[song.id].map { $0 == file.revision } ?? true
         }
+        if upToDate { defaults.set(true, forKey: filledKey) }
     }
 
-    /// Follows the library the hub holds, without waiting for the downloads (they run on while the app is open).
+    /// The foreground loop connects the two stores even before pairing. Subsequent manual syncs use the same reconciler.
     func follow(_ hub: LibraryStore) {
-        guard let library = hub.library else {
-            return
-        }
-        let songs: [(id: String, navidrome: String?)] = library.songs.map { ($0.id, $0.navidrome) }
-        let complete = hub.complete
-        Task { await self.follow(songs: songs, complete: complete) }
+        hub.songSync = self
+        submit(hub)
     }
 
-    private var filledOnce: Bool {
-        defaults.bool(forKey: Self.filledKey)
+    func submit(_ hub: LibraryStore) {
+        select(hub.scope)
+        guard let library = hub.library else { return }
+        let inventory = Inventory(
+            songs: library.songs.map { ($0.id, $0.navidrome) }, complete: library.confirmedComplete,
+            revisions: Dictionary(library.songs.compactMap { song in song.revision.map { (song.id, $0) } },
+                                  uniquingKeysWith: { first, _ in first }),
+            unmapped: Set(library.songs.filter(\.mappingMissing).map(\.id)))
+        pending = inventory
+        askingToRemove = nil
+        Task {
+            if !working, let pending { await reconcile(pending) }
+        }
     }
+
+    private var filledOnce: Bool { defaults.bool(forKey: filledKey) }
 
     /// Fetches one song now, whole, ahead of the rest, and says how it went: `.missing` is this song alone (Navidrome
     /// hasn't got it), the others (no login, the PC away, no room) hold for the rest of the list.
@@ -93,6 +165,7 @@ final class SongSync {
         if store.file(navidrome: id) != nil {
             return .ready
         }
+        guard !song.mappingMissing else { return .missing }
         guard let login = login() else {
             return .noLogin
         }
@@ -102,18 +175,9 @@ final class SongSync {
         } catch {
             return .failed(.badAddress)
         }
-        let target = store.incoming(navidrome: id)
-        do {
-            try await client.download(id: id, to: target)
-        } catch {
-            return PlaybackFetchResult(error)
-        }
-        do {
-            try store.keep(navidrome: id, from: target)
-            return .ready
-        } catch {
-            return .failed(.couldNotSave)
-        }
+        let item = DownloadPlan.Fetch(song: song.id, navidrome: id, revision: song.revision)
+        if let error = await downloader.fetch(item, with: client) { return PlaybackFetchResult(error) }
+        return .ready
     }
 
     /// The question Home asks when String no longer has many songs that are on the phone.
@@ -123,19 +187,22 @@ final class SongSync {
 
     func removeAsked() {
         if let gone = askingToRemove {
-            store.remove(gone)
+            guard store.remove(gone) else { removalFailed = true; return }
+            removalFailed = false
         }
         askingToRemove = nil
     }
 
     func keepAsked() {
         keptAnyway.formUnion(askingToRemove ?? [])
+        defaults.set(Array(keptAnyway), forKey: keepKey)
         askingToRemove = nil
     }
 
     /// What Home says about the songs coming over, or nil when there's nothing to say.
     var line: String? {
-        waitingForLogin ? "Add your Navidrome login in Settings to bring your songs over." : downloader.state.line
+        if removalFailed || store.indexProblem { return "This phone couldn't update its offline song list." }
+        return waitingForLogin ? "Add your Navidrome login in Settings to bring your songs over." : downloader.state.line
     }
 
     /// What Settings shows: how many of the library's songs are on the phone, and the space the files take.

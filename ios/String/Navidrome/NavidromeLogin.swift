@@ -23,6 +23,7 @@ extension NavidromeLogin {
 /// background) and never carried to another phone by a backup.
 struct KeychainNavidromeLoginStore: Sendable {
     static let didSave = Notification.Name("String.NavidromeLoginSaved")
+    static let saveFailed = Notification.Name("String.NavidromeLoginSaveFailed")
     let service: String
 
     init(service: String = "string.navidrome") {
@@ -50,13 +51,10 @@ struct KeychainNavidromeLoginStore: Sendable {
 
     func save(_ login: NavidromeLogin) throws {
         let data = try JSONEncoder().encode(login)
-        SecItemDelete(query as CFDictionary)
-        var add = query
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(add as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw KeychainError(status: status)
+        do { try saveKeychainItem(data, query: query) }
+        catch {
+            NotificationCenter.default.post(name: Self.saveFailed, object: nil)
+            throw error
         }
         NotificationCenter.default.post(name: Self.didSave, object: nil)
     }

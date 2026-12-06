@@ -45,55 +45,33 @@ final class Downloader {
         self.window = max(1, window)
     }
 
-    var isRunning: Bool { running }
-
     func run(_ plan: DownloadPlan, client: NavidromeClient) async {
         guard !running else {
             return
         }
-        let todo = plan.fetch.filter { store.file(navidrome: $0.navidrome) == nil }
-        guard !todo.isEmpty else {
-            state = .finished(skipped: 0)
-            return
-        }
+        let todo = plan.fetch
         running = true
         defer { running = false }
         var done = 0
         var skipped = 0
         var stop: NavidromeError?
-        var next = 0
+        var next = todo.makeIterator()
         state = .fetching(done: 0, of: todo.count)
-        await withTaskGroup(of: (String, URL, NavidromeError?).self) { group in
-            while next < min(window, todo.count) {
-                let id = todo[next].navidrome
-                let target = store.incoming(navidrome: id)
-                group.addTask { await Self.fetch(id, to: target, with: client) }
-                next += 1
+        await withTaskGroup(of: NavidromeError?.self) { group in
+            for _ in 0..<min(window, todo.count) {
+                if let item = next.next() {
+                    group.addTask { await self.fetch(item, with: client) }
+                }
             }
-            for await (id, file, failure) in group {
-                if let failure {
-                    switch failure {
-                    case .failed, .unexpected: skipped += 1
-                    default: stop = stop ?? failure
-                    }
-                } else {
-                    do {
-                        try store.keep(navidrome: id, from: file)
-                        done += 1
-                    } catch {
-                        stop = stop ?? .couldNotSave
-                    }
+            for await failure in group {
+                switch failure {
+                case nil: done += 1
+                case .failed?, .unexpected?: skipped += 1
+                case let why?: stop = stop ?? why
                 }
-                if stop != nil {
-                    group.cancelAll()
-                    continue
-                }
-                state = .fetching(done: done, of: todo.count)
-                if next < todo.count {
-                    let id = todo[next].navidrome
-                    let target = store.incoming(navidrome: id)
-                    group.addTask { await Self.fetch(id, to: target, with: client) }
-                    next += 1
+                if stop == nil && !Task.isCancelled {
+                    state = .fetching(done: done, of: todo.count)
+                    if let item = next.next() { group.addTask { await self.fetch(item, with: client) } }
                 }
             }
         }
@@ -104,14 +82,41 @@ final class Downloader {
         }
     }
 
-    nonisolated private static func fetch(_ id: String, to target: URL, with client: NavidromeClient) async -> (
-        String, URL, NavidromeError?
-    ) {
-        do {
-            try await client.download(id: id, to: target)
-            return (id, target, nil)
-        } catch {
-            return (id, target, error)
+    /// A profile switch retires this writer before another store can open the same folder.
+    @ObservationIgnored private var retired = false
+    func retire() {
+        retired = true
+        for flight in transfers.values { flight.task.cancel() }
+    }
+
+    @ObservationIgnored private var transfers: [String: (revision: String?, task: Task<NavidromeError?, Never>)] = [:]
+
+    /// Playback and the bulk fill await the same transfer. A newer revision waits for the older write to finish.
+    func fetch(_ item: DownloadPlan.Fetch, with client: NavidromeClient) async -> NavidromeError? {
+        guard !retired else { return .cancelled }
+        let id = item.navidrome
+        if let flight = transfers[id] {
+            let result = await flight.task.value
+            if flight.revision == item.revision { return result }
+            return await fetch(item, with: client)
         }
+        if let file = store.files[id], item.revision == nil || item.revision == file.revision {
+            if store.file(navidrome: id) != nil { return nil }
+            // File protection or a failed index change can leave an inaccessible entry in place.
+            if store.files[id] != nil { return .couldNotSave }
+        }
+        let task = Task<NavidromeError?, Never> {
+            defer { self.transfers[id] = nil }
+            let target = store.folder.appending(path: "incoming/\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: target) }
+            do throws(NavidromeError) { try await client.download(id: id, to: target) }
+            catch { return error }
+            guard !retired else { return .cancelled }
+            do { try store.keep(navidrome: id, from: target, revision: item.revision, song: item.song) }
+            catch { return .couldNotSave }
+            return nil
+        }
+        transfers[id] = (item.revision, task)
+        return await task.value
     }
 }

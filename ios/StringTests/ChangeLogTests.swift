@@ -37,6 +37,19 @@ final class ChangeLogTests: XCTestCase {
         XCTAssertEqual(log().pending.map(\.seq), [1])
     }
 
+    func test_failedWriteStaysVisibleAndRetriesWithoutAnotherEdit() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data([0]).write(to: folder.appending(path: "blocked"))
+        let target = folder.appending(path: "blocked/changes.json")
+        let changes = ChangeLog(file: target)
+        changes.record(.like(song: "s"))
+        XCTAssertTrue(changes.unsaved)
+        try FileManager.default.removeItem(at: target.deletingLastPathComponent())
+        changes.retrySave()
+        XCTAssertFalse(changes.unsaved)
+        XCTAssertEqual(ChangeLog(file: target).pending, changes.pending)
+    }
+
     func test_changesAreNumberedAndKept() {
         let changes = log()
         changes.record(.like(song: "s1"))

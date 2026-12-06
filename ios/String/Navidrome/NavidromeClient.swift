@@ -1,3 +1,4 @@
+import AVFoundation
 import CryptoKit
 import Foundation
 
@@ -162,6 +163,11 @@ final class NavidromeClient: Sendable {
             _ = try Self.check((try? Data(contentsOf: temporary)) ?? Data())
             throw .unexpected(200)
         }
+        if endpoint == "download" {
+            guard !type.hasPrefix("text/"), !type.hasPrefix("image/"), Self.containsAudio(temporary) else {
+                throw .unexpected(200)
+            }
+        }
         if endpoint == "getCoverArt" {
             let directives = http.value(forHTTPHeaderField: "Cache-Control")?.lowercased().split(separator: ",")
             if directives?.contains(where: { $0.trimmingCharacters(in: .whitespaces) == "no-store" }) == true {
@@ -180,6 +186,13 @@ final class NavidromeClient: Sendable {
         } catch {
             throw .couldNotSave
         }
+    }
+
+    /// Containers, including MP4, can be valid files without any decodable audio.
+    static func containsAudio(_ file: URL) -> Bool {
+        guard let decoder = try? SongDecoder(url: file),
+              let buffer = AVAudioPCMBuffer(pcmFormat: SongDecoder.format, frameCapacity: 256) else { return false }
+        return decoder.read(into: buffer) > 0
     }
 
     private func request(_ endpoint: String, _ extra: [URLQueryItem] = []) -> URLRequest {
