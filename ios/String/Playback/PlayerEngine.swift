@@ -1008,8 +1008,9 @@ final class PlayerEngine {
         loopWake?.invalidate()
         loopWake = nil
         loopWakeIn = nil
-        guard background, audible, let id, let song = library().song(id),
-            let span = library().loop(id)?.frames(rate: Self.rate, of: Int64(song.duration * Self.rate)),
+        // The loop's end as set (the library's song length can differ from the file's, which the player goes by); a
+        // loop running to the song's end is caught at the next refill instead.
+        guard background, audible, let id, let span = library().loop(id)?.frames(rate: Self.rate, of: 0),
             let end = span.b, end > frame
         else { return }
         let left = Double(end - frame) / Self.rate
