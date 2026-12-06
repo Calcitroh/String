@@ -121,7 +121,8 @@ final class RingTests: XCTestCase {
         var scatter = Ring.Scatter()
         XCTAssertEqual(scatter.next(), 0.5210364460945129, accuracy: 1e-12)
         XCTAssertEqual(scatter.next(), 0.49316245317459106, accuracy: 1e-12)
-        let sparks = Ring.Scatter().beat()
+        var fresh = Ring.Scatter()
+        let sparks = fresh.beat()
         XCTAssertEqual(sparks.count, 9)
         for spark in sparks {
             XCTAssert((1.02...1.07).contains(spark.radius))
