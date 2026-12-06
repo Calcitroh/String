@@ -46,13 +46,28 @@ final class PlayedLatelyTests: XCTestCase {
     }
 
     func test_itComesBackAfterARelaunch() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "lately-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: file) }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "PlayedLatelyTests"))
         defaults.removePersistentDomain(forName: "PlayedLatelyTests")
         var lately = PlayedLately()
         lately.heard("s4")
         lately.heard("s2")
-        lately.save(defaults)
-        XCTAssertEqual(PlayedLately.load(defaults).songs, ["s2", "s4"])
+        lately.save(file: file)
+        XCTAssertEqual(PlayedLately.load(file: file, defaults: defaults).songs, ["s2", "s4"])
+        XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+    }
+
+    /// The list was kept in the app's settings, which go into the phone's backup: it moves to the file, out of it.
+    func test_theListKeptInTheSettingsMovesToTheFile() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "lately-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "PlayedLatelyTests"))
+        defaults.removePersistentDomain(forName: "PlayedLatelyTests")
+        defaults.set(["s3", "s1"], forKey: "playedLately")
+        XCTAssertEqual(PlayedLately.load(file: file, defaults: defaults).songs, ["s3", "s1"])
+        XCTAssertNil(defaults.stringArray(forKey: "playedLately"))
+        XCTAssertEqual(PlayedLately.load(file: file, defaults: defaults).songs, ["s3", "s1"])
         defaults.removePersistentDomain(forName: "PlayedLatelyTests")
     }
 }

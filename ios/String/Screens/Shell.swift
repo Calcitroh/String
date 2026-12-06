@@ -109,6 +109,11 @@ struct Shell: View {
         _genres = State(initialValue: hub == nil ? GenreStore(sample: .sample(library)) : .standard())
     }
 
+    /// The song playing once its sound is on: what Played lately counts.
+    private var heard: String? {
+        player?.soundOn == true ? playing : nil
+    }
+
     /// The song playing, by id: changes when the song does, not as it plays on.
     private var playing: String? {
         player?.queue?.current ?? given?.song.id
@@ -167,8 +172,9 @@ struct Shell: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             typing = false
         }
-        .onChange(of: playing) { _, id in
-            guard hub != nil, let id else { return }
+        .onChange(of: heard) { _, id in
+            // Counted once its sound has started: a song waiting for the PC that never plays isn't "played".
+            guard hub != nil, let id, lately.songs.first != id else { return }
             lately.heard(id)
             lately.save()
         }

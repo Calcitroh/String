@@ -74,7 +74,7 @@ struct HomeScreen: View {
 
     var body: some View {
         if let hub, library.songs.isEmpty {
-            EmptyHome(greeting: greeting, hub: hub, songs: songs, open: open)
+            EmptyHome(greeting: greeting, hub: hub, songs: songs, stats: stats, tint: library.tint, open: open)
         } else {
             full
         }
@@ -304,6 +304,9 @@ private struct EmptyHome: View {
     let hub: LibraryStore
     /// The phone's copy of the songs: its question (remove the songs String no longer has?) shows here too.
     var songs: SongSync?
+    /// The listening String counted: it can be there with no songs to show (a Spotify history, songs since moved).
+    var stats: StatsStore?
+    var tint: Tint = .mono
     var open: (Place) -> Void
 
     var body: some View {
@@ -351,6 +354,15 @@ private struct EmptyHome: View {
                     OutlineButton(title: "Keep them") { songs.keepAsked() }
                 }
                 .padding(.top, 8)
+            }
+            if let stats, hub.pairing != nil {
+                ListeningCard(store: stats, tint: tint) {
+                    open(.stats)
+                }
+                .padding(.top, 22)
+                .task {
+                    stats.refresh(pairing: hub.pairing, fresh: 300)
+                }
             }
             Spacer(minLength: 40)
         }

@@ -38,12 +38,27 @@ struct PlayedLately: Equatable, Sendable {
         songs.filter { $0 != playing }.compactMap { library.song($0) }
     }
 
-    static func load(_ defaults: UserDefaults = .standard) -> PlayedLately {
-        PlayedLately(songs: defaults.stringArray(forKey: key) ?? [])
+    /// Kept in a file of its own out of the phone's iCloud backup: song ids are where the songs are on the PC.
+    static var standardFile: URL {
+        URL.applicationSupportDirectory.appending(path: "String/played-lately.json")
     }
 
-    func save(_ defaults: UserDefaults = .standard) {
-        defaults.set(songs, forKey: Self.key)
+    static func load(file: URL = standardFile, defaults: UserDefaults = .standard) -> PlayedLately {
+        if let data = try? Data(contentsOf: file), let songs = try? JSONDecoder().decode([String].self, from: data) {
+            return PlayedLately(songs: songs)
+        }
+        // Kept in the app's settings before, which go into the backup: moved to the file.
+        let old = PlayedLately(songs: defaults.stringArray(forKey: key) ?? [])
+        if !old.songs.isEmpty { old.save(file: file) }
+        defaults.removeObject(forKey: key)
+        return old
+    }
+
+    func save(file: URL = standardFile) {
+        guard let data = try? JSONEncoder().encode(songs) else { return }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: file, options: .atomic)
+        StatsStore.keepOutOfBackups(file)
     }
 
     private static let key = "playedLately"
