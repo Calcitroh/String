@@ -119,7 +119,7 @@ final class ListeningStatsTests: XCTestCase {
         defer { StubProtocol.reset() }
         StubProtocol.answer(404, "")
         let client = HubClient(host: "100.101.102.103", port: 47533, session: StubProtocol.session())
-        do {
+        do throws(HubError) {
             _ = try await client.stats(token: "tok")
             XCTFail("an older String has no Stats")
         } catch {

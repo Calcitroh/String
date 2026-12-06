@@ -119,7 +119,7 @@ final class StatsStore {
         let client = HubClient(host: pairing.host, port: pairing.port, session: session)
         asking = Task {
             defer { asking = nil }
-            do {
+            do throws(HubError) {
                 let got = try await client.stats(token: pairing.token)
                 stats = got
                 at = Date()
