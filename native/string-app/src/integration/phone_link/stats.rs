@@ -10,7 +10,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use string_core::stats::PeriodKind::{self, *};
+use string_core::stats::{
+    PeriodKind::{self, *},
+    Track,
+};
 
 /// Rows in Top artists and Top songs.
 const TOP: usize = 25;
@@ -28,6 +31,31 @@ pub struct StatsOut {
     /// The first day of the week where this PC is: "mon" or "sun".
     week_start: &'static str,
     periods: Vec<PeriodOut>,
+    /// The last full Monday-to-Sunday week, as String's "Your week" recap shows it; none under ten minutes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_week: Option<WeekOut>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WeekOut {
+    /// Monday and Sunday.
+    from: String,
+    to: String,
+    total: f64,
+    /// The week before's total, when it had any listening.
+    previous: Option<f64>,
+    /// The top five artists and songs.
+    artists: Vec<ArtistOut>,
+    songs: Vec<SongOut>,
+    /// Seconds per day, Monday first.
+    days: Vec<f64>,
+    busiest_day: usize,
+    busiest_hour: usize,
+    /// The most-listened song of the week never heard before it.
+    new_song: Option<SongOut>,
+    /// Opened or put off on the PC (`set.recapSeen`).
+    seen: bool,
 }
 
 #[derive(Serialize)]
@@ -95,7 +123,6 @@ const KINDS: [(PeriodKind, &str); 5] = [
 pub fn build(s: &Session, now: NaiveDateTime, week: Weekday) -> StatsOut {
     let merged = s.spotify_view().map(|layer| s.listening.merged(layer));
     let model = merged.as_ref().unwrap_or(&s.listening);
-    let m = &s.models;
     let periods = KINDS
         .into_iter()
         .filter_map(|(kind, name)| {
@@ -125,32 +152,13 @@ pub fn build(s: &Session, now: NaiveDateTime, week: Weekday) -> StatsOut {
                 .artists
                 .into_iter()
                 .take(TOP)
-                .map(|(name, seconds)| {
-                    let key = norm(&name);
-                    let known = !name.is_empty() && m.catalog.artists.iter().any(|g| g.key == key);
-                    ArtistOut {
-                        name,
-                        key: known.then_some(key),
-                        seconds,
-                    }
-                })
+                .map(|(name, seconds)| artist_out(s, name, seconds))
                 .collect();
             let songs = range
                 .tracks
                 .into_iter()
                 .take(TOP)
-                .map(|(t, seconds)| {
-                    let song = m.by_id.get(&t.0);
-                    let (title, artist) = song.map_or((t.1.clone(), t.2.clone()), |x| {
-                        (x.title.clone(), x.artist.clone())
-                    });
-                    SongOut {
-                        id: song.map(|x| x.id.clone()),
-                        title,
-                        artist,
-                        seconds,
-                    }
-                })
+                .map(|(t, seconds)| song_out(s, &t, seconds))
                 .collect();
             Some(PeriodOut {
                 kind: name,
@@ -168,12 +176,50 @@ pub fn build(s: &Session, now: NaiveDateTime, week: Weekday) -> StatsOut {
             })
         })
         .collect();
+    let monday = string_core::stats::last_full_week(now.date());
+    let last_week = model.recap(monday).map(|r| WeekOut {
+        from: r.from.to_string(),
+        to: r.to.to_string(),
+        total: round1(r.total),
+        previous: r.previous.map(round1),
+        artists: r.artists.into_iter().map(|(name, seconds)| artist_out(s, name, seconds)).collect(),
+        songs: r.songs.iter().map(|(t, seconds)| song_out(s, t, *seconds)).collect(),
+        days: r.days.to_vec(),
+        busiest_day: r.busiest_day,
+        busiest_hour: r.busiest_hour,
+        new_song: r.new_song.as_ref().map(|(t, seconds)| song_out(s, t, *seconds)),
+        seen: s.setting("recapSeen").as_str() == Some(monday.to_string().as_str()),
+    });
     StatsOut {
         v: 1,
         since: model.first_day().map(|d| d.to_string()),
         streak: model.streak(now.date()),
         week_start: if week == Weekday::Sun { "sun" } else { "mon" },
         periods,
+        last_week,
+    }
+}
+
+/// An artist as Stats lists it, with the library's key when there is a page to open.
+fn artist_out(s: &Session, name: String, seconds: f64) -> ArtistOut {
+    let key = norm(&name);
+    let known = !name.is_empty() && s.models.catalog.artists.iter().any(|g| g.key == key);
+    ArtistOut {
+        name,
+        key: known.then_some(key),
+        seconds,
+    }
+}
+
+/// A song as Stats lists it: under the library's names and with its id while it's there to play.
+fn song_out(s: &Session, t: &Track, seconds: f64) -> SongOut {
+    let song = s.models.by_id.get(&t.0);
+    let (title, artist) = song.map_or((t.1.clone(), t.2.clone()), |x| (x.title.clone(), x.artist.clone()));
+    SongOut {
+        id: song.map(|x| x.id.clone()),
+        title,
+        artist,
+        seconds,
     }
 }
 
@@ -319,6 +365,45 @@ mod tests {
             someone.get("key").is_none(),
             "an artist not in the library has no page"
         );
+    }
+
+    #[test]
+    fn last_week_comes_as_a_recap_with_its_new_find() {
+        let mut s = fixture::session(json!({}));
+        let one = s.models.songs[0].clone();
+        let two = s.models.songs[1].clone();
+        let track = |id: &str, title: &str| Track(id.into(), title.into(), "Artist".into());
+        // Heard before last week, so not a new find.
+        s.listening.add_imported(&track(&one, "One"), 60., at(2026, 11, 20, 9), "");
+        // Last week (Monday 23 to Sunday 29 November): One most, Two new.
+        s.listening.add_imported(&track(&one, "One"), 900., at(2026, 11, 24, 21), "");
+        s.listening.add_imported(&track(&two, "Two"), 400., at(2026, 11, 28, 10), "");
+        let now = at(2026, 12, 3, 20);
+        let out: Value = serde_json::to_value(build(&s, now, Weekday::Mon)).unwrap();
+        let week = &out["lastWeek"];
+        assert_eq!(week["from"], "2026-11-23");
+        assert_eq!(week["to"], "2026-11-29");
+        assert_eq!(week["total"], 1300.);
+        assert_eq!(week["previous"], 60.);
+        assert_eq!(week["days"], json!([0., 900., 0., 0., 0., 400., 0.]));
+        assert_eq!(week["busiestDay"], 1);
+        assert_eq!(week["busiestHour"], 21);
+        assert_eq!(week["artists"][0]["name"], "Artist");
+        assert_eq!(week["songs"][0]["id"], one);
+        assert_eq!(week["songs"][1]["id"], two);
+        assert_eq!(week["newSong"]["id"], two);
+        assert_eq!(week["newSong"]["seconds"], 400.);
+        assert_eq!(week["seen"], false);
+
+        let mut seen = fixture::session(json!({"set": {"recapSeen": "2026-11-23"}}));
+        seen.listening = s.listening.clone();
+        let out: Value = serde_json::to_value(build(&seen, now, Weekday::Mon)).unwrap();
+        assert_eq!(out["lastWeek"]["seen"], true);
+
+        // Under ten minutes: no recap.
+        let quiet = fixture::session(json!({}));
+        let out: Value = serde_json::to_value(build(&quiet, now, Weekday::Mon)).unwrap();
+        assert!(out.get("lastWeek").is_none());
     }
 
     #[test]
