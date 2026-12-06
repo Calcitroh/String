@@ -3,6 +3,8 @@ enum ScreenRoute: String, CaseIterable {
     case home, albums, artists, songs, liked, playlist, album, nowplaying, queue, search, settings, pair
     /// Now Playing with Add to playlist open; Home asking for a new playlist's name.
     case addtoplaylist, newplaylist
+    /// Stats, as Home's Your listening opens it.
+    case stats
 
     static func from(arguments: [String]) -> ScreenRoute {
         launch(arguments: arguments).screen

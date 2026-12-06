@@ -9,6 +9,8 @@ enum Place: Hashable {
     case settings
     /// Pairing with String; with the link from String's QR code when the Camera opened one.
     case pair(PairLink?)
+    /// Stats: the PC's count of your listening.
+    case stats
 }
 
 /// What covers the whole screen, tab bar and all.
@@ -48,6 +50,8 @@ struct Shell: View {
     @State private var lately: PlayedLately
     /// The keyboard is up: the mini player and the tab bar step aside rather than ride up over the page.
     @State private var typing = false
+    /// The PC's listening Stats, kept on the phone; the mockups' made-up week.
+    @State private var stats: StatsStore
 
     /// `opening`: String's link handed over at launch, opened as the Camera's would be. `playlist`: the playlist the
     /// `playlist` route opens, by name (the first one without it).
@@ -87,6 +91,7 @@ struct Shell: View {
         case .search: tab = .search
         case .settings: stack = [.settings]
         case .pair: stack = [.pair(nil)]
+        case .stats: stack = [.stats]
         }
         if hub != nil, let opening {
             (tab, stack, overlay) = (.home, [.pair(opening)], nil)
@@ -98,6 +103,7 @@ struct Shell: View {
         _naming = State(initialValue: naming)
         _searchQuery = State(initialValue: searchStart)
         _lately = State(initialValue: hub == nil ? PlayedLately() : PlayedLately.load())
+        _stats = State(initialValue: hub == nil ? StatsStore(sample: .sample(library)) : .standard())
     }
 
     /// The song playing, by id: changes when the song does, not as it plays on.
@@ -256,11 +262,14 @@ struct Shell: View {
                 }
             )
             .id(link)
+        case .stats?:
+            StatsScreen(store: stats, library: library, hub: hub, back: back, open: open)
         case nil:
             switch tab {
             case .home:
                 HomeScreen(
-                    library: library, recent: playedLately, liked: liked, hub: hub, songs: songs, open: open,
+                    library: library, recent: playedLately, liked: liked, hub: hub, songs: songs, stats: stats,
+                    open: open,
                     newPlaylist: { naming = true },
                     openLiked: {
                         section = .liked

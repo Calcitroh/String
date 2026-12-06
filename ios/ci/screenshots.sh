@@ -7,7 +7,7 @@ set -euo pipefail
 app=$1
 out=$2
 udid=$3
-routes="home albums artists songs liked playlist album nowplaying queue search settings pair addtoplaylist newplaylist"
+routes="home albums artists songs liked playlist album nowplaying queue search settings pair addtoplaylist newplaylist stats"
 
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$out"

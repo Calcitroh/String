@@ -9,6 +9,8 @@ struct HomeScreen: View {
     /// String on the PC; nil for the mockups.
     var hub: LibraryStore?
     var songs: SongSync?
+    /// The PC's listening Stats, for the Your listening card.
+    var stats: StatsStore?
     var open: (Place) -> Void = { _ in }
     /// Asks for a new playlist's name (the shell's prompt).
     var newPlaylist: () -> Void = {}
@@ -173,6 +175,14 @@ struct HomeScreen: View {
                         }
                     }
                     .buttonStyle(.plain)
+                }
+                if let stats, hub?.pairing != nil || stats.stats != nil {
+                    ListeningCard(store: stats, tint: library.tint) {
+                        open(.stats)
+                    }
+                    .task {
+                        stats.refresh(pairing: hub?.pairing, fresh: 300)
+                    }
                 }
                 if !shelf.keys.isEmpty {
                     VStack(alignment: .leading, spacing: 14) {
