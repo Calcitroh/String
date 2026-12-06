@@ -23,12 +23,14 @@ struct QueueScreen: View {
     private var upNext: [(destination: PlayQueue.Destination, song: Song)] {
         guard let player else {
             let album = library.album(now.song.albumKey)?.songs ?? []
-            return album.drop(while: { $0 != now.song.id }).dropFirst().enumerated().compactMap { index, id in
-                library.song(id).map { (.index(index), $0) }
+            return album.drop(while: { $0 != now.song.id }).dropFirst().enumerated().compactMap {
+                index, id -> (destination: PlayQueue.Destination, song: Song)? in
+                library.song(id).map { (destination: PlayQueue.Destination.index(index), song: $0) }
             }
         }
-        return player.queue?.upcoming(in: library, limit: Self.most).compactMap { entry in
-            library.song(entry.song).map { (entry.destination, $0) }
+        return player.queue?.upcoming(in: library, limit: Self.most).compactMap {
+            entry -> (destination: PlayQueue.Destination, song: Song)? in
+            library.song(entry.song).map { (destination: entry.destination, song: $0) }
         } ?? []
     }
 
