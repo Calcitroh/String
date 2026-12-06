@@ -10,6 +10,8 @@ use std::{
 /// What the snapshot is made of, copied out of the session so the server never locks it.
 pub struct Source {
     complete: bool,
+    pub(super) pc_name: Option<String>,
+    pub(super) profile: Option<String>,
     tint: &'static str,
     art: &'static str,
     songs: Vec<SongOut>,
@@ -32,6 +34,8 @@ struct SongOut {
     album: String,
     album_key: String,
     artist_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
     duration: f64,
     number: u32,
     disc: u32,
@@ -67,6 +71,10 @@ struct PlaylistOut {
 #[serde(rename_all = "camelCase")]
 struct Doc<'a> {
     api: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pc_name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<&'a str>,
     complete: bool,
     tint: &'a str,
     art: &'a str,
@@ -138,6 +146,9 @@ impl Source {
                 album: x.album.clone(),
                 album_key: x.album_key.clone(),
                 artist_key: x.artist_key.clone(),
+                revision: s.library.tracks.get(x.library_index)
+                    .filter(|t| t.size != 0 || t.mtime != 0)
+                    .map(|t| format!("{}-{}", t.size, t.mtime)),
                 duration: x.duration,
                 number: x.number,
                 disc: x.disc,
@@ -206,6 +217,8 @@ impl Source {
             .collect();
         Source {
             complete,
+            profile: None,
+            pc_name: None,
             tint: match s.setting("tint").as_str() {
                 Some("arc") => "arc",
                 Some("ember") => "ember",
@@ -229,8 +242,12 @@ impl Source {
 
 /// The document for `source`, with each song's Navidrome id from `navidrome` (keyed by String's song id).
 pub fn build(source: &Source, navidrome: &HashMap<String, String>) -> Built {
+    // Navidrome can store a Windows library root with forward slashes even when relative paths use backslashes.
+    let media: HashMap<_, _> = navidrome.iter().map(|(k, v)| (k.replace('/', r"\"), v.as_str())).collect();
     let doc = Doc {
         api: 1,
+        pc_name: source.pc_name.as_deref(),
+        profile: source.profile.as_deref(),
         complete: source.complete,
         tint: source.tint,
         art: source.art,
@@ -239,7 +256,7 @@ pub fn build(source: &Source, navidrome: &HashMap<String, String>) -> Built {
             .iter()
             .map(|song| SongDoc {
                 song,
-                navidrome: navidrome.get(&song.id).map(String::as_str),
+                navidrome: media.get(&song.id.replace('/', r"\")).copied(),
             })
             .collect(),
         albums: &source.albums,
@@ -401,6 +418,14 @@ mod tests {
     }
 
     #[test]
+    fn forward_slash_library_root_matches_the_scanned_windows_song() {
+        let ids = HashMap::from([(r"d:/music/a\b\01 one.flac".into(), "m1".into())]);
+        let snapshot = doc(&session(json!({})), &ids);
+        let one = snapshot["songs"].as_array().unwrap().iter().find(|song| song["id"] == ONE).unwrap();
+        assert_eq!(one["navidrome"], "m1");
+    }
+
+    #[test]
     fn tint_and_art_settings() {
         let d = doc(&session(json!({})), &none());
         assert_eq!(
@@ -421,6 +446,22 @@ mod tests {
             (d["api"].as_u64(), d["complete"].as_bool()),
             (Some(1), Some(true))
         );
+    }
+
+    #[test]
+    fn same_id_replacement_changes_the_revision_and_version() {
+        let mut s = session(json!({}));
+        let ids = HashMap::from([(ONE.to_string(), "media".to_string())]);
+        s.library.tracks[0].size = 100;
+        s.library.tracks[0].mtime = 20;
+        let before = build(&Source::from_session(&s, true), &ids);
+        s.library.tracks[0].mtime = 21;
+        let after = build(&Source::from_session(&s, true), &ids);
+        assert_ne!(before.version, after.version);
+        let doc: Value = serde_json::from_slice(&after.body).unwrap();
+        let song = doc["songs"].as_array().unwrap().iter().find(|s| s["id"] == ONE).unwrap();
+        assert_eq!(song["navidrome"], "media");
+        assert_eq!(song["revision"], "100-21");
     }
 
     #[test]

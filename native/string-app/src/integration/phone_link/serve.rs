@@ -80,6 +80,7 @@ pub struct Shared {
     built: Mutex<Option<(Arc<Source>, u64, Arc<Built>)>>,
     navidrome: Mutex<Option<Navidrome>>,
     db: PathBuf,
+    root: PathBuf,
     pub version: &'static str,
     log: Arc<ErrorLog>,
     logged: Mutex<HashSet<&'static str>>,
@@ -87,7 +88,7 @@ pub struct Shared {
     /// Whether String takes changes from phones (`set.phoneChanges`), set by `PhoneLink::tick`.
     pub writes: AtomicBool,
     /// Batches of changes handed to String's main loop, each with where its answer goes.
-    pub inbox: Mutex<Vec<(Batch, mpsc::Sender<Outcome>)>>,
+    pub inbox: Mutex<Vec<(String, Batch, mpsc::Sender<Outcome>)>>,
     /// How long a request waits for the main loop's answer.
     pub(crate) wait: Duration,
 }
@@ -95,6 +96,7 @@ pub struct Shared {
 impl Shared {
     pub fn new(phones: Phones, db: PathBuf, log: Arc<ErrorLog>, lyrics: string_lyrics::Lyrics) -> Shared {
         Shared {
+            root: phones.root().to_owned(),
             phones: Mutex::new(phones),
             source: Mutex::new(None),
             lyrics: PhoneLyrics::new(lyrics),
@@ -237,7 +239,8 @@ fn pair(req: &Req, shared: &Shared, now: i64) -> Reply {
             if let Some(ctx) = shared.ctx.lock().unwrap().as_ref() {
                 ctx.request_repaint();
             }
-            Reply::json(200, json!({ "token": token, "phone": phone }))
+            let profile = shared.phones.lock().unwrap().profile.clone();
+            Reply::json(200, json!({ "token": token, "phone": phone, "profile": profile }))
         }
         Err(e @ PairError::NotSaved(_)) => {
             shared.log_once("pair", &e);
@@ -254,9 +257,9 @@ fn changes(req: &Req, shared: &Shared, now: i64) -> Reply {
         .token
         .as_deref()
         .and_then(|t| shared.phones.lock().unwrap().authorize(t, now));
-    if known.is_none() {
+    let Some(phone) = known else {
         return Reply::error(401, "This phone isn't paired with String.");
-    }
+    };
     if req.body.len() > CHANGES_MAX {
         return Reply::empty(413);
     }
@@ -267,18 +270,53 @@ fn changes(req: &Req, shared: &Shared, now: i64) -> Reply {
         return Reply::json(200, json!({ "applied": 0, "waiting": true, "skipped": [] }));
     }
     let (tx, rx) = mpsc::channel();
-    shared.inbox.lock().unwrap().push((batch, tx));
+    let device = batch.device.clone();
+    let last = batch.changes.iter().map(|c| c.seq).max().unwrap_or(0);
+    shared.inbox.lock().unwrap().push((phone, batch, tx));
     if let Some(ctx) = shared.ctx.lock().unwrap().as_ref() {
         ctx.request_repaint();
     }
     match rx.recv_timeout(shared.wait) {
         Ok(out) => {
+            // The window schedules these writes independently. A busy writer or a refused save leaves
+            // the batch on the phone, including across a PC restart between the two replacements.
+            let applied = out.applied.min(last);
+            if !await_saved(&shared.root, &device, applied, shared.wait) {
+                return Reply::error(503, "String hasn't saved these changes yet.");
+            }
             let skipped: Vec<_> = out.skipped.iter().map(|(seq, why)| json!({ "seq": seq, "why": why })).collect();
-            Reply::json(200, json!({ "applied": out.applied, "waiting": false, "skipped": skipped }))
+            Reply::json(200, json!({ "applied": applied, "waiting": false, "skipped": skipped }))
         }
         // The batch stays in the inbox and is applied when String gets to it; the phone sends it again and is
         // told it was dealt with.
         Err(_) => Reply::error(503, "String is busy. The phone will try again."),
+    }
+}
+
+/// Check the two sequence marks on this request's worker. Ignore the rest of each document.
+fn await_saved(root: &std::path::Path, device: &str, seq: u64, wait: Duration) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Marks {
+        #[serde(default, rename = "phoneApplied")]
+        state: HashMap<String, u64>,
+        #[serde(default, rename = "phoneHeard")]
+        heard: HashMap<String, u64>,
+    }
+    let mut remaining = vec![(root.join("state.json"), true), (root.join("listening.json"), false)];
+    let start = Instant::now();
+    let mut delay = Duration::from_millis(40);
+    loop {
+        remaining.retain(|(path, state)| {
+            let mark = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Marks>(&bytes).ok());
+            !mark.is_some_and(|doc| {
+                let marks = if *state { doc.state } else { doc.heard };
+                marks.get(device).is_some_and(|n| *n >= seq)
+            })
+        });
+        if remaining.is_empty() || seq == 0 { return true; }
+        if start.elapsed() >= wait { return false; }
+        thread::sleep(delay.min(wait.saturating_sub(start.elapsed())));
+        delay = (delay * 2).min(Duration::from_secs(1));
     }
 }
 
@@ -304,7 +342,10 @@ impl Replies {
 pub(crate) fn drain(shared: &Shared, s: &mut Session, log: &ErrorLog) -> Replies {
     let batches = std::mem::take(&mut *shared.inbox.lock().unwrap());
     let mut replies = Vec::with_capacity(batches.len());
-    for (batch, answer) in batches {
+    for (phone, batch, answer) in batches {
+        if !shared.writes.load(Ordering::Relaxed) || !shared.phones.lock().unwrap().contains(&phone) {
+            continue;
+        }
         let out = super::changes::apply(s, &batch);
         for (seq, why) in &out.skipped {
             log.write("phone link", format!("A change from a phone (number {seq}) was skipped: {why}"));
@@ -594,12 +635,30 @@ mod tests {
         let log = ErrorLog::new(dir);
         let start = Instant::now();
         while !asking.is_finished() {
-            drain(sh, s, &log).send();
+            let replies = drain(sh, s, &log);
+            if !replies.is_empty() { save_documents(dir, s); }
+            replies.send();
             assert!(start.elapsed() < Duration::from_secs(10), "no answer");
             thread::sleep(Duration::from_millis(5));
         }
         asking.join().unwrap()
     }
+    fn save_documents(dir: &Path, s: &Session) {
+        std::fs::write(dir.join("state.json"), serde_json::to_vec(&s.state).unwrap()).unwrap();
+        std::fs::write(dir.join("listening.json"), serde_json::to_vec(&s.listening).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_partial_save_does_not_acknowledge_the_batch() {
+        let dir = tempdir().unwrap();
+        let file = |name: &str, body: &str| std::fs::write(dir.path().join(name), body).unwrap();
+        file("state.json", r#"{"phoneApplied":{"device":2}}"#);
+        file("listening.json", r#"{"phoneHeard":{"device":1}}"#);
+        assert!(!await_saved(dir.path(), "device", 2, Duration::ZERO));
+        file("listening.json", r#"{"phoneHeard":{"device":2}}"#);
+        assert!(await_saved(dir.path(), "device", 2, Duration::ZERO));
+    }
+
     fn reply_json(reply: &Reply) -> Value {
         serde_json::from_slice(&reply.body).unwrap()
     }
@@ -728,7 +787,9 @@ mod tests {
         let log = ErrorLog::new(dir.path());
         let start = Instant::now();
         while !asking.is_finished() {
-            drain(&sh, &mut s, &log).send();
+            let replies = drain(&sh, &mut s, &log);
+            if !replies.is_empty() { save_documents(dir.path(), &s); }
+            replies.send();
             assert!(start.elapsed() < Duration::from_secs(15), "no answer");
             thread::sleep(Duration::from_millis(5));
         }
