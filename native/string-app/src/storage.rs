@@ -44,16 +44,24 @@ struct Batch {
     state: Option<State>,
     listening: Option<Listening>,
     library: Option<Library>,
+    /// Playlist pictures to delete once `state` is saved.
+    pics: Vec<String>,
 }
 impl Batch {
     fn take(s: &mut Session) -> Self {
         if s.state_dirty {
             s.remember_saved_song_files();
         }
+        let pics = if s.state_dirty {
+            std::mem::take(&mut s.pics_to_forget)
+        } else {
+            vec![]
+        };
         Self {
             state: std::mem::take(&mut s.state_dirty).then(|| s.state.clone()),
             listening: std::mem::take(&mut s.listening_dirty).then(|| s.listening.clone()),
             library: std::mem::take(&mut s.library_dirty).then(|| s.library.clone()),
+            pics,
         }
     }
 }
@@ -70,6 +78,8 @@ pub struct Receipt {
     files: [Write; 3],
     backup_errors: Vec<String>,
     pending: bool,
+    /// Playlist pictures still to delete: state.json wasn't saved.
+    pics: Vec<String>,
 }
 impl Receipt {
     pub fn failed(&self) -> bool {
@@ -158,6 +168,7 @@ impl Storage {
         for msg in &receipt.backup_errors {
             self.feedback.backup(msg.clone());
         }
+        s.pics_to_forget.extend(receipt.pics.iter().cloned());
         for (file, (result, dirty)) in receipt.files.iter().zip(Self::dirty(s)).enumerate() {
             match result {
                 Write::Skipped => {}
@@ -227,6 +238,16 @@ impl Storage {
                 write(b.listening, &mut profile.listening, &mut r.backup_errors),
                 write(b.library, &mut profile.library, &mut r.backup_errors),
             ];
+            if matches!(r.files[0], Write::Saved) {
+                // state.json on disk no longer names them (unless a playlist took one back meanwhile).
+                for pic in &b.pics {
+                    if !crate::playlist_art::used(&profile.state.value.fields, pic) {
+                        crate::playlist_art::forget(pic);
+                    }
+                }
+            } else {
+                r.pics = b.pics;
+            }
             let _ = tx.send(r);
         });
         rx
@@ -438,6 +459,38 @@ mod tests {
             drop(s);
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn an_old_playlist_picture_goes_only_once_state_json_without_it_is_saved() {
+        let _turn = crate::playlist_art::TEST_TURN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let folder = folder(dir.path(), true);
+        crate::playlist_art::set_root(dir.path());
+        let pics = dir.path().join(crate::playlist_art::FOLDER);
+        fs::create_dir_all(&pics).unwrap();
+        let pic = pics.join("p-0000abcd.jpg");
+        fs::write(&pic, b"picture").unwrap();
+        let (mut store, mut session) = Storage::open(&folder, &Context::default()).unwrap();
+        session.set_field(
+            "playlists",
+            serde_json::json!([{"id": "p", "name": "P", "items": [], "pic": "p-0000abcd.jpg"}]),
+        );
+        assert!(!store.flush(&mut session).failed());
+        session.playlist_set_pic("p", None);
+        // The save is refused: the saved state.json still names the picture, so it stays.
+        let lock = dir.path().join(".state.lock");
+        let _ = fs::remove_file(&lock); // left by the first save
+        fs::create_dir(&lock).unwrap();
+        assert!(store.flush(&mut session).failed());
+        assert!(pic.exists());
+        assert_eq!(session.pics_to_forget, ["p-0000abcd.jpg"]);
+        fs::remove_dir(&lock).unwrap();
+        assert!(!store.flush(&mut session).failed());
+        assert!(!pic.exists());
+        assert!(session.pics_to_forget.is_empty());
     }
 
     #[test]

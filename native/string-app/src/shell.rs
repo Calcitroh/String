@@ -232,7 +232,7 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
         );
         ui::logo_disc::paint(ui.ctx(), &p, c, radius, v.viz.spin(), t.ink(0.35));
         if v.viz.turning() {
-            ui.ctx().request_repaint();
+            ui::next_frame(ui.ctx());
         }
     }
     if brand.name {

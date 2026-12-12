@@ -160,7 +160,9 @@ pub struct Models {
     pub catalog: Catalog,
     pub songs: Ids,
     pub liked: Ids,
+    /// In the order the sidebar shows them: outside any category first, then category by category.
     pub playlists: Vec<Playlist>,
+    pub playlist_cats: Vec<crate::playlist_tree::Cat>,
     pub duration: f64,
     pub recent_songs: Vec<String>,
     pub album_info: HashMap<String, AlbumInfo>,
@@ -236,6 +238,10 @@ pub struct Playlist {
     pub id: String,
     pub name: String,
     pub ids: Ids,
+    /// Its category's place in `Models::playlist_cats`.
+    pub cat: Option<usize>,
+    /// The picture chosen for it, when it has one (`playlist_art`).
+    pub pic: Option<Arc<CoverSource>>,
 }
 fn make(t: &Track, state: &State, library_index: usize) -> Song {
     let id = t.id();
@@ -736,27 +742,48 @@ impl Models {
                     .unwrap_or(0),
             )
         });
-        self.playlists = state
+        let cats = crate::playlist_tree::cats(&state.fields);
+        let mut lists: Vec<(usize, Playlist)> = state
             .fields
             .get("playlists")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(|p| {
-                Some(Playlist {
-                    id: p["id"].as_str()?.into(),
-                    name: p["name"].as_str()?.into(),
-                    ids: p["items"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|v| v.as_str().or(v["id"].as_str()))
-                        .filter(|id| self.by_id.contains_key(*id))
-                        .map(str::to_owned)
-                        .collect(),
-                })
+                let id: String = p["id"].as_str()?.into();
+                let rank = crate::playlist_tree::rank(&cats, p);
+                let pic = p["pic"]
+                    .as_str()
+                    .and_then(crate::playlist_art::path)
+                    .map(|file| {
+                        Arc::new(CoverSource {
+                            file: file.to_string_lossy().into_owned(),
+                            seed: format!("pl:{id}"),
+                            ..Default::default()
+                        })
+                    });
+                Some((
+                    rank,
+                    Playlist {
+                        name: p["name"].as_str()?.into(),
+                        ids: p["items"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|v| v.as_str().or(v["id"].as_str()))
+                            .filter(|id| self.by_id.contains_key(*id))
+                            .map(str::to_owned)
+                            .collect(),
+                        cat: rank.checked_sub(1),
+                        pic,
+                        id,
+                    },
+                ))
             })
             .collect();
+        lists.sort_by_key(|(rank, _)| *rank);
+        self.playlists = lists.into_iter().map(|(_, p)| p).collect();
+        self.playlist_cats = cats;
     }
     pub fn search(&self, q: &str) -> Ids {
         let q = norm(q);

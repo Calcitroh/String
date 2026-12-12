@@ -112,7 +112,7 @@ fn endless_loop(p: &Painter, r: Rect, tint: Tint) {
         return;
     }
     let ctx = p.ctx();
-    ctx.request_repaint();
+    crate::ui::next_frame(ctx);
     // A lemniscate is four times as wide as it is tall at its fullest, near enough: fit it to the space.
     let a = (r.width() / 2.).min(r.height() * 1.41);
     let at = |th: f32| {

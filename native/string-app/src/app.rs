@@ -22,6 +22,12 @@ use std::{
 };
 use string_audio::{BANDS, Player, Spectrum};
 const ADD_CLOSE_WAIT: Duration = Duration::from_secs(1);
+/// How long closing waits for a playlist picture just chosen, still being read, to reach its playlist.
+const PICTURE_CLOSE_WAIT: Duration = Duration::from_secs(10);
+/// Closing waits (from `deadline`, `ADD_CLOSE_WAIT` after the first close) for a playlist picture just chosen.
+fn picture_unfinished(deadline: Instant, now: Instant) -> bool {
+    crate::playlist_art::chosen() && now + ADD_CLOSE_WAIT < deadline + PICTURE_CLOSE_WAIT
+}
 /// Whether an add String has taken isn't finished: a drop still being sorted, or paths being checked. The sorter
 /// queues a drop's songs before it stops counting the drop, so asking it first never misses songs passing between.
 fn add_unfinished(sorting: impl FnOnce() -> bool, checking: impl FnOnce() -> bool) -> bool {
@@ -67,6 +73,42 @@ fn draws_window(minimized: bool, smoke: bool) -> bool {
     !minimized || smoke
 }
 
+/// Whether other windows hide all of String's window, so what moves is drawn four times a second instead of at
+/// every screen refresh (`ui::next_frame`). Windows is asked at most every `ui::HIDDEN_FRAME`. The window has the
+/// keyboard or the pointer: it shows, without asking. Minimised has its own way (`draws_window`), and the self-test
+/// draws off-screen on purpose.
+struct Cover {
+    hidden: bool,
+    next_look: Instant,
+}
+
+impl Cover {
+    fn new(now: Instant) -> Cover {
+        Cover {
+            hidden: false,
+            next_look: now,
+        }
+    }
+
+    fn update(
+        &mut self,
+        in_use: bool,
+        skip: bool,
+        now: Instant,
+        look: impl FnOnce() -> bool,
+    ) -> bool {
+        if skip || in_use {
+            // losing the keyboard or the pointer is looked at straight away
+            self.hidden = false;
+            self.next_look = now;
+        } else if now >= self.next_look {
+            self.hidden = look();
+            self.next_look = now + ui::HIDDEN_FRAME;
+        }
+        self.hidden
+    }
+}
+
 fn advance_hidden(viz: &mut Viz, playing: bool, elapsed: Duration) {
     // Advance the usual decay once on restore. Six seconds covers even the record's
     // full-speed coast to rest, so a long absence costs a bounded number of steps.
@@ -93,6 +135,7 @@ pub struct App {
     /// Finish accepted adds and pending moves to the Recycle Bin before closing.
     close_work_deadline: Option<Instant>,
     minimized: bool,
+    cover: Cover,
     last: Instant,
     close_reason: String,
     transport_until: Instant,
@@ -137,6 +180,7 @@ impl App {
             closing: false,
             close_work_deadline: None,
             minimized: false,
+            cover: Cover::new(now),
             last: now,
             close_reason: String::new(),
             transport_until: now,
@@ -290,6 +334,7 @@ impl eframe::App for App {
             // plays and playlist places before the last save
             if crate::screens::dupes::recycling()
                 || (self.runtime.is_some() && self.adding() && now < deadline)
+                || picture_unfinished(deadline, now)
             {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 ctx.request_repaint_after(Duration::from_millis(50));
@@ -309,6 +354,14 @@ impl eframe::App for App {
             .winit_window()
             .and_then(|w| w.is_minimized())
             .unwrap_or(false);
+        let in_use = ctx.input(|i| i.focused || i.pointer.has_pointer());
+        let platform = &self.platform;
+        ui::set_hidden(self.cover.update(
+            in_use,
+            self.minimized || self.smoke.is_some(),
+            Instant::now(),
+            || platform.hidden_by_others(),
+        ));
         self.platform.open_dialogs();
         let Some(rt) = &mut self.runtime else {
             self.platform.commands(ctx, None);
@@ -350,6 +403,7 @@ impl eframe::App for App {
             self.views.drops.poll(&mut s, &mut self.views.toast);
             self.adds
                 .poll(&mut s, &mut self.scan, &mut self.views.toast);
+            crate::playlist_art::poll(&mut s, &mut self.views.toast);
         }
         let recycling = crate::screens::dupes::recycling();
         if recycling {
@@ -375,7 +429,11 @@ impl eframe::App for App {
         }
         if let Some(deadline) = self.close_work_deadline {
             let adding = add_unfinished(|| self.views.drops.sorting(), || self.adds.pending());
-            if crate::screens::dupes::recycling() || (adding && Instant::now() < deadline) {
+            let now = Instant::now();
+            if crate::screens::dupes::recycling()
+                || (adding && now < deadline)
+                || picture_unfinished(deadline, now)
+            {
                 ctx.request_repaint_after(Duration::from_millis(50));
             } else {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -517,9 +575,11 @@ impl eframe::App for App {
         let dt = now.duration_since(self.last).as_secs_f32().min(0.1);
         self.last = now;
         let bounds = ui.max_rect();
+        // Hidden behind other windows, the bars and the ring aren't seen: the sound needn't be measured for them.
+        let shown = !self.cover.hidden;
         let needs_feed = |s: &playback::Session, views: &Views| {
             needs_spectrum(
-                st.playing,
+                st.playing && shown,
                 views.overlay.is_some() && s.current().is_some(),
                 s.setting("viz").as_bool().unwrap_or(true),
                 bounds,
@@ -582,7 +642,8 @@ impl eframe::App for App {
         match result {
             Some(Err(e)) => self.finish(&ctx, Some(e)),
             Some(Ok(true)) => self.finish(&ctx, None),
-            _ if animate || self.smoke.is_some() => ctx.request_repaint(),
+            _ if self.smoke.is_some() => ctx.request_repaint(),
+            _ if animate => ui::next_frame(&ctx),
             _ if now < self.transport_until => ctx.request_repaint_after(Duration::from_millis(16)),
             _ => {}
         }
@@ -632,6 +693,36 @@ mod spectrum_tests {
         advance_hidden(&mut viz, false, Duration::from_secs(60));
         assert!(!viz.settling());
     }
+
+    #[test]
+    fn covered_is_asked_at_most_every_hidden_frame_and_use_wins_at_once() {
+        let t0 = Instant::now();
+        let mut cover = Cover::new(t0);
+        let asked = std::cell::Cell::new(0);
+        let look = |answer: bool| {
+            let asked = &asked;
+            move || {
+                asked.set(asked.get() + 1);
+                answer
+            }
+        };
+        assert!(cover.update(false, false, t0, look(true)));
+        // within the wait, the last answer stands
+        assert!(cover.update(false, false, t0 + ui::HIDDEN_FRAME / 2, look(false)));
+        assert_eq!(asked.get(), 1);
+        assert!(!cover.update(false, false, t0 + ui::HIDDEN_FRAME, look(false)));
+        assert_eq!(asked.get(), 2);
+        // the keyboard or the pointer in the window: showing, without asking, and the next pass asks again
+        let t1 = t0 + ui::HIDDEN_FRAME * 2;
+        assert!(cover.update(false, false, t1, look(true)));
+        assert!(!cover.update(true, false, t1, look(true)));
+        assert_eq!(asked.get(), 3);
+        assert!(cover.update(false, false, t1, look(true)));
+        assert_eq!(asked.get(), 4);
+        // minimised or the self-test: never "covered"
+        assert!(!cover.update(false, true, t1 + ui::HIDDEN_FRAME * 9, look(true)));
+        assert_eq!(asked.get(), 4);
+    }
 }
 
 #[cfg(test)]
@@ -675,6 +766,7 @@ mod add_close_tests {
             closing: false,
             close_work_deadline: None,
             minimized: false,
+            cover: Cover::new(now),
             last: now,
             close_reason: String::new(),
             transport_until: now,

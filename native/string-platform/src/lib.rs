@@ -21,6 +21,7 @@ use std::num::NonZeroIsize;
 use windows::Win32::Foundation::HWND;
 
 mod com;
+pub mod covered;
 pub mod errors_log;
 pub mod files;
 mod glyphs;

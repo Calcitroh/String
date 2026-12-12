@@ -1,8 +1,10 @@
-//! The sidebar's playlists: the + button, the helpers' buttons left of it, each playlist with its cover, and songs
-//! dropped onto one.
+//! The sidebar's playlists: the new category and + buttons, the helpers' buttons left of them, the categories with
+//! their playlists (each with its cover), songs dropped onto a playlist, and playlists and categories dragged to a
+//! new place.
 use crate::{
     integration::helpers::Started,
-    model::{CoverSource, Ids, Models},
+    model::{CoverSource, Ids, Models, Playlist},
+    playlist_tree::{self, Cat, Line, Spot},
     route::Route,
     theme::*,
     ui::{
@@ -12,7 +14,7 @@ use crate::{
     },
     view::View,
 };
-use egui::{Align2, Color32, Painter, Rect, Sense, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, Painter, Rangef, Rect, Sense, StrokeKind, Ui, Vec2, pos2, vec2};
 use serde_json::json;
 use std::{
     collections::HashSet,
@@ -48,10 +50,23 @@ pub fn cover_picks(m: &Models, ids: &[String]) -> Vec<Arc<CoverSource>> {
     }
     out
 }
-/// A playlist's cover: four covers in a square, one when it has fewer, a drawn one when it has none.
-pub fn mosaic(p: &Painter, r: Rect, v: &mut View<'_>, ids: &[String], seed: &str, size: Size) {
-    let picks = cover_picks(&v.s.models, ids);
+/// A playlist's cover: its own picture when it has one, else four covers in a square, one when it has fewer, a
+/// drawn one when it has none.
+pub fn mosaic(
+    p: &Painter,
+    r: Rect,
+    v: &mut View<'_>,
+    ids: &[String],
+    pic: Option<Arc<CoverSource>>,
+    seed: &str,
+    size: Size,
+) {
     let tint = v.mono.then_some(v.tint);
+    if let Some(pic) = pic {
+        ui::sleeve(p, r, v.covers.get(&pic, size, tint));
+        return;
+    }
+    let picks = cover_picks(&v.s.models, ids);
     if picks.len() < 4 {
         let source = picks.into_iter().next().unwrap_or_else(|| {
             Arc::new(CoverSource {
@@ -90,8 +105,8 @@ fn fade_right(p: &Painter, r: Rect, color: Color32) {
     mesh.add_triangle(0, 2, 3);
     p.add(mesh);
 }
-/// The helper programs' small round buttons, left of `+`: as many as fit before the heading, the rest in a menu under
-/// "more". A helper String started that still runs shows lit.
+/// The helper programs' small round buttons, left of the new category and `+` buttons: as many as fit before the
+/// heading, the rest in a menu under "more". A helper String started that still runs shows lit.
 fn helper_buttons(ui: &mut Ui, v: &mut View<'_>, r: Rect, cy: f32, hi: Tint) {
     v.platform.helpers_focus(ui.input(|i| i.focused));
     let h = &v.platform.helpers;
@@ -114,7 +129,7 @@ fn helper_buttons(ui: &mut Ui, v: &mut View<'_>, r: Rect, cy: f32, hi: Tint) {
         return;
     }
     const STEP: f32 = 28.;
-    let plus = r.right() - 48.;
+    let plus = r.right() - 76.;
     let slots = (((plus - (r.left() + 100.)) / STEP).floor() as usize).max(1);
     let (shown, more) = if helpers.len() > slots {
         (slots - 1, true)
@@ -181,6 +196,135 @@ fn start_helper(v: &mut View<'_>, id: &str) {
         }
     }
 }
+/// What's held while a playlist or a category is dragged to a new place in the sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Held {
+    Playlist(String),
+    Cat(String),
+}
+/// Where the held one would go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Landing {
+    Playlist(Spot),
+    /// Before this category (`None`: last).
+    Cat(Option<String>),
+}
+/// How the sidebar shows where it would go: a line at this height, or this line of the list lit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mark {
+    At(f32),
+    Lit(usize),
+}
+/// Where a held playlist or category lands with the pointer at height `y`, given where each line of the list is.
+fn land(
+    lines: &[(Rangef, Line)],
+    playlists: &[Playlist],
+    cats: &[Cat],
+    held: &Held,
+    y: f32,
+) -> Option<(Landing, Mark)> {
+    let (last_span, _) = lines.last()?;
+    let past = y >= last_span.max;
+    let cat_id = |c: Option<usize>| c.and_then(|c| cats.get(c)).map(|c| c.id.clone());
+    match held {
+        Held::Playlist(_) => {
+            if past {
+                // Below everything: last in the last group.
+                let spot = Spot {
+                    cat: cat_id(cats.len().checked_sub(1)),
+                    before: None,
+                };
+                return Some((Landing::Playlist(spot), Mark::At(last_span.max)));
+            }
+            let k = lines.iter().position(|(span, _)| y < span.max)?;
+            let (span, line) = &lines[k];
+            match *line {
+                Line::Playlist(i) => {
+                    let p = playlists.get(i)?;
+                    let cat = cat_id(p.cat);
+                    if y < span.center() {
+                        let before = Some(p.id.clone());
+                        Some((Landing::Playlist(Spot { cat, before }), Mark::At(span.min)))
+                    } else {
+                        let before = playlists
+                            .get(i + 1)
+                            .filter(|q| q.cat == p.cat)
+                            .map(|q| q.id.clone());
+                        Some((Landing::Playlist(Spot { cat, before }), Mark::At(span.max)))
+                    }
+                }
+                Line::Cat(c) if y < span.min + span.span() * 0.3 => {
+                    // On the heading's top edge: last in the group above it.
+                    let spot = Spot {
+                        cat: cat_id(c.checked_sub(1)),
+                        before: None,
+                    };
+                    Some((Landing::Playlist(spot), Mark::At(span.min)))
+                }
+                Line::Cat(c) => {
+                    let first = playlists
+                        .iter()
+                        .find(|q| q.cat == Some(c))
+                        .map(|q| q.id.clone());
+                    let spot = Spot {
+                        cat: cat_id(Some(c)),
+                        before: first,
+                    };
+                    Some((Landing::Playlist(spot), Mark::Lit(k)))
+                }
+                Line::Empty(c) => {
+                    let spot = Spot {
+                        cat: cat_id(Some(c)),
+                        before: None,
+                    };
+                    Some((Landing::Playlist(spot), Mark::Lit(k)))
+                }
+            }
+        }
+        Held::Cat(_) => {
+            // Each category's part of the list: its heading down to the next heading.
+            let heads: Vec<(f32, usize)> = lines
+                .iter()
+                .filter_map(|(span, l)| match l {
+                    Line::Cat(c) => Some((span.min, *c)),
+                    _ => None,
+                })
+                .collect();
+            let &(first_top, first) = heads.first()?;
+            if y < first_top {
+                return Some((Landing::Cat(cat_id(Some(first))), Mark::At(first_top)));
+            }
+            for (j, &(top, c)) in heads.iter().enumerate() {
+                let next = heads.get(j + 1);
+                let bottom = next.map_or(last_span.max, |h| h.0);
+                if y < bottom || next.is_none() {
+                    return Some(if y < (top + bottom) / 2. {
+                        (Landing::Cat(cat_id(Some(c))), Mark::At(top))
+                    } else {
+                        (
+                            Landing::Cat(next.and_then(|h| cat_id(Some(h.1)))),
+                            Mark::At(bottom),
+                        )
+                    });
+                }
+            }
+            None
+        }
+    }
+}
+pub(crate) const PLAYLIST_H: f32 = 46.;
+pub(crate) const CAT_H: f32 = 30.;
+/// A category's fold mark: pointing down while open, right while folded.
+fn chevron(p: &Painter, c: egui::Pos2, open: bool, color: Color32) {
+    let (a, b, d) = if open {
+        (vec2(-3.5, -1.8), vec2(3.5, -1.8), vec2(0., 2.2))
+    } else {
+        (vec2(-1.8, -3.5), vec2(-1.8, 3.5), vec2(2.2, 0.))
+    };
+    let stroke = (1.4, color);
+    p.line_segment([c + a, c + d], stroke);
+    p.line_segment([c + d, c + b], stroke);
+}
 /// `r` runs from the "Playlists" heading down to the sidebar's foot.
 pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
     // The sidebar paints before the source list. Let the release frame rebind its
@@ -219,6 +363,18 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
     helper_buttons(ui, v, r, cy, hi);
     if ui::icon_btn(
         ui,
+        area(r.right() - 76., cy - 13., 26., 26.),
+        "folder",
+        "New category",
+        false,
+        hi,
+    )
+    .clicked()
+    {
+        menus::new_category(v, None);
+    }
+    if ui::icon_btn(
+        ui,
         area(r.right() - 48., cy - 13., 26., 26.),
         "plus",
         "New playlist",
@@ -235,7 +391,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
     );
     let mut list = ui::child(ui, body, "playlists");
     list.spacing_mut().item_spacing = Vec2::ZERO;
-    if v.s.models.playlists.is_empty() {
+    if v.s.models.playlists.is_empty() && v.s.models.playlist_cats.is_empty() {
         let mut note = ui::child(&mut list, body.shrink2(vec2(12., 6.)), "note");
         note.add(
             egui::Label::new(
@@ -246,127 +402,350 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
         return;
     }
     // How many entries each playlist really holds, songs no longer in the library included.
-    let counts: Vec<(String, String, usize)> =
+    let counts: Vec<usize> =
         v.s.models
             .playlists
             .iter()
             .map(|pl| {
-                let n =
-                    v.s.field("playlists")
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .find(|p| p["id"] == pl.id.as_str())
-                        .and_then(|p| p["items"].as_array())
-                        .map_or(pl.ids.len(), Vec::len);
-                (pl.id.clone(), pl.name.clone(), n)
+                v.s.field("playlists")
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|p| p["id"] == pl.id.as_str())
+                    .and_then(|p| p["items"].as_array())
+                    .map_or(pl.ids.len(), Vec::len)
             })
             .collect();
     let from = v.s.state.queue.context(None);
     let playing = (v.s.current().is_some() && from["kind"] == "pl")
         .then(|| from["key"].as_str().unwrap_or("").to_owned());
+    let open = match &v.views.history.current {
+        Route::Playlist(k) => Some(k.clone()),
+        _ => None,
+    };
+    let keep: Vec<&str> = [open.as_deref(), playing.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let lines = playlist_tree::lines(&v.s.models.playlists, &v.s.models.playlist_cats, &keep);
     let demo = DEMO.lock().unwrap().clone();
+    let ctx = ui.ctx().clone();
+    let held = egui::DragAndDrop::payload::<Held>(&ctx).map(|h| (*h).clone());
+    let pointer = ctx.pointer_latest_pos();
     let time = ui.input(|i| i.time);
     let mut go = None;
     let mut menu = None;
     let mut dropped = None;
+    let mut fold = None;
+    let mut add_in = None;
+    let mut landing = None;
     egui::ScrollArea::vertical()
+        .id_salt("side playlists")
         .auto_shrink([false, false])
         .show(&mut list, |ui| {
             let w = ui.available_width();
-            for (i, (id, name, count)) in counts.iter().enumerate() {
-                let (row, res) = ui.allocate_exact_size(vec2(w, 46.), Sense::click());
-                ui.add_space(1.);
+            let mut placed: Vec<(Rangef, Line)> = Vec::with_capacity(lines.len());
+            let mut rows: Vec<Rect> = Vec::with_capacity(lines.len());
+            for line in &lines {
+                let h = match line {
+                    Line::Playlist(_) => PLAYLIST_H,
+                    Line::Cat(_) | Line::Empty(_) => CAT_H,
+                };
+                let sense = match line {
+                    Line::Empty(_) => Sense::hover(),
+                    _ => Sense::click_and_drag(),
+                };
+                let (row, res) = ui.allocate_exact_size(vec2(w, h), sense);
+                if matches!(line, Line::Playlist(_)) {
+                    ui.add_space(1.);
+                }
+                placed.push((row.y_range(), line.clone()));
+                rows.push(row);
                 if !ui.is_rect_visible(row) {
                     continue;
                 }
-                res.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, name.as_str())
-                });
                 let p = ui.painter().clone();
-                let on = matches!(&v.views.history.current, Route::Playlist(k) if k == id);
-                let held = demo.as_ref().filter(|d| &d.0 == id).map(|d| d.1.clone());
-                let drop = res.dnd_hover_payload::<Ids>().is_some() || held.is_some();
-                if drop {
-                    p.rect(row, 0, hi.ink(0.14), (1., hi.ink(0.6)), StrokeKind::Inside);
-                } else if on {
-                    fade_right(&p, row, hi.ink(0.12));
-                    p.vline(row.left() + 1., row.y_range().shrink(9.), (2., hi.ink(1.)));
-                } else if res.hovered() {
-                    p.rect_filled(row, 0, Color32::from_white_alpha(9));
-                }
-                let ids = v.s.models.playlists[i].ids.clone();
-                let cover = area(row.left() + 12., row.center().y - 16., 32., 32.);
-                mosaic(
-                    &p,
-                    cover,
-                    v,
-                    &ids,
-                    &format!("pl:{id}"),
-                    v.covers.row_size(cover.width()),
-                );
-                let x = row.left() + 54.;
-                let live = playing.as_deref() == Some(id.as_str());
-                let end = row.right() - if live { 34. } else { 8. };
-                ui::label(
-                    &p,
-                    area(x, row.top() + 7., end - x, 18.),
-                    name,
-                    "UI",
-                    13.,
-                    if drop || res.hovered() {
-                        pal().text
-                    } else if on {
-                        hi.ink(1.)
-                    } else {
-                        pal().muted
-                    },
-                );
-                ui::label(
-                    &p,
-                    area(x, row.top() + 25., end - x, 14.),
-                    &menus::plural(*count, "song"),
-                    "Mono",
-                    10.5,
-                    pal().faint,
-                );
-                if live {
-                    menus::eq_bars(
-                        &p,
-                        area(row.right() - 32., row.center().y - 10., 22., 20.),
-                        v.st.playing,
-                        time,
-                        hi,
-                    );
-                }
-                if let Some(ids) = held {
-                    menus::ghost(
-                        ui.ctx(),
-                        pos2(row.right() - 60., row.center().y - 6.),
-                        menus::drag_text(&v.s.models, &ids),
-                        hi,
-                    );
-                }
-                if res.clicked() {
-                    go = Some(id.clone());
-                }
-                if res.secondary_clicked() {
-                    menu = Some((
-                        id.clone(),
-                        res.interact_pointer_pos().unwrap_or(row.center()),
-                    ));
-                }
-                if let Some(ids) = res.dnd_release_payload::<Ids>() {
-                    dropped = Some((id.clone(), (*ids).clone()));
+                match *line {
+                    Line::Playlist(i) => {
+                        let pl = &v.s.models.playlists[i];
+                        let (id, name) = (pl.id.clone(), pl.name.clone());
+                        res.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, name.as_str())
+                        });
+                        let on = open.as_deref() == Some(id.as_str());
+                        let lifted = held.as_ref() == Some(&Held::Playlist(id.clone()));
+                        let held_songs = demo.as_ref().filter(|d| d.0 == id).map(|d| d.1.clone());
+                        let drop = res.dnd_hover_payload::<Ids>().is_some() || held_songs.is_some();
+                        let hover = res.hovered() && held.is_none();
+                        if drop {
+                            p.rect(row, 0, hi.ink(0.14), (1., hi.ink(0.6)), StrokeKind::Inside);
+                        } else if on {
+                            fade_right(&p, row, hi.ink(0.12));
+                            p.vline(row.left() + 1., row.y_range().shrink(9.), (2., hi.ink(1.)));
+                        } else if hover {
+                            p.rect_filled(row, 0, Color32::from_white_alpha(9));
+                        }
+                        let mut p = p;
+                        if lifted {
+                            p.multiply_opacity(0.35);
+                        }
+                        let ids = pl.ids.clone();
+                        let pic = pl.pic.clone();
+                        let cover = area(row.left() + 12., row.center().y - 16., 32., 32.);
+                        mosaic(
+                            &p,
+                            cover,
+                            v,
+                            &ids,
+                            pic,
+                            &format!("pl:{id}"),
+                            v.covers.row_size(cover.width()),
+                        );
+                        let x = row.left() + 54.;
+                        let live = playing.as_deref() == Some(id.as_str());
+                        let end = row.right() - if live { 34. } else { 8. };
+                        ui::label(
+                            &p,
+                            area(x, row.top() + 7., end - x, 18.),
+                            &name,
+                            "UI",
+                            13.,
+                            if drop || hover {
+                                pal().text
+                            } else if on {
+                                hi.ink(1.)
+                            } else {
+                                pal().muted
+                            },
+                        );
+                        ui::label(
+                            &p,
+                            area(x, row.top() + 25., end - x, 14.),
+                            &menus::plural(counts[i], "song"),
+                            "Mono",
+                            10.5,
+                            pal().faint,
+                        );
+                        if live {
+                            menus::eq_bars(
+                                &p,
+                                area(row.right() - 32., row.center().y - 10., 22., 20.),
+                                v.st.playing,
+                                time,
+                                hi,
+                            );
+                        }
+                        if let Some(ids) = held_songs {
+                            menus::ghost(
+                                ui.ctx(),
+                                pos2(row.right() - 60., row.center().y - 6.),
+                                menus::drag_text(&v.s.models, &ids),
+                                hi,
+                            );
+                        }
+                        if res.drag_started() {
+                            res.dnd_set_drag_payload(Held::Playlist(id.clone()));
+                        }
+                        if res.clicked() {
+                            go = Some(id.clone());
+                        }
+                        if res.secondary_clicked() {
+                            menu = Some((
+                                json!({"kind":"pl","key":id}),
+                                res.interact_pointer_pos().unwrap_or(row.center()),
+                            ));
+                        }
+                        if let Some(ids) = res.dnd_release_payload::<Ids>() {
+                            dropped = Some((id.clone(), (*ids).clone()));
+                        }
+                    }
+                    Line::Cat(c) => {
+                        let cat = &v.s.models.playlist_cats[c];
+                        let (id, name, closed) =
+                            (cat.id.clone(), menus::shown_cat_name(&cat.name), cat.closed);
+                        res.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, name.as_str())
+                        });
+                        let lifted = held.as_ref() == Some(&Held::Cat(id.clone()));
+                        let hover = ui.rect_contains_pointer(row) && held.is_none();
+                        let mut p = p;
+                        if lifted {
+                            p.multiply_opacity(0.35);
+                        }
+                        let ink = if hover { pal().text } else { pal().faint };
+                        chevron(
+                            &p,
+                            pos2(row.left() + 17., row.center().y + 1.),
+                            !closed,
+                            ink,
+                        );
+                        let mine =
+                            v.s.models
+                                .playlists
+                                .iter()
+                                .filter(|q| q.cat == Some(c))
+                                .count();
+                        let right = row.right() - if hover { 36. } else { 10. };
+                        let label = caps(
+                            &p.with_clip_rect(Rect::from_min_max(
+                                pos2(row.left(), row.top()),
+                                pos2(right - if closed { 24. } else { 0. }, row.bottom()),
+                            )),
+                            pos2(row.left() + 28., row.center().y + 1.),
+                            Align2::LEFT_CENTER,
+                            &name,
+                            "HUD",
+                            10.,
+                            0.16,
+                            ink,
+                        );
+                        let _ = label;
+                        if closed && mine > 0 {
+                            p.text(
+                                pos2(right, row.center().y + 1.),
+                                Align2::RIGHT_CENTER,
+                                mine.to_string(),
+                                font("Mono", 10.),
+                                pal().faint,
+                            );
+                        }
+                        let mut on_plus = false;
+                        if hover {
+                            let at = area(row.right() - 30., row.center().y - 12., 24., 24.);
+                            let plus = ui.push_id(("cat plus", &id), |ui| {
+                                ui::icon_btn(ui, at, "plus", "New playlist here", false, hi)
+                            });
+                            on_plus = plus.inner.hovered();
+                            if plus.inner.clicked() {
+                                add_in = Some(id.clone());
+                            }
+                        }
+                        if res.drag_started() {
+                            res.dnd_set_drag_payload(Held::Cat(id.clone()));
+                        }
+                        if res.clicked() && !on_plus {
+                            fold = Some(id.clone());
+                        }
+                        if res.secondary_clicked() {
+                            menu = Some((
+                                json!({"cat": id}),
+                                res.interact_pointer_pos().unwrap_or(row.center()),
+                            ));
+                        }
+                    }
+                    Line::Empty(_) => {
+                        let inner = row.shrink2(vec2(12., 4.));
+                        let c = [
+                            inner.left_top(),
+                            inner.right_top(),
+                            inner.right_bottom(),
+                            inner.left_bottom(),
+                            inner.left_top(),
+                        ];
+                        p.extend(egui::Shape::dashed_line(&c, (1., pal().hair2), 3., 3.));
+                        ui::label(
+                            &p,
+                            inner.shrink2(vec2(10., 0.)),
+                            "Drag playlists here",
+                            "Mono",
+                            10.,
+                            pal().faint,
+                        );
+                    }
                 }
             }
             ui.add_space(14.);
+            // A playlist or a category held over the list: where it would go, and the list scrolls at its edges.
+            if let (Some(h), Some(at)) = (&held, pointer)
+                && ui.clip_rect().expand2(vec2(10., 0.)).contains(at)
+            {
+                let clip = ui.clip_rect();
+                let edge = 28.;
+                let speed = if at.y < clip.top() + edge {
+                    (clip.top() + edge - at.y) / edge * 9.
+                } else if at.y > clip.bottom() - edge {
+                    -(at.y - (clip.bottom() - edge)) / edge * 9.
+                } else {
+                    0.
+                };
+                if speed != 0. {
+                    ui.scroll_with_delta(vec2(0., speed));
+                }
+                let models = &v.s.models;
+                if let Some((l, mark)) =
+                    land(&placed, &models.playlists, &models.playlist_cats, h, at.y)
+                {
+                    let p = ui.painter();
+                    match mark {
+                        Mark::At(y) => {
+                            let x = rows.first().map_or(clip.x_range(), |r| r.x_range());
+                            p.hline(x.shrink(6.), y, (2., hi.ink(1.)));
+                            p.circle_stroke(pos2(x.min + 6., y), 3., (1.5, hi.ink(1.)));
+                        }
+                        Mark::Lit(k) => {
+                            p.rect(
+                                rows[k],
+                                0,
+                                hi.ink(0.14),
+                                (1., hi.ink(0.6)),
+                                StrokeKind::Inside,
+                            );
+                        }
+                    }
+                    landing = Some(l);
+                }
+                ui::next_frame(ui.ctx());
+            }
         });
+    if let Some(h) = &held {
+        if let Some(at) = pointer {
+            let name = match h {
+                Held::Playlist(id) => {
+                    v.s.models
+                        .playlists
+                        .iter()
+                        .find(|p| &p.id == id)
+                        .map(|p| p.name.clone())
+                }
+                Held::Cat(id) => {
+                    v.s.models
+                        .playlist_cats
+                        .iter()
+                        .find(|c| &c.id == id)
+                        .map(|c| menus::shown_cat_name(&c.name))
+                }
+            };
+            if let Some(name) = name {
+                menus::ghost(&ctx, at, name, hi);
+            }
+        }
+        if ctx.input(|i| i.pointer.any_released()) {
+            egui::DragAndDrop::clear_payload(&ctx);
+            match (h, landing) {
+                (Held::Playlist(id), Some(Landing::Playlist(to))) => {
+                    v.s.playlist_place(id, &to);
+                }
+                (Held::Cat(id), Some(Landing::Cat(before))) => {
+                    v.s.category_move(id, before.as_deref());
+                }
+                _ => {}
+            }
+        }
+    }
     if let Some(id) = go {
         v.go(Route::Playlist(id));
     }
-    if let Some((id, at)) = menu {
-        menus::ctx_menu(json!({"kind":"pl","key":id}), at, None);
+    if let Some(id) = fold {
+        v.s.category_toggle(&id);
+    }
+    if let Some(id) = add_in {
+        menus::new_playlist_in(v, &id);
+    }
+    if let Some((what, at)) = menu {
+        match what["cat"].as_str() {
+            Some(id) => menus::cat_menu(id, at),
+            None => menus::ctx_menu(what, at, None),
+        }
     }
     if let Some((id, ids)) = dropped {
         ui.data_mut(|d| {
@@ -409,5 +788,118 @@ pub(crate) fn drop_songs(v: &mut View<'_>, playlist: &str, ids: &Ids) {
                 message.push_str(&format!(". {missing} songs left the selection."));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pl(id: &str, cat: Option<usize>) -> Playlist {
+        Playlist {
+            id: id.into(),
+            name: id.to_uppercase(),
+            ids: Ids::default(),
+            cat,
+            pic: None,
+        }
+    }
+    fn cat(id: &str) -> Cat {
+        Cat {
+            id: id.into(),
+            name: id.into(),
+            closed: false,
+        }
+    }
+    /// a, b outside; Moods with m; Gym empty. Lines 0-40, 40-80, Moods 80-100, m 100-140, Gym 140-160, empty 160-180.
+    fn layout() -> (Vec<(Rangef, Line)>, Vec<Playlist>, Vec<Cat>) {
+        let playlists = vec![pl("a", None), pl("b", None), pl("m", Some(0))];
+        let cats = vec![cat("moods"), cat("gym")];
+        let lines = playlist_tree::lines(&playlists, &cats, &[]);
+        assert_eq!(
+            lines,
+            [
+                Line::Playlist(0),
+                Line::Playlist(1),
+                Line::Cat(0),
+                Line::Playlist(2),
+                Line::Cat(1),
+                Line::Empty(1)
+            ]
+        );
+        let mut y = 0.;
+        let placed = lines
+            .into_iter()
+            .map(|l| {
+                let h = if matches!(l, Line::Playlist(_)) {
+                    40.
+                } else {
+                    20.
+                };
+                y += h;
+                (Rangef::new(y - h, y), l)
+            })
+            .collect();
+        (placed, playlists, cats)
+    }
+    fn spot(cat: Option<&str>, before: Option<&str>) -> Landing {
+        Landing::Playlist(Spot {
+            cat: cat.map(Into::into),
+            before: before.map(Into::into),
+        })
+    }
+
+    #[test]
+    fn a_held_playlist_lands_above_or_below_a_row_and_into_a_category() {
+        let (lines, pls, cats) = layout();
+        let held = Held::Playlist("b".into());
+        let at = |y| land(&lines, &pls, &cats, &held, y).unwrap();
+        assert_eq!(at(5.), (spot(None, Some("a")), Mark::At(0.)));
+        assert_eq!(at(30.), (spot(None, Some("b")), Mark::At(40.)));
+        // Below b: last outside any category.
+        assert_eq!(at(70.), (spot(None, None), Mark::At(80.)));
+        // The top edge of Moods' heading: still outside; the rest of it: first in Moods.
+        assert_eq!(at(82.), (spot(None, None), Mark::At(80.)));
+        assert_eq!(at(95.), (spot(Some("moods"), Some("m")), Mark::Lit(2)));
+        assert_eq!(at(130.), (spot(Some("moods"), None), Mark::At(140.)));
+        // An empty category takes it; below everything is last in the last category.
+        assert_eq!(at(170.), (spot(Some("gym"), None), Mark::Lit(5)));
+        assert_eq!(at(400.), (spot(Some("gym"), None), Mark::At(180.)));
+    }
+
+    #[test]
+    fn a_held_category_lands_between_categories() {
+        let (lines, pls, cats) = layout();
+        let held = Held::Cat("gym".into());
+        let at = |y| land(&lines, &pls, &cats, &held, y).unwrap();
+        assert_eq!(at(10.), (Landing::Cat(Some("moods".into())), Mark::At(80.)));
+        // Moods' part runs 80-140: its upper half is before it, its lower half before Gym.
+        assert_eq!(
+            at(100.),
+            (Landing::Cat(Some("moods".into())), Mark::At(80.))
+        );
+        assert_eq!(at(120.), (Landing::Cat(Some("gym".into())), Mark::At(140.)));
+        assert_eq!(at(175.), (Landing::Cat(None), Mark::At(180.)));
+        assert_eq!(at(900.), (Landing::Cat(None), Mark::At(180.)));
+    }
+
+    #[test]
+    fn nothing_to_land_on_without_lines_or_categories() {
+        assert!(land(&[], &[], &[], &Held::Playlist("a".into()), 3.).is_none());
+        let lines = [(Rangef::new(0., 40.), Line::Playlist(0))];
+        assert!(land(&lines, &[pl("a", None)], &[], &Held::Cat("x".into()), 3.).is_none());
+    }
+
+    #[test]
+    fn a_folded_category_keeps_only_the_playlist_open_or_playing() {
+        let pls = vec![pl("m1", Some(0)), pl("m2", Some(0)), pl("e", Some(1))];
+        let mut cats = vec![cat("moods"), cat("empty")];
+        cats[0].closed = true;
+        cats[1].closed = true;
+        assert_eq!(
+            playlist_tree::lines(&pls, &cats, &["m2"]),
+            [Line::Cat(0), Line::Playlist(1), Line::Cat(1)]
+        );
+        assert_eq!(playlist_tree::cat_songs(&pls, 0).len(), 0);
     }
 }

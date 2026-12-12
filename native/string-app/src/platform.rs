@@ -356,6 +356,11 @@ impl Platform {
     pub fn smoke(&self) -> bool {
         self.smoke
     }
+    /// Whether other windows hide all of String's window (minimised, cloaked or covered all over). False before the
+    /// window is attached.
+    pub fn hidden_by_others(&self) -> bool {
+        self.hwnd.is_some_and(string_platform::covered::hidden)
+    }
 
     pub fn publish(&mut self, s: &Session, st: string_audio::Status, ctx: &Context) {
         if !self.smoke {
