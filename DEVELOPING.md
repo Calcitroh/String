@@ -337,7 +337,8 @@ at a time.
   listening, when there is one) and a summary card. Steps move on after 6 s; click or → next, ← back, Esc closes; the
   Steps slide and cross-fade into each other (0.45 s, the way the person is going); within a step things arrive one
   after another, records spin up like a turntable starting to 90° a second, the tonearm swings over to the busiest
-  day, and records roll in. Nothing draws while String is minimised, and that time doesn't count. Each step plays its
+  day, and records roll in. Nothing draws while String is minimised, and that time doesn't count, nor does time
+  while other windows hide String (it draws only four times a second then). Each step plays its
   song from a third of the way in (`song_for`, `preview_from`): `Session::preview` plays it on its own, leaving the
   queue alone and counting none of it as listening or a play, and closing the recap (`end_preview`) puts back the
   song that was in the queue, at its place, playing or paused as it was. A song clicked in the recap plays on
@@ -400,6 +401,18 @@ at a time.
     letting go of it, leave `<data>\graphics-fallback.txt`, and for 30 days from it String starts on Vulkan and OpenGL.
     `WGPU_BACKEND` decides alone when it's set. In a self-test, `STRING_SMOKE_GRAPHICS=no-dx12` makes the first try
     fail, to check the way back.
+  - **Hidden behind other windows** (`string-platform/src/covered.rs`, `Cover` in `app.rs`): Windows never says when
+    a window is covered (winit has no `Occluded` event there), so while music plays a covered String drew a frame
+    every screen refresh that nobody saw. Now, when String has neither the keyboard nor the pointer, it asks Windows
+    at most four times a second whether other windows hide all of its client area, the way Chromium's occlusion
+    tracker does: only windows that surely hide what's behind them count (visible, not minimised or cloaked, not
+    click-through or tool windows, though the taskbar counts, not see-through layered ones, and with no shape but
+    one rectangle), each by its visible frame, and what lies off every screen can't be seen anyway (a window that
+    reaches under the taskbar and past the screen's edge is hidden by one maximised window). Hidden, what
+    keeps moving (`ui::next_frame`: playback, the sidebar's disc, Your week, the endless loop) is drawn four times a
+    second and the spectrum isn't fed; a window on another virtual desktop counts as hidden. Coming back shows a
+    picture at most a quarter of a second old. Minimised keeps its own way (no drawing at all), and the self-test,
+    which draws off-screen, is never "hidden".
   - The allocator is mimalloc: scanning, loading and drawing make many small, short-lived allocations.
   - **Covers** (`ui\covers.rs`): two workers take the newest request first (a stack of at most 64; the oldest is
     dropped and asked for again if it's still in view), so a fast scroll fills what's on screen first. A picture's

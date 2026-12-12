@@ -377,10 +377,18 @@ pub fn keys(ctx: &Context, v: &mut View<'_>) {
         back(v);
     }
 }
-/// Time while nothing was drawn (String minimised) doesn't count on the step's clock or the records' turn.
-fn catch_up(started: &mut Instant, opened: &mut Instant, last_frame: Instant, now: Instant) {
+/// Time nobody saw doesn't count on the step's clock or the records' turn: while nothing was drawn (String
+/// minimised), or while other windows hid all of String (`covered`: it then draws only every quarter second, so a
+/// gap's length alone can't tell).
+fn catch_up(
+    started: &mut Instant,
+    opened: &mut Instant,
+    last_frame: Instant,
+    now: Instant,
+    covered: bool,
+) {
     let gap = now.saturating_duration_since(last_frame);
-    if gap > Duration::from_millis(250) {
+    if covered || gap > Duration::from_millis(250) {
         *started += gap;
         *opened += gap;
     }
@@ -453,9 +461,10 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
     let now = Instant::now();
     if let Some(rv) = &mut v.views.recap {
         let last = rv.last_frame;
-        catch_up(&mut rv.started, &mut rv.opened, last, now);
+        let covered = crate::ui::hidden();
+        catch_up(&mut rv.started, &mut rv.opened, last, now, covered);
         if let Some(prev) = &mut rv.prev {
-            catch_up(&mut prev.started, &mut prev.switched, last, now);
+            catch_up(&mut prev.started, &mut prev.switched, last, now, covered);
         }
         rv.last_frame = now;
     }
@@ -587,7 +596,7 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
     } else if advance && step != Step::Summary {
         next(v);
     }
-    ctx.request_repaint();
+    crate::ui::next_frame(ctx);
 }
 
 /// One step, `t` seconds after it began; `live`: the step the person is on (the one leaving takes no clicks).
@@ -1729,7 +1738,7 @@ mod review_tests {
         let mut started = now - Duration::from_secs(8);
         let mut opened = now - Duration::from_secs(9);
         // the last frame drawn was 7 s ago (String was minimised): the 7 s don't count
-        catch_up(&mut started, &mut opened, now - Duration::from_secs(7), now);
+        catch_up(&mut started, &mut opened, now - Duration::from_secs(7), now, false);
         assert!((now - started).as_secs_f64() < 1.1, "{:?}", now - started);
         assert!((now - opened).as_secs_f64() < 2.1);
         // frames a moment apart change nothing
@@ -1739,8 +1748,22 @@ mod review_tests {
             &mut opened,
             now - Duration::from_millis(16),
             now,
+            false,
         );
         assert_eq!(started, before);
+        // covered by other windows, String draws every quarter second: those gaps don't count either, whatever
+        // their length
+        for gap in [240, 250, 260] {
+            let before = started;
+            catch_up(
+                &mut started,
+                &mut opened,
+                now - Duration::from_millis(gap),
+                now,
+                true,
+            );
+            assert_eq!(started - before, Duration::from_millis(gap));
+        }
     }
 
     #[test]

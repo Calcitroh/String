@@ -16,7 +16,28 @@ use egui::{
     Align2, Color32, Context, Id, Painter, Pos2, Rect, Response, Role, Sense, StrokeKind, Ui, Vec2,
     WidgetInfo, pos2, vec2,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+/// Whether other windows hide all of String's window (`app.rs` keeps it, from `string_platform::covered`).
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+/// How often what moves is drawn while String is hidden behind other windows: the frames between would never be
+/// seen, and coming back shows a picture at most this old.
+pub const HIDDEN_FRAME: Duration = Duration::from_millis(250);
+pub fn set_hidden(on: bool) {
+    HIDDEN.store(on, Ordering::Relaxed);
+}
+pub fn hidden() -> bool {
+    HIDDEN.load(Ordering::Relaxed)
+}
+/// Asks for the next frame of something that keeps moving: at the next screen refresh, or [`HIDDEN_FRAME`] on while
+/// other windows hide String.
+pub fn next_frame(ctx: &Context) {
+    if hidden() {
+        ctx.request_repaint_after(HIDDEN_FRAME);
+    } else {
+        ctx.request_repaint();
+    }
+}
 pub fn area(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w.max(0.), h.max(0.)))
 }
