@@ -325,6 +325,11 @@ pub const CASES: &[Case] = &[
         ready: lists::dialog_ready,
     },
     Case {
+        name: "dialog-new-playlist",
+        prepare: lists::naming,
+        ready: lists::dialog_ready,
+    },
+    Case {
         name: "playlist-filter-menu",
         prepare: lists::filtered,
         ready: lists::menu_ready,
@@ -333,6 +338,21 @@ pub const CASES: &[Case] = &[
         name: "menu-add-to-playlist",
         prepare: lists::picker,
         ready: lists::menu_ready,
+    },
+    Case {
+        name: "playlist-categories",
+        prepare: lists::categories,
+        ready: lists::ready,
+    },
+    Case {
+        name: "menu-playlist-category",
+        prepare: lists::category_menu,
+        ready: lists::menu_ready,
+    },
+    Case {
+        name: "playlist-picture",
+        prepare: lists::picture,
+        ready: lists::picture_ready,
     },
     Case {
         name: "dropzone",

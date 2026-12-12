@@ -16,6 +16,8 @@ pub mod platform;
 pub mod playback;
 pub mod player_bar;
 mod playlist_add;
+pub mod playlist_art;
+pub mod playlist_tree;
 pub mod route;
 pub mod scan;
 pub mod screens;
@@ -239,6 +241,7 @@ fn run() -> Result<i32, Error> {
         adds
     };
     std::fs::create_dir_all(&args.root)?;
+    playlist_art::set_root(&args.root);
     let log = Arc::new(string_platform::errors_log::ErrorLog::new(&args.root));
     string_platform::errors_log::log_panics(log.clone());
     let mut platform = platform::Platform::new(instance, &args, log.clone());

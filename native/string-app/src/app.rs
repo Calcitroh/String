@@ -22,6 +22,12 @@ use std::{
 };
 use string_audio::{BANDS, Player, Spectrum};
 const ADD_CLOSE_WAIT: Duration = Duration::from_secs(1);
+/// How long closing waits for a playlist picture just chosen, still being read, to reach its playlist.
+const PICTURE_CLOSE_WAIT: Duration = Duration::from_secs(10);
+/// Closing waits (from `deadline`, `ADD_CLOSE_WAIT` after the first close) for a playlist picture just chosen.
+fn picture_unfinished(deadline: Instant, now: Instant) -> bool {
+    crate::playlist_art::chosen() && now + ADD_CLOSE_WAIT < deadline + PICTURE_CLOSE_WAIT
+}
 /// Whether an add String has taken isn't finished: a drop still being sorted, or paths being checked. The sorter
 /// queues a drop's songs before it stops counting the drop, so asking it first never misses songs passing between.
 fn add_unfinished(sorting: impl FnOnce() -> bool, checking: impl FnOnce() -> bool) -> bool {
@@ -328,6 +334,7 @@ impl eframe::App for App {
             // plays and playlist places before the last save
             if crate::screens::dupes::recycling()
                 || (self.runtime.is_some() && self.adding() && now < deadline)
+                || picture_unfinished(deadline, now)
             {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 ctx.request_repaint_after(Duration::from_millis(50));
@@ -396,6 +403,7 @@ impl eframe::App for App {
             self.views.drops.poll(&mut s, &mut self.views.toast);
             self.adds
                 .poll(&mut s, &mut self.scan, &mut self.views.toast);
+            crate::playlist_art::poll(&mut s, &mut self.views.toast);
         }
         let recycling = crate::screens::dupes::recycling();
         if recycling {
@@ -421,7 +429,11 @@ impl eframe::App for App {
         }
         if let Some(deadline) = self.close_work_deadline {
             let adding = add_unfinished(|| self.views.drops.sorting(), || self.adds.pending());
-            if crate::screens::dupes::recycling() || (adding && Instant::now() < deadline) {
+            let now = Instant::now();
+            if crate::screens::dupes::recycling()
+                || (adding && now < deadline)
+                || picture_unfinished(deadline, now)
+            {
                 ctx.request_repaint_after(Duration::from_millis(50));
             } else {
                 ctx.send_viewport_cmd(ViewportCommand::Close);

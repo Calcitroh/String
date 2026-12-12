@@ -14,6 +14,7 @@ use crate::{
     integration::files::Files,
     model::{Ids, Models},
     playback::Session,
+    playlist_tree,
     route::Route,
     theme::*,
     ui::{self, area, glyph},
@@ -81,21 +82,48 @@ impl Origin {
 }
 #[derive(Clone)]
 enum Kind {
-    Track { ids: Ids, origin: Origin },
-    List { ctx: Value, visible: Option<Ids> },
-    Picker { ids: Ids },
+    Track {
+        ids: Ids,
+        origin: Origin,
+    },
+    List {
+        ctx: Value,
+        visible: Option<Ids>,
+    },
+    Picker {
+        ids: Ids,
+    },
+    /// A playlist category's heading in the sidebar.
+    Category {
+        id: String,
+    },
+}
+/// The list a menu shows in place of its own entries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sub {
+    No,
+    Playlists,
+    Categories,
 }
 struct Menu {
     kind: Kind,
     at: Pos2,
-    sub: bool,
+    sub: Sub,
     rect: Rect,
     fresh: bool,
 }
 enum Purpose {
-    NewPlaylist { source: Kind, open: bool },
+    NewPlaylist {
+        source: Box<Kind>,
+        open: bool,
+        cat: Option<String>,
+    },
     Rename(String),
     Delete(String),
+    /// Then move this playlist into it.
+    NewCategory(Option<String>),
+    RenameCategory(String),
+    DeleteCategory(String),
 }
 struct Dialog {
     title: String,
@@ -128,7 +156,7 @@ fn open(kind: Kind, at: Pos2) {
     state().menu = Some(Menu {
         kind,
         at,
-        sub: false,
+        sub: Sub::No,
         rect: Rect::NOTHING,
         fresh: true,
     });
@@ -144,6 +172,10 @@ pub fn track_menu(ids: impl Into<Ids>, at: Pos2, origin: Origin) {
 /// `visible` is the filtered list on screen, when there is one.
 pub fn ctx_menu(ctx: Value, at: Pos2, visible: Option<Ids>) {
     open(Kind::List { ctx, visible }, at);
+}
+/// The menu of a playlist category's heading.
+pub fn cat_menu(id: &str, at: Pos2) {
+    open(Kind::Category { id: id.into() }, at);
 }
 /// Just "Add to playlist" for these songs.
 pub fn playlist_picker(ids: impl Into<Ids>, at: Pos2) {
@@ -181,19 +213,90 @@ pub fn is_open() -> bool {
 }
 /// Ask for a name, then make the playlist with these songs; `open` also goes to its page.
 pub fn new_playlist(v: &View<'_>, ids: Vec<String>, open: bool) {
-    prompt_playlist(v, Kind::Picker { ids: ids.into() }, open);
+    prompt_playlist(v, Kind::Picker { ids: ids.into() }, open, None);
 }
-fn prompt_playlist(v: &View<'_>, source: Kind, open: bool) {
+/// Ask for a name, then make an empty playlist in this category and go to it.
+pub fn new_playlist_in(v: &View<'_>, cat: &str) {
+    prompt_playlist(
+        v,
+        Kind::Picker {
+            ids: Ids::default(),
+        },
+        true,
+        Some(cat.into()),
+    );
+}
+fn prompt_playlist(v: &View<'_>, source: Kind, open: bool, cat: Option<String>) {
     state().dialog = Some(Dialog {
         title: "New playlist".into(),
         text: String::new(),
         value: Some(format!("Playlist {}", v.s.models.playlists.len() + 1)),
         ok: "Create",
         danger: false,
-        purpose: Purpose::NewPlaylist { source, open },
+        purpose: Purpose::NewPlaylist {
+            source: Box::new(source),
+            open,
+            cat,
+        },
         fresh: 4,
         answer: None,
     });
+}
+fn cat_name(v: &View<'_>, id: &str) -> Option<String> {
+    v.s.models
+        .playlist_cats
+        .iter()
+        .find(|c| c.id == id)
+        .map(|c| shown_cat_name(&c.name))
+}
+/// A category's name as shown: "Category" while it has none.
+pub fn shown_cat_name(name: &str) -> String {
+    if name.trim().is_empty() {
+        "Category".into()
+    } else {
+        name.into()
+    }
+}
+/// Ask for a name, then make a category (and move `playlist` into it, when given).
+pub fn new_category(v: &View<'_>, playlist: Option<String>) {
+    state().dialog = Some(Dialog {
+        title: "New category".into(),
+        text: String::new(),
+        value: Some(format!("Category {}", v.s.models.playlist_cats.len() + 1)),
+        ok: "Create",
+        danger: false,
+        purpose: Purpose::NewCategory(playlist),
+        fresh: 4,
+        answer: None,
+    });
+}
+pub fn rename_category(v: &View<'_>, id: &str) {
+    if let Some(name) = cat_name(v, id) {
+        state().dialog = Some(Dialog {
+            title: "Rename category".into(),
+            text: String::new(),
+            value: Some(name),
+            ok: "Rename",
+            danger: false,
+            purpose: Purpose::RenameCategory(id.into()),
+            fresh: 4,
+            answer: None,
+        });
+    }
+}
+pub fn delete_category(v: &View<'_>, id: &str) {
+    if let Some(name) = cat_name(v, id) {
+        state().dialog = Some(Dialog {
+            title: "Delete category".into(),
+            text: format!("Delete “{name}”? Its playlists stay, outside any category."),
+            value: None,
+            ok: "Delete",
+            danger: true,
+            purpose: Purpose::DeleteCategory(id.into()),
+            fresh: 4,
+            answer: None,
+        });
+    }
 }
 pub fn rename_playlist(v: &View<'_>, key: &str) {
     if let Some(p) = v.s.models.playlists.iter().find(|p| p.id == key) {
@@ -351,6 +454,59 @@ impl Session {
         self.generation += 1;
         self.state_dirty = true;
     }
+    /// String's copy of a picture no playlist shows any more goes once that is saved (`storage.rs`).
+    fn forget_pic(&mut self, name: Option<String>) {
+        let Some(name) = name else { return };
+        if !crate::playlist_art::used(&self.state.fields, &name) {
+            self.pics_to_forget.push(name);
+        }
+    }
+    /// A picture of the playlist's own (`None`: its songs' covers again).
+    pub fn playlist_set_pic(&mut self, key: &str, pic: Option<&str>) {
+        let old = playlist_tree::set_pic(&mut self.state.fields, key, pic);
+        if old.as_deref() != pic {
+            self.lists_changed();
+            self.forget_pic(old);
+        }
+    }
+    /// Move a playlist within or between categories. True when it moved.
+    pub fn playlist_place(&mut self, key: &str, to: &playlist_tree::Spot) -> bool {
+        let moved = playlist_tree::move_playlist(&mut self.state.fields, key, to);
+        if moved {
+            self.lists_changed();
+        }
+        moved
+    }
+    pub fn category_new(&mut self, name: &str) -> String {
+        let id = playlist_tree::new_cat(&mut self.state.fields, name);
+        self.lists_changed();
+        id
+    }
+    pub fn category_rename(&mut self, id: &str, name: &str) {
+        if playlist_tree::rename_cat(&mut self.state.fields, id, name) {
+            self.lists_changed();
+        }
+    }
+    /// Fold a category shut or open it. Nothing else changes, so lists built from the playlists stay.
+    pub fn category_toggle(&mut self, id: &str) {
+        if playlist_tree::toggle_cat(&mut self.state.fields, id).is_some() {
+            self.models.refresh_lists(&self.state);
+            self.state_dirty = true;
+        }
+    }
+    /// Returns the deleted category's name.
+    pub fn category_delete(&mut self, id: &str) -> Option<String> {
+        let name = playlist_tree::delete_cat(&mut self.state.fields, id)?;
+        self.lists_changed();
+        Some(name)
+    }
+    pub fn category_move(&mut self, id: &str, before: Option<&str>) -> bool {
+        let moved = playlist_tree::move_cat(&mut self.state.fields, id, before);
+        if moved {
+            self.lists_changed();
+        }
+        moved
+    }
     /// Each playlist entry in order: its place in the items and its song id and added time.
     pub fn playlist_entries(&self, key: &str) -> Vec<(usize, String, i64)> {
         self.field("playlists")
@@ -385,6 +541,8 @@ impl Session {
             .as_array_mut()
             .unwrap()
             .push(json!({"id": id, "name": name, "items": items, "created": now, "updated": now}));
+        // Outside any category: last of those, before the categories, as the sidebar shows it.
+        playlist_tree::regroup(&mut self.state.fields);
         self.lists_changed();
         id
     }
@@ -429,6 +587,7 @@ impl Session {
         let i = lists.iter().position(|p| p["id"] == key)?;
         let gone = lists.remove(i);
         self.lists_changed();
+        self.forget_pic(gone["pic"].as_str().map(str::to_owned));
         Some(gone["name"].as_str().unwrap_or("").to_owned())
     }
     /// Take out the entries at these places in the playlist's items.
@@ -535,6 +694,26 @@ pub fn queue_tracks(v: &mut View<'_>, ids: &[String]) {
         }
     ));
 }
+/// Move a playlist into a category (`None`: out of every category), last in it, and say so.
+pub fn move_to_category(v: &mut View<'_>, key: &str, cat: Option<String>) {
+    let to = playlist_tree::Spot { cat, before: None };
+    let name =
+        v.s.models
+            .playlists
+            .iter()
+            .find(|p| p.id == key)
+            .map(|p| p.name.clone());
+    if v.s.playlist_place(key, &to)
+        && let Some(name) = name
+    {
+        let into = to
+            .cat
+            .as_deref()
+            .and_then(|c| cat_name(v, c))
+            .map_or_else(|| "out of its category".to_owned(), |c| format!("to {c}"));
+        v.views.toast.set(format!("Moved {name} {into}"));
+    }
+}
 pub fn add_to_playlist(v: &mut View<'_>, key: &str, ids: &[String]) {
     let Some(name) =
         v.s.models
@@ -631,6 +810,15 @@ enum Cmd {
     Reveal(PathBuf),
     Rename(String),
     Delete(String),
+    Categories,
+    MoveTo(String, Option<String>),
+    NewCategoryFor(String),
+    Picture(String),
+    NoPicture(String),
+    NewPlaylistIn(String),
+    RenameCategory(String),
+    DeleteCategory(String),
+    Fold(String),
 }
 enum Entry {
     Head(String),
@@ -687,12 +875,45 @@ fn list_ids(v: &View<'_>, ctx: &Value, visible: &Option<Ids>) -> Ids {
         .clone()
         .unwrap_or_else(|| v.s.models.context_ids(ctx))
 }
+/// "Move to category": none, each category, a new one. The one it's in is ticked.
+fn cat_picker(v: &View<'_>, playlist: &str, out: &mut Vec<Entry>) {
+    let now =
+        v.s.models
+            .playlists
+            .iter()
+            .find(|p| p.id == playlist)
+            .and_then(|p| p.cat);
+    let mark = |on: bool| if on { "check" } else { "list" };
+    out.push(item(
+        "No category",
+        mark(now.is_none()),
+        Cmd::MoveTo(playlist.into(), None),
+    ));
+    for (i, c) in v.s.models.playlist_cats.iter().enumerate() {
+        out.push(item(
+            &shown_cat_name(&c.name),
+            mark(now == Some(i)),
+            Cmd::MoveTo(playlist.into(), Some(c.id.clone())),
+        ));
+    }
+    out.push(Entry::Sep);
+    out.push(item(
+        "New category…",
+        "plus",
+        Cmd::NewCategoryFor(playlist.into()),
+    ));
+}
 fn entries(v: &View<'_>, m: &Menu) -> Vec<Entry> {
     let mut out = vec![];
-    if m.sub {
+    if m.sub != Sub::No {
         out.push(item("Back", "back", Cmd::Back));
         out.push(Entry::Sep);
-        picker(v, &mut out);
+        match (&m.kind, m.sub) {
+            (Kind::List { ctx, .. }, Sub::Categories) => {
+                cat_picker(v, ctx["key"].as_str().unwrap_or(""), &mut out);
+            }
+            _ => picker(v, &mut out),
+        }
         return out;
     }
     let sub = Entry::Item {
@@ -777,9 +998,24 @@ fn entries(v: &View<'_>, m: &Menu) -> Vec<Entry> {
             out.push(Entry::Sep);
             out.push(sub);
             let key = ctx["key"].as_str().unwrap_or("");
-            if ctx["kind"] == "pl" && v.s.models.playlists.iter().any(|p| p.id == key) {
+            if ctx["kind"] == "pl"
+                && let Some(pl) = v.s.models.playlists.iter().find(|p| p.id == key)
+            {
                 out.push(Entry::Sep);
                 out.push(item("Rename", "pencil", Cmd::Rename(key.into())));
+                out.push(Entry::Item {
+                    label: "Move to category".into(),
+                    icon: "folder",
+                    key: "›",
+                    cmd: Cmd::Categories,
+                });
+                if crate::services::get().pickers() {
+                    out.push(item("Choose a picture…", "image", Cmd::Picture(key.into())));
+                }
+                if pl.pic.is_some() {
+                    out.push(item("Remove picture", "x", Cmd::NoPicture(key.into())));
+                }
+                out.push(Entry::Sep);
                 out.push(item("Delete playlist", "trash", Cmd::Delete(key.into())));
             }
             if matches!(ctx["kind"].as_str(), Some("album" | "artist"))
@@ -792,6 +1028,46 @@ fn entries(v: &View<'_>, m: &Menu) -> Vec<Entry> {
                 out.push(item("Show in Explorer", "folder", Cmd::Reveal(dir.into())));
             }
         }
+        Kind::Category { id } => {
+            let Some((i, c)) =
+                v.s.models
+                    .playlist_cats
+                    .iter()
+                    .enumerate()
+                    .find(|(_, c)| &c.id == id)
+            else {
+                return out;
+            };
+            out.push(Entry::Head(shown_cat_name(&c.name)));
+            out.push(item(
+                "New playlist here",
+                "plus",
+                Cmd::NewPlaylistIn(id.clone()),
+            ));
+            let has = v.s.models.playlists.iter().any(|p| p.cat == Some(i));
+            if has {
+                out.push(item(
+                    if c.closed {
+                        "Open category"
+                    } else {
+                        "Fold category"
+                    },
+                    if c.closed { "expand" } else { "down" },
+                    Cmd::Fold(id.clone()),
+                ));
+            }
+            out.push(Entry::Sep);
+            out.push(item(
+                "Rename category",
+                "pencil",
+                Cmd::RenameCategory(id.clone()),
+            ));
+            out.push(item(
+                "Delete category",
+                "trash",
+                Cmd::DeleteCategory(id.clone()),
+            ));
+        }
     }
     out
 }
@@ -800,6 +1076,7 @@ impl Kind {
         match self {
             Self::Track { ids, .. } | Self::Picker { ids } => ids.clone(),
             Self::List { ctx, visible } => list_ids(v, ctx, visible),
+            Self::Category { .. } => Ids::default(),
         }
     }
 }
@@ -826,7 +1103,7 @@ fn run(ui_ctx: &Context, v: &mut View<'_>, kind: Kind, cmd: Cmd) {
                     v.s.play_ids(v.player, ids, 0, ctx);
                 }
             }
-            Kind::Picker { .. } => {}
+            Kind::Picker { .. } | Kind::Category { .. } => {}
         },
         Cmd::Shuffle => {
             if let Kind::List { ctx, visible } = &kind {
@@ -840,7 +1117,7 @@ fn run(ui_ctx: &Context, v: &mut View<'_>, kind: Kind, cmd: Cmd) {
             }
         }
         Cmd::Queue => queue_tracks(v, &kind.ids(v)),
-        Cmd::NewPlaylist => prompt_playlist(v, kind, false),
+        Cmd::NewPlaylist => prompt_playlist(v, kind, false, None),
         Cmd::AddTo(key) => add_to_playlist(v, &key, &kind.ids(v)),
         Cmd::Like => toggle_like(v, &kind.ids(v)),
         Cmd::RemoveFromPlaylist => {
@@ -867,7 +1144,15 @@ fn run(ui_ctx: &Context, v: &mut View<'_>, kind: Kind, cmd: Cmd) {
         Cmd::Reveal(path) => reveal(ui_ctx, v, path),
         Cmd::Rename(key) => rename_playlist(v, &key),
         Cmd::Delete(key) => delete_playlist(v, &key),
-        Cmd::Picker | Cmd::Back => {}
+        Cmd::MoveTo(key, cat) => move_to_category(v, &key, cat),
+        Cmd::NewCategoryFor(key) => new_category(v, Some(key)),
+        Cmd::Picture(key) => crate::playlist_art::choose(ui_ctx, v, &key),
+        Cmd::NoPicture(key) => crate::playlist_art::remove(v, &key),
+        Cmd::NewPlaylistIn(cat) => new_playlist_in(v, &cat),
+        Cmd::RenameCategory(id) => rename_category(v, &id),
+        Cmd::DeleteCategory(id) => delete_category(v, &id),
+        Cmd::Fold(id) => v.s.category_toggle(&id),
+        Cmd::Picker | Cmd::Categories | Cmd::Back => {}
     }
 }
 fn show_menu(ctx: &Context, v: &mut View<'_>) {
@@ -935,8 +1220,11 @@ fn show_menu(ctx: &Context, v: &mut View<'_>) {
                 .show(ui, |ui| {
                     ui.set_width(wide - 14.);
                     ui.spacing_mut().item_spacing = vec2(0., 0.);
+                    // Always this menu's own height: the area keeps the size of the menu shown before, which
+                    // would cut a taller one short.
                     egui::ScrollArea::vertical()
                         .max_height(inner_h)
+                        .min_scrolled_height(inner_h)
                         .show(ui, |ui| {
                             for (i, e) in list.iter().enumerate() {
                                 let w = ui.available_width();
@@ -1012,8 +1300,9 @@ fn show_menu(ctx: &Context, v: &mut View<'_>) {
         _ => None,
     });
     match cmd {
-        Some(Cmd::Picker) => menu.sub = true,
-        Some(Cmd::Back) => menu.sub = false,
+        Some(Cmd::Picker) => menu.sub = Sub::Playlists,
+        Some(Cmd::Categories) => menu.sub = Sub::Categories,
+        Some(Cmd::Back) => menu.sub = Sub::No,
         Some(cmd) => {
             run(ctx, v, menu.kind, cmd);
             return;
@@ -1158,7 +1447,9 @@ fn show_dialog(ctx: &Context, v: &mut View<'_>) {
                         .font(font("UI", 13.5))
                         .char_limit(120)
                         .desired_width(f32::INFINITY)
-                        .frame(Frame::NONE),
+                        .frame(Frame::NONE)
+                        // `put` hands the box the whole field's height: keep the line in its middle.
+                        .align(Align2::LEFT_CENTER),
                 );
                 if d.fresh > 0 {
                     d.fresh -= 1;
@@ -1218,9 +1509,16 @@ fn show_dialog(ctx: &Context, v: &mut View<'_>) {
             let text = d.value.as_deref().unwrap_or("").trim().to_owned();
             match d.purpose {
                 _ if d.value.is_some() && text.is_empty() => {}
-                Purpose::NewPlaylist { source, open } => {
+                Purpose::NewPlaylist { source, open, cat } => {
                     let ids = source.ids(v);
                     let id = v.s.new_playlist(&text, &ids);
+                    if let Some(cat) = cat {
+                        let to = playlist_tree::Spot {
+                            cat: Some(cat),
+                            before: None,
+                        };
+                        v.s.playlist_place(&id, &to);
+                    }
                     if !ids.is_empty() {
                         v.views
                             .toast
@@ -1231,6 +1529,20 @@ fn show_dialog(ctx: &Context, v: &mut View<'_>) {
                     }
                 }
                 Purpose::Rename(key) => v.s.playlist_rename(&key, &text),
+                Purpose::NewCategory(playlist) => {
+                    let cat = v.s.category_new(&text);
+                    if let Some(key) = playlist {
+                        move_to_category(v, &key, Some(cat));
+                    }
+                }
+                Purpose::RenameCategory(id) => v.s.category_rename(&id, &text),
+                Purpose::DeleteCategory(id) => {
+                    if let Some(name) = v.s.category_delete(&id) {
+                        v.views
+                            .toast
+                            .set(format!("Deleted {}", shown_cat_name(&name)));
+                    }
+                }
                 Purpose::Delete(key) => {
                     if let Some(name) = v.s.playlist_delete(&key) {
                         v.views.toast.set(format!("Deleted {name}"));
@@ -1555,6 +1867,18 @@ pub mod smoke {
             delete_playlist(v, &id);
         }
     }
+    /// The New playlist dialog, its name ready to type over.
+    pub fn naming(v: &mut View<'_>) {
+        close_menu();
+        prompt_playlist(
+            v,
+            Kind::Picker {
+                ids: Ids::default(),
+            },
+            false,
+            None,
+        );
+    }
     /// The playlist filtered to two songs, with the menu for both.
     pub fn filtered(v: &mut View<'_>) {
         state().dialog = None;
@@ -1597,6 +1921,82 @@ pub mod smoke {
         let ids = v.s.models.songs.clone();
         playlist_picker(ids, pos2(700., 420.));
     }
+    /// Two categories: one open with two playlists in it, one folded.
+    pub fn categories(v: &mut View<'_>) {
+        reset(v);
+        if v.s.models.playlist_cats.is_empty() {
+            let songs = v.s.models.songs.clone();
+            for (name, skip) in [("Long drive", 0), ("Slow ones", 3)] {
+                if v.s.models.playlists.len() < 3 {
+                    let some: Vec<String> = songs.iter().skip(skip).take(4).cloned().collect();
+                    v.s.new_playlist(name, &some);
+                }
+            }
+            let ids: Vec<String> = v.s.models.playlists.iter().map(|p| p.id.clone()).collect();
+            let open = v.s.category_new("Late night");
+            for id in ids.iter().skip(1).take(2) {
+                let to = playlist_tree::Spot {
+                    cat: Some(open.clone()),
+                    before: None,
+                };
+                v.s.playlist_place(id, &to);
+            }
+            let folded = v.s.category_new("Gym");
+            let made = v.s.new_playlist("Warm up", &[]);
+            let to = playlist_tree::Spot {
+                cat: Some(folded.clone()),
+                before: None,
+            };
+            v.s.playlist_place(&made, &to);
+            v.s.category_toggle(&folded);
+        }
+        v.go(Route::Songs);
+    }
+    pub fn category_menu(v: &mut View<'_>) {
+        if let Some(c) = v.s.models.playlist_cats.first() {
+            cat_menu(&c.id, pos2(60., 460.));
+        }
+    }
+    /// The first playlist with a picture of its own (made here: wider than tall, so only its middle shows).
+    pub fn picture(v: &mut View<'_>) {
+        close_menu();
+        let Some(id) = first_list(v) else {
+            return;
+        };
+        if v.s.models.playlists[0].pic.is_none()
+            && let Some(dir) = crate::playlist_art::dir()
+        {
+            let from = v.platform.root().join("smoke-playlist-picture.png");
+            let picture = image::RgbImage::from_fn(900, 600, |x, y| {
+                let (dx, dy) = (x as f32 - 450., y as f32 - 300.);
+                let ring = ((dx.hypot(dy) / 18.).sin() * 0.5 + 0.5) * 150.;
+                let fade = 1. - (dx.abs() / 450.).min(1.) * 0.6;
+                image::Rgb([(ring * fade) as u8 + 20; 3])
+            });
+            match picture
+                .save(&from)
+                .map_err(|e| e.to_string())
+                .and_then(|()| crate::playlist_art::import(&dir, &id, &from))
+            {
+                Ok(name) => crate::playlist_art::apply(v, &id, &name),
+                Err(e) => v
+                    .platform
+                    .log
+                    .write("smoke", format!("playlist picture: {e}")),
+            }
+        }
+        v.go(Route::Playlist(id));
+    }
+    pub fn picture_ready(v: &mut View<'_>) -> bool {
+        let tint = v.mono.then_some(v.tint);
+        let pic = v.s.models.playlists.first().and_then(|p| p.pic.clone());
+        playlist_ready(v)
+            && pic.is_some_and(|c| {
+                v.covers.get(&c, Size::Medium, tint).is_some()
+                    && v.covers.get(&c, Size::Large, tint).is_some()
+                    && v.covers.get(&c, v.covers.row_size(32.), tint).is_some()
+            })
+    }
     pub fn dropzone(v: &mut View<'_>) {
         let mut s = state();
         s.menu = None;
@@ -1635,9 +2035,17 @@ pub mod smoke {
         };
         let ids = v.s.models.context_ids(&json!({"kind":"pl","key":key}));
         let tint = v.mono.then_some(v.tint);
-        let lead = crate::ui::side_playlists::cover_picks(&v.s.models, &ids)
-            .into_iter()
-            .next();
+        let pic =
+            v.s.models
+                .playlists
+                .iter()
+                .find(|p| p.id == key)
+                .and_then(|p| p.pic.clone());
+        let lead = pic.or_else(|| {
+            crate::ui::side_playlists::cover_picks(&v.s.models, &ids)
+                .into_iter()
+                .next()
+        });
         ready(v)
             && lead.is_none_or(|c| {
                 v.covers.get(&c, Size::Medium, tint).is_some()
@@ -1654,6 +2062,15 @@ mod tests {
     use super::*;
     use string_core::{library::Library, state::State, stats::Listening};
     fn with_menu(test: impl FnOnce(&Context, &mut View<'_>)) {
+        // The open menu and the pictures' folder are shared by the whole process: one test at a time.
+        let _turn = crate::playlist_art::TEST_TURN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *state() = super::State {
+            menu: None,
+            dialog: None,
+            drop_demo: false,
+        };
         use crate::{Args, platform::Platform};
         use std::sync::Arc;
         use string_platform::{
@@ -1670,6 +2087,7 @@ mod tests {
             add: None,
             playlist: None,
         };
+        crate::playlist_art::set_root(dir.path());
         let names = Names::custom(&format!("StringMenuTest{:x}", rand::random::<u64>()));
         let Claim::First(instance) = instance::claim_quietly(&names).unwrap() else {
             panic!()
@@ -1810,6 +2228,294 @@ mod tests {
             let (seen, worker) = result.unwrap();
             assert_eq!(seen, path);
             assert_ne!(worker, thread::current().id());
+        });
+    }
+
+    /// One frame of the sidebar's playlists, in a 260 x 800 sidebar, with these input events.
+    fn sidebar(ctx: &Context, v: &mut View<'_>, events: Vec<egui::Event>) {
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., 900.))),
+                ..Default::default()
+            },
+            |ui| {
+                let r = Rect::from_min_max(pos2(0., 0.), pos2(260., 800.));
+                crate::ui::side_playlists::show(ui, v, r);
+            },
+        );
+    }
+    fn press(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+    /// Press at `from`, move to `to` in steps, let go.
+    fn drag(ctx: &Context, v: &mut View<'_>, from: Pos2, to: Pos2) {
+        sidebar(ctx, v, vec![]);
+        sidebar(ctx, v, vec![egui::Event::PointerMoved(from)]);
+        sidebar(ctx, v, vec![press(from, true)]);
+        for k in 1..=8 {
+            let at = from.lerp(to, k as f32 / 8.);
+            sidebar(ctx, v, vec![egui::Event::PointerMoved(at)]);
+        }
+        sidebar(ctx, v, vec![press(to, false)]);
+        sidebar(ctx, v, vec![]);
+    }
+    fn click(ctx: &Context, v: &mut View<'_>, at: Pos2) {
+        sidebar(ctx, v, vec![]);
+        sidebar(ctx, v, vec![egui::Event::PointerMoved(at)]);
+        sidebar(ctx, v, vec![press(at, true)]);
+        sidebar(ctx, v, vec![press(at, false)]);
+        sidebar(ctx, v, vec![]);
+    }
+    /// The middle of each line of the sidebar's list, top to bottom, with how far it reaches up and down.
+    fn rows(v: &View<'_>) -> Vec<(f32, f32)> {
+        use crate::{
+            playlist_tree::Line,
+            ui::side_playlists::{CAT_H, PLAYLIST_H},
+        };
+        let keep = [];
+        let mut y = 34.;
+        crate::playlist_tree::lines(&v.s.models.playlists, &v.s.models.playlist_cats, &keep)
+            .into_iter()
+            .map(|l| {
+                let h = if matches!(l, Line::Playlist(_)) {
+                    PLAYLIST_H
+                } else {
+                    CAT_H
+                };
+                let middle = y + h / 2.;
+                y += h + if matches!(l, Line::Playlist(_)) {
+                    1.
+                } else {
+                    0.
+                };
+                (middle, h / 2.)
+            })
+            .collect()
+    }
+    fn shown(v: &View<'_>) -> Vec<String> {
+        let m = &v.s.models;
+        m.playlists
+            .iter()
+            .map(|p| match p.cat {
+                Some(c) => format!("{}/{}", m.playlist_cats[c].name, p.name),
+                None => p.name.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn playlists_and_categories_move_by_dragging_in_the_sidebar() {
+        with_menu(|ctx, v| {
+            for name in ["A", "B", "C"] {
+                v.s.new_playlist(name, &[]);
+            }
+            let x = 130.;
+            // C above A.
+            let r = rows(v);
+            drag(ctx, v, pos2(x, r[2].0), pos2(x, r[0].0 - r[0].1 + 6.));
+            assert_eq!(shown(v), ["C", "A", "B"]);
+            // A category, and A dropped onto its heading.
+            v.s.category_new("Moods");
+            let r = rows(v);
+            assert_eq!(
+                r.len(),
+                5,
+                "three playlists, the heading and its empty line"
+            );
+            drag(ctx, v, pos2(x, r[1].0), pos2(x, r[3].0 + 6.));
+            assert_eq!(shown(v), ["C", "B", "Moods/A"]);
+            // B below A, inside Moods.
+            let r = rows(v);
+            drag(ctx, v, pos2(x, r[1].0), pos2(x, r[3].0 + r[3].1 - 4.));
+            assert_eq!(shown(v), ["C", "Moods/A", "Moods/B"]);
+            // A second category dragged above Moods takes nothing with it; Moods keeps its playlists.
+            v.s.category_new("Gym");
+            let r = rows(v);
+            assert_eq!(r.len(), 6);
+            drag(ctx, v, pos2(x, r[4].0), pos2(x, r[1].0 - r[1].1 + 2.));
+            let cats: Vec<_> =
+                v.s.models
+                    .playlist_cats
+                    .iter()
+                    .map(|c| c.name.clone())
+                    .collect();
+            assert_eq!(cats, ["Gym", "Moods"]);
+            assert_eq!(shown(v), ["C", "Moods/A", "Moods/B"]);
+            // B back out (C, Gym, its empty line, Moods, A, B), onto the top edge of Gym's heading: last outside
+            // any category.
+            let r = rows(v);
+            drag(ctx, v, pos2(x, r[5].0), pos2(x, r[1].0 - r[1].1 + 2.));
+            assert_eq!(shown(v), ["C", "B", "Moods/A"]);
+            // A click on a heading folds it; the saved file follows the sidebar's order.
+            let r = rows(v);
+            click(ctx, v, pos2(x, r[4].0));
+            assert!(v.s.models.playlist_cats[1].closed, "Moods folded");
+            assert_eq!(
+                rows(v).len(),
+                5,
+                "C, B, Gym and its empty line, Moods without A"
+            );
+            let saved: Vec<_> =
+                v.s.field("playlists")
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| p["name"].as_str().unwrap().to_owned())
+                    .collect();
+            assert_eq!(saved, ["C", "B", "A"]);
+            assert!(state().menu.is_none() && state().dialog.is_none());
+        });
+    }
+
+    #[test]
+    fn category_dialogs_and_the_move_menu() {
+        with_menu(|ctx, v| {
+            let key = v.s.new_playlist("Late", &[]);
+            // From the playlist's menu: Move to category, New category…
+            run(
+                ctx,
+                v,
+                Kind::List {
+                    ctx: json!({"kind":"pl","key":key}),
+                    visible: None,
+                },
+                Cmd::NewCategoryFor(key.clone()),
+            );
+            state().dialog.as_mut().unwrap().value = Some("Night".into());
+            state().dialog.as_mut().unwrap().answer = Some(true);
+            let _ = ctx.run_ui(Default::default(), |_| show_dialog(ctx, v));
+            assert_eq!(shown(v), ["Night/Late"]);
+            let cat = v.s.models.playlist_cats[0].id.clone();
+            // A new playlist made from the heading goes into it.
+            new_playlist_in(v, &cat);
+            state().dialog.as_mut().unwrap().value = Some("Later".into());
+            state().dialog.as_mut().unwrap().answer = Some(true);
+            let _ = ctx.run_ui(Default::default(), |_| show_dialog(ctx, v));
+            assert_eq!(shown(v), ["Night/Late", "Night/Later"]);
+            assert_eq!(
+                v.views.history.current,
+                Route::Playlist(v.s.models.playlists[1].id.clone())
+            );
+            // Out again through the menu, then the category deleted: its playlists stay.
+            run(
+                ctx,
+                v,
+                Kind::Category { id: cat.clone() },
+                Cmd::MoveTo(key.clone(), None),
+            );
+            assert_eq!(shown(v), ["Late", "Night/Later"]);
+            delete_category(v, &cat);
+            state().dialog.as_mut().unwrap().answer = Some(true);
+            let _ = ctx.run_ui(Default::default(), |_| show_dialog(ctx, v));
+            assert_eq!(shown(v), ["Late", "Later"]);
+            assert!(v.s.models.playlist_cats.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_chosen_picture_shows_and_goes_with_its_playlist() {
+        with_menu(|_, v| {
+            let dir = crate::playlist_art::dir().expect("the test's data folder");
+            let key = v.s.new_playlist("Pictured", &[]);
+            let from = dir.parent().unwrap().join("pick.png");
+            image::RgbImage::from_pixel(8, 8, image::Rgb([90, 90, 90]))
+                .save(&from)
+                .unwrap();
+            let name = crate::playlist_art::import(&dir, &key, &from).unwrap();
+            crate::playlist_art::apply(v, &key, &name);
+            let pic = v.s.models.playlists[0].pic.clone().expect("a picture");
+            assert_eq!(std::path::Path::new(&pic.file), dir.join(&name));
+            // A new picture replaces the old one: its file goes once that is saved (`storage.rs`).
+            let second = crate::playlist_art::import(&dir, &key, &from).unwrap();
+            crate::playlist_art::apply(v, &key, &second);
+            assert!(dir.join(&name).exists() && dir.join(&second).exists());
+            assert_eq!(v.s.pics_to_forget, [name.clone()]);
+            // Removing it, or deleting the playlist, does the same.
+            crate::playlist_art::remove(v, &key);
+            assert!(v.s.models.playlists[0].pic.is_none());
+            let third = crate::playlist_art::import(&dir, &key, &from).unwrap();
+            crate::playlist_art::apply(v, &key, &third);
+            v.s.playlist_delete(&key);
+            assert_eq!(v.s.pics_to_forget, [name, second, third]);
+            // A picture another playlist shows (spelled otherwise: one file to Windows) is kept.
+            let a = v.s.new_playlist("A", &[]);
+            let b = v.s.new_playlist("B", &[]);
+            let shared = crate::playlist_art::import(&dir, &a, &from).unwrap();
+            crate::playlist_art::apply(v, &a, &shared);
+            crate::playlist_art::apply(v, &b, &shared.to_uppercase());
+            v.s.pics_to_forget.clear();
+            crate::playlist_art::remove(v, &a);
+            assert!(v.s.pics_to_forget.is_empty());
+            assert!(from.exists(), "the picture chosen stays where it was");
+        });
+    }
+
+    #[test]
+    fn a_new_playlist_outside_any_category_is_saved_before_the_categories() {
+        with_menu(|_, v| {
+            let a = v.s.new_playlist("A", &[]);
+            let cat = v.s.category_new("Gym");
+            v.s.playlist_place(
+                &a,
+                &playlist_tree::Spot {
+                    cat: Some(cat),
+                    before: None,
+                },
+            );
+            let b = v.s.new_playlist("B", &[]);
+            let order = |v: &View<'_>| -> Vec<String> {
+                v.s.field("playlists").as_array().unwrap().iter()
+                    .map(|p| p["name"].as_str().unwrap().to_owned())
+                    .collect()
+            };
+            assert_eq!(order(v), ["B", "A"]);
+            assert_ne!(a, b);
+            // A playlist a helper makes (`--add --playlist`) too.
+            v.s.add_playlist("C".into(), &[]);
+            assert_eq!(order(v), ["B", "C", "A"]);
+        });
+    }
+
+    #[test]
+    fn a_tall_menu_after_a_short_one_shows_every_entry() {
+        with_menu(|ctx, v| {
+            let frames = |v: &mut View<'_>| {
+                for _ in 0..4 {
+                    let _ = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400., 900.))),
+                            ..Default::default()
+                        },
+                        |_| show_menu(ctx, v),
+                    );
+                }
+                let layer = egui::LayerId::new(Order::Tooltip, Id::unique("string menu"));
+                ctx.memory(|m| m.area_rect(layer.id)).unwrap().height()
+            };
+            // The picker with no playlists yet: a short menu.
+            playlist_picker(vec!["a.wav".to_owned()], pos2(100., 100.));
+            let short = frames(v);
+            let one = vec!["a.wav".to_owned()];
+            track_menu(
+                one.clone(),
+                pos2(100., 100.),
+                Origin::list(one.into(), 0, json!({})),
+            );
+            let menu = state().menu.take().unwrap();
+            let full: f32 = entries(v, &menu).iter().map(Entry::height).sum::<f32>() + 14.;
+            state().menu = Some(menu);
+            let tall = frames(v);
+            assert!(short < 150., "{short}");
+            assert!(
+                (tall - full).abs() < 2.,
+                "the song menu is {tall} tall, its entries need {full}"
+            );
         });
     }
 

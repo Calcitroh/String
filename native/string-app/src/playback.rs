@@ -83,6 +83,8 @@ pub struct Session {
     pub state_dirty: bool,
     pub listening_dirty: bool,
     pub library_dirty: bool,
+    /// Playlist pictures no playlist shows any more, deleted once state.json without them is saved.
+    pub pics_to_forget: Vec<String>,
     pub notices: VecDeque<String>,
     pub generation: u64,
     remembered_files_generation: Option<u64>,
@@ -157,6 +159,7 @@ impl Session {
             state_dirty: legacy,
             listening_dirty: false,
             library_dirty: false,
+            pics_to_forget: Vec::new(),
             notices: VecDeque::new(),
             generation: 0,
             remembered_files_generation: None,
@@ -887,6 +890,8 @@ impl Session {
             .or_insert_with(|| json!([]));
         if let Some(list) = list.as_array_mut() {
             list.push(json!({"id":format!("{:x}",rand::random::<u64>()),"name":name,"created":now,"updated":now,"items":ids.iter().map(|id|json!({"id":id,"at":now})).collect::<Vec<_>>()}));
+            // Outside any category: before the categories, as the sidebar shows it.
+            crate::playlist_tree::regroup(&mut self.state.fields);
             self.models.refresh_lists(&self.state);
             self.generation += 1;
             self.state_dirty = true;

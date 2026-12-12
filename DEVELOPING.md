@@ -376,6 +376,26 @@ at a time.
     positive, on the 0.1 s grid, at most 30 s either way, gone at zero); the lyrics and their cache stay as they
     came. A line lights at `time + 0.15 - shift` (`lines::lit`: the 0.15 s lead is so it's lit as the singer
     starts), and a click on a line seeks to its time plus the shift.
+  - **Playlist categories and pictures** (`playlist_tree.rs`, `playlist_art.rs`, `ui\side_playlists.rs`): the
+    sidebar shows the playlists outside any category first, then each category with its own. state.json keeps the
+    categories in order in `playlistCats` (`{ "id", "name", "closed" }`), and a playlist names its category with
+    `cat` (one naming no category counts as none). Within a category playlists keep their order in `playlists`;
+    every change writes that list back in the order shown, and `Models::playlists` comes in that order too, so
+    Library, Home and Search follow the sidebar. A heading folds with a click (folded, it still shows the playlist
+    that is open or playing), has a `+` for a new playlist in it and a menu (new playlist here, fold, rename,
+    delete: its playlists stay, last outside any category). Playlists and headings move by dragging (`Held`;
+    `land` decides where a drop goes: the top 30% of a heading is the end of the group above, the rest first in
+    that category, and a heading lands between categories); the list scrolls near its edges and Escape cancels.
+    A playlist's menu has Move to category, Choose a picture… and Remove picture, and a click on the cover on its
+    page chooses one. A picture (at most 32 MiB and 10,000 px a side) is copied as its middle square, at most
+    1,024 px, as JPEG (PNG when it has see-through parts) to `<data>\playlist-pictures\<playlist>-<random>.jpg`;
+    state.json holds only that name (`pic`: letters, digits, `-`, `_` and `.`; two spellings that differ only in
+    case are one file). A photo's EXIF turn is applied first. It wins over the songs' covers in the sidebar, on the
+    page and on cards. String's copy no playlist shows any more (replaced, removed, its playlist deleted) waits in
+    `Session::pics_to_forget` and is deleted only after state.json without it is saved, so a save that fails never
+    leaves state.json naming a deleted picture. The folder and its pictures are never used through a link, and a
+    picture still being read when the person removes the playlist's picture is thrown away. A picture just chosen
+    reaches its playlist from `App::logic` (minimised too); closing String waits for it, at most 10 s. The self-test's `playlist-categories`, `menu-playlist-category` and `playlist-picture` show them.
   - **Themes** (`theme\themes.rs`, Settings → Themes): String's own look and Forest (by awepollyon), saved as
     `set.theme` (`"string"`, the default for anything else, or `"forest"`). A theme is a `Palette` every screen
     draws with through `pal()` (surfaces, hairlines and the four text greys; String's holds the colours the screens
@@ -529,5 +549,8 @@ them again once a change has held still for one look, so nothing is held open.
   (`will-change: transform`, only while playing and visible), so their redraws don't repaint what's behind them. On
   Albums that halved the processor use; in Now Playing and Lyrics the screen reaches more of the display's frames
   for about 20 MiB more GPU memory. Caching the whole spinning record as one layer looked softer and was dropped.
+- An egui `Area` gives its contents the room it had the frame before. The one area every String menu shares cut a
+  menu to the height of a shorter menu shown before it (a song menu after "Add to playlist" showed five entries and
+  a scroll bar), so the menu's scroll area asks for its own full height (`min_scrolled_height`).
 - A WebView2 inside a minimised WPF window keeps drawing unless the control is hidden, and a hidden, muted page has
   its timers throttled (see "Hidden or minimised" above).

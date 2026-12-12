@@ -239,7 +239,9 @@ impl Index {
                     .take(4)
                     .map(|t| t.cover.clone())
                     .collect();
-                let art = if picks.len() == 4 {
+                let art = if let Some(pic) = &p.pic {
+                    Art::Cover(pic.clone())
+                } else if picks.len() == 4 {
                     Art::Mosaic(picks)
                 } else {
                     Art::Cover(picks.into_iter().next().unwrap_or_else(|| {

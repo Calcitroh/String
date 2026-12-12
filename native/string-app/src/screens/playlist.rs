@@ -194,12 +194,12 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     let Route::Playlist(key) = v.views.history.current.clone() else {
         return;
     };
-    let Some(name) =
+    let Some((name, pic, cat)) =
         v.s.models
             .playlists
             .iter()
             .find(|p| p.id == key)
-            .map(|p| p.name.clone())
+            .map(|p| (p.name.clone(), p.pic.clone(), p.cat))
     else {
         ui.add_space(20.);
         menus::empty_note(ui, "That playlist was deleted");
@@ -256,7 +256,9 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                 pos2(glow.left(), outer.top() - 14.),
                 pos2(glow.right(), outer.bottom()),
             ));
-        let lead = cover_picks(&v.s.models, &ids).into_iter().next();
+        let lead = pic
+            .clone()
+            .or_else(|| cover_picks(&v.s.models, &ids).into_iter().next());
         if let Some(tex) = lead
             .and_then(|c| v.covers.get(&c, Size::Large, v.mono.then_some(hi)))
             .and_then(|a| a.ambient)
@@ -292,7 +294,50 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             }
             .as_shape(art, 0),
         );
-        mosaic(&p, art, v, &ids, &format!("pl:{key}"), Size::Medium);
+        mosaic(
+            &p,
+            art,
+            v,
+            &ids,
+            pic.clone(),
+            &format!("pl:{key}"),
+            Size::Medium,
+        );
+        // The cover takes a picture from the PC: a click, or the playlist's menu.
+        let cover = ui
+            .interact(art, ui.scope_id().with("cover"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if pic.is_some() {
+                "Choose another picture"
+            } else {
+                "Choose a picture"
+            });
+        if cover.hovered() || crate::playlist_art::picking() {
+            p.rect_filled(art, 1, Color32::from_black_alpha(150));
+            glyph::draw(
+                &p,
+                Rect::from_center_size(art.center() - vec2(0., 12.), Vec2::splat(28.)),
+                "image",
+                pal().text,
+            );
+            caps(
+                &p,
+                art.center() + vec2(0., 18.),
+                Align2::CENTER_CENTER,
+                if crate::playlist_art::picking() {
+                    "Choosing…"
+                } else {
+                    "Choose picture"
+                },
+                "HUD",
+                10.,
+                0.2,
+                pal().text,
+            );
+        }
+        if cover.clicked() {
+            crate::playlist_art::choose(&ctx, v, &key);
+        }
         let x = art.right() + 28.;
         let room = (hero.right() - x).max(40.);
         let meta_y = art.bottom() - 4. - 9.4;
@@ -309,11 +354,15 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             pos2(x, title_bottom - title_h),
             vec2(title.size().x.min(room), title_h),
         );
+        let kind = match cat.and_then(|c| v.s.models.playlist_cats.get(c)) {
+            Some(c) => format!("Playlist · {}", menus::shown_cat_name(&c.name)),
+            None => "Playlist".into(),
+        };
         caps(
             &p,
             pos2(x, title_rect.top() - 10. - 5.),
             Align2::LEFT_CENTER,
-            "Playlist",
+            &kind,
             "HUD",
             10.5,
             0.2,
