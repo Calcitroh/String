@@ -371,6 +371,12 @@ impl eframe::App for App {
         self.platform.commands(ctx, Some((&mut s, &rt.player)));
         crate::integration::update_check::tick(ctx, &mut s, &mut self.views, self.smoke.is_some());
         let st = rt.player.status();
+        let in_room = self.views.history.current == crate::route::Route::Isolator;
+        if in_room || self.views.isolator.awake() {
+            self.views
+                .isolator
+                .tick(&s, &rt.player, st, ctx, self.platform.root(), in_room);
+        }
         if !draws_window(self.minimized, self.smoke.is_some()) {
             // The native backend can skip ui() entirely while minimized.
             rt.spectrum.enable(&rt.player, false);
@@ -449,7 +455,7 @@ impl eframe::App for App {
         let errors = self.scan.poll(&mut s, ctx);
         if generation != s.generation {
             rt.player.queue_changed();
-            if st.key.is_none() && s.current().is_some() {
+            if !s.previewing() && st.key.is_none() && s.current().is_some() {
                 let pos = s.state.queue.pos();
                 s.load_current(&rt.player, false, pos);
             }
@@ -485,7 +491,10 @@ impl eframe::App for App {
         }
         self.platform.genres.ctx.get_or_insert_with(|| ctx.clone());
         self.platform.genres.tick(&s);
-        self.platform.audio_brain.ctx.get_or_insert_with(|| ctx.clone());
+        self.platform
+            .audio_brain
+            .ctx
+            .get_or_insert_with(|| ctx.clone());
         self.platform.audio_brain.tick(&s);
         self.platform.suggestions.ctx.get_or_insert_with(|| ctx.clone());
         self.platform.suggestions.poll();

@@ -503,6 +503,15 @@ Installed copies never update to a pre-release; the script checks that the newes
 afterwards. For an installable build, use `-Full` as described in Releases. Both formats link the Visual C++ runtime
 statically and check the executable's PE imports before packaging.
 
+### Isolator
+
+The Windows release contains `isolator/string-stems.exe`, built with the player, and four independently pinned files. To package a build, place the following files under the ignored `assets/isolator/` directory at the repository root. The release script checks all four SHA-256 hashes, copies just these files and adds `tools/share/Isolator.txt` as MODEL.txt.
+
+- Use [StemSplit's pinned ONNX conversion](https://huggingface.co/StemSplitio/htdemucs-6s-onnx/tree/49df9b6989cf2150840ea65b0bef77a2e471b678) for `htdemucs_6s.onnx`. Its SHA-256 begins with `48f8e8494557`.
+- From [Microsoft.ML.OnnxRuntime.DirectML 1.22.0](https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime.DirectML/1.22.0), take `runtimes/win-x64/native/onnxruntime.dll`, `LICENSE` and `ThirdPartyNotices.txt`. Use the CPU execution provider only. This dynamically loaded DLL uses Microsoft's Visual C++ v14 x64 runtime. The main executable and worker link their own C runtime statically.
+
+For an unpackaged build, put all four files plus the built `string-stems.exe` under `isolator/` next to String.exe. Playback works without that folder. To exercise the integration test, put the worker alongside the four files in `assets/isolator/` and generate a stereo 18-second WAV at the repository root as `probe.wav`. From `native/` run `cargo test --release -p string-app local_worker_round_trip -- --ignored --nocapture`. Keep generated music, weights and binaries outside Git.
+
 Your own look in 2.0 (`string-app\src\theme\look.rs`) uses the same `<data>\look\look.css`, Open folder and
 `set.look` as 1.x. egui can't run CSS, so it reads what it can draw, with 1.x's meaning: `--hi` (a custom `Tint`;
 without `!important` it wins over Mono only, as Arc and Ember's own rules are more specific), `.brand`'s picture,

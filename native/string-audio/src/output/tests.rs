@@ -701,3 +701,62 @@ fn review_loop_restarted_after_finished_accounts_for_the_rendered_rewind() {
         "heard {heard} s, {before:?} -> {after:?}"
     );
 }
+
+/// A live gain change must reach the output of the real deck, without a reload.
+#[test]
+fn isolator_vocal_gain_changes_the_playing_deck() {
+    use crate::stems::{Binding, Mix, Processor};
+    let source = Song::at("isolator-live-gain", 48000);
+    let position = Arc::new(Position::new());
+    let (a, ar) = deck::rings(48000);
+    let (b, br) = deck::rings(48000);
+    let (mut mixer, link) = Mixer::new(48000, [ar, br], Spectrum::new().shared, position.clone());
+    let mut engine = Engine::new(
+        Box::new(HostEvents(Default::default())),
+        Config::default(),
+        [a, b],
+        link,
+        position.clone(),
+    );
+    engine.offline();
+    engine.command(Command::Play {
+        track: Track::new(42, &source.0),
+        from: 0.,
+        start: true,
+    });
+    let mut buf = [0f32; 960];
+    let mut sample = |m: &mut Mixer| {
+        for _ in 0..20 {
+            engine.pump();
+            m.render(&mut buf, 0);
+        }
+        buf[959]
+    };
+    let dry = sample(&mut mixer);
+    assert!(dry > 0.1);
+    let key = engine::status(&position, None).key.unwrap();
+    assert_eq!(key, 42);
+    let mut frame = [0i16; 12];
+    frame[0] = 2048;
+    frame[1] = 2048;
+    frame[6] = 6144;
+    frame[7] = 6144;
+    mixer.stems = Some(Box::new(Processor::new(Binding {
+        frames: Arc::new(vec![frame; 44100 * 4]),
+        key,
+        mix: Mix::default(),
+    })));
+    let full = sample(&mut mixer);
+    for i in [6, 7] {
+        mixer.stems.as_mut().unwrap().binding.mix.levels[i] = 0.;
+    }
+    let muted = sample(&mut mixer);
+    mixer.stems.as_mut().unwrap().binding.mix.original = true;
+    let original = sample(&mut mixer);
+    println!("Dry {dry}, full mix {full}, vocals zero {muted}, original again {original}");
+    assert!((muted / full - 0.25).abs() < 0.0001);
+    assert!((original - dry).abs() < 0.0001);
+    mixer.stems.as_mut().unwrap().binding.mix.original = false;
+    mixer.stems.as_mut().unwrap().binding.key = 43;
+    assert!((sample(&mut mixer) - dry).abs() < 0.0001);
+}

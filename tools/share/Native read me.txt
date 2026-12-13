@@ -1,9 +1,15 @@
-String 3.0 for Windows
-======================
+String 4.0.2 for Windows
+========================
 
 To install String, right-click String.zip, choose Extract All, then open
 "Install String.cmd" in the extracted folder. Open String from the Start menu
 or the desktop. On first use, choose the folders where you keep your music.
+
+In Isolator, choose Split Song and wait for the first split before
+listening to individual parts. The model runs on this PC. Keep the
+isolator folder with String.exe. If splitting reports a runtime error,
+check Microsoft's Visual C++ v14 x64 Redistributable. Model and runtime
+notices are included in app\isolator.
 
 Updating from String 1.x
 

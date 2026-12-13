@@ -8,6 +8,7 @@ use symphonia::core::io::vlc::{BitOrder, Codebook, CodebookBuilder, Entry8x16};
 use symphonia::core::io::{BitReaderLtr, ReadBitsLtr};
 
 pub(super) struct ProfileCheck {
+    last_bad: bool,
     long: &'static [u16],
     short: &'static [u16],
 }
@@ -83,13 +84,26 @@ impl ProfileCheck {
             9391.. => (BANDS_16K_LONG, BANDS_16K_SHORT),
             _ => (BANDS_8K_LONG, BANDS_8K_SHORT),
         };
-        Some(Self { long, short })
+        Some(Self {
+            long,
+            short,
+            last_bad: false,
+        })
     }
 
-    pub fn check(&mut self, data: &[u8]) -> Result<(), Error> {
+    pub fn reset_packet_history(&mut self) {
+        self.last_bad = false;
+    }
+
+    /// One unreadable access unit can be concealed with silence. Never feed
+    /// unverified audio to the LC decoder or continue past a confirmed SBR signal.
+    pub fn packet_valid(&mut self, data: &[u8]) -> Result<bool, Error> {
         if data.len() <= 8191 {
             match self.has_sbr(&mut BitReaderLtr::new(data)) {
-                Ok(false) => return Ok(()),
+                Ok(false) => {
+                    self.last_bad = false;
+                    return Ok(true);
+                }
                 Ok(true) => {
                     return Err(Error::Decode(
                         "HE-AAC requires the Windows media decoder".into(),
@@ -98,7 +112,20 @@ impl ProfileCheck {
                 Err(_) => {}
             }
         }
-        Err(Error::Decode("cannot verify AAC profile".into()))
+        if std::mem::replace(&mut self.last_bad, true) {
+            Err(Error::Decode("cannot verify AAC profile".into()))
+        } else {
+            Ok(false)
+        }
+    }
+
+    #[cfg(test)]
+    fn check(&mut self, data: &[u8]) -> Result<(), Error> {
+        if self.packet_valid(data)? {
+            Ok(())
+        } else {
+            Err(Error::Decode("cannot verify AAC profile".into()))
+        }
     }
 
     fn has_sbr(&self, b: &mut BitReaderLtr<'_>) -> io::Result<bool> {

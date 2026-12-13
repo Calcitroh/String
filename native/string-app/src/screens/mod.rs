@@ -6,6 +6,7 @@ pub(crate) mod cards;
 pub(crate) mod detail;
 pub mod dupes;
 pub mod home;
+pub mod isolator;
 pub(crate) mod library;
 pub(crate) mod library_input;
 pub(crate) mod library_smoke;
@@ -46,6 +47,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         Route::Liked => liked::show,
         Route::Search => search::show,
         Route::Stats => stats::show,
+        Route::Isolator => isolator::show,
         Route::Profile
         | Route::People
         | Route::PublicProfile(_)

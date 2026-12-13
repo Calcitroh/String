@@ -66,7 +66,7 @@ try {
     # A clean install cannot assume the Visual C++ redistributable is installed.
     $flags += '-Ctarget-feature=+crt-static'
     $env:CARGO_ENCODED_RUSTFLAGS = ($flags + '-Clink-arg=/PDBALTPATH:%_PDB%') -join [char]0x1f
-    cargo build --profile dist --locked -p string-app --target $triple --target-dir $target
+    cargo build --profile dist --locked -p string-app -p string-extras --bin String --bin string-stems --target $triple --target-dir $target
     if ($LASTEXITCODE) { 'String build failed'; exit 1 }
     $rustc = "$(rustc --version)".Trim()
     $sysroot = "$(rustc --print sysroot)".Trim()
@@ -218,6 +218,26 @@ function ReleaseImports([string]$path) {
     $imports
 }
 $imports = @(ReleaseImports $exe)
+# Ship just the signed package's local separator and hash-pinned runtime files.
+$engine = Join-Path $app 'isolator'
+New-Item -ItemType Directory -Path $engine | Out-Null
+$worker = Join-Path $target "$triple\dist\string-stems.exe"
+$null = ReleaseImports $worker
+Copy-Item -LiteralPath $worker -Destination $engine
+$assets = @{
+    'htdemucs_6s.onnx' = '48f8e84945579f8ab340e083339e9221e03785dbe733a52c388200b6d3ca779a'
+    'onnxruntime.dll' = '95366724919f4e95ecc60010912ed538ad9804b6683fbd0aad389749102834b9'
+    'LICENSE' = 'C250D6278F0B47A6439FB7592B08B58A55EB9F535AA49A1DB63211C3F982B674'
+    'ThirdPartyNotices.txt' = 'E00F828E0A33DE591A355AE6606D2625F5758DA7D2C844DB7821C9DD3E3647B6'
+}
+foreach ($part in $assets.Keys) {
+    $inputPath = Join-Path $root "assets\isolator\$part"
+    if (!(Test-Path -LiteralPath $inputPath -PathType Leaf)) { throw "Missing $part. See Isolator in DEVELOPING.md." }
+    $outputPath = Join-Path $engine $part
+    Copy-Item -LiteralPath $inputPath -Destination $outputPath
+    if ((Get-FileHash -LiteralPath $outputPath).Hash -ne $assets[$part]) { throw "Unexpected Isolator asset $part" }
+}
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'share\Isolator.txt') -Destination (Join-Path $engine 'MODEL.txt')
 if ($Full) {
     $setup = New-Item -ItemType Directory -Path (Join-Path $app 'setup')
     [IO.File]::WriteAllLines((Join-Path $setup.FullName 'imports.txt'), [string[]]$imports)
@@ -260,6 +280,11 @@ foreach ($p in [Text.Encoding]::UTF8, [Text.Encoding]::Unicode) {
     $rx += $profilePath; $rxExe += $profilePath
 }
 foreach ($f in $everything) {
+    if ($f.FullName -eq (Join-Path $engine 'htdemucs_6s.onnx')) {
+        # An exact public weight file is binary data. Verify its complete contents instead of matching random bytes.
+        if ((Get-FileHash -LiteralPath $f.FullName).Hash -ne $assets['htdemucs_6s.onnx']) { throw 'Model changed' }
+        continue
+    }
     $hay = $latin.GetString([IO.File]::ReadAllBytes($f.FullName))
     $checks = if ($f.Name -eq 'String.exe' -and $f.Directory.FullName -eq $app) { $rxExe } else { $rx }
     foreach ($r in $checks) { if ($r.IsMatch($hay)) { "something private is inside $($f.FullName)"; exit 1 } }

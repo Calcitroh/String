@@ -27,7 +27,7 @@ pub struct CatalogIds {
     pub mb_artist: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct GenreStore {
     songs: HashMap<String, Entry>,
     artists: HashMap<String, Entry>,

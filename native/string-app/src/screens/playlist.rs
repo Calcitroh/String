@@ -1122,9 +1122,9 @@ fn show_suggestions(ui: &mut Ui, v: &mut View<'_>, key: &str, pl_name: &str, w: 
                 v.s.preview(v.player, &id, from, was_playing);
             }
             if let Some(id) = add_id {
-                v.s.playlist_add(key, &[id.clone()]);
+                let added = !v.s.playlist_add(key, std::slice::from_ref(&id)).is_empty();
                 v.platform.suggestions.accept_library(key, &id);
-                v.views.toast.set(format!("Added to {pl_name}"));
+                v.views.toast.set(if added {format!("Added to {pl_name}")} else {format!("Already in {pl_name}")});
             }
             if let Some((id, artist)) = dismiss {
                 v.platform.suggestions.dismiss_library(key, &id, &artist);

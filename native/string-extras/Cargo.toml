@@ -11,6 +11,7 @@ publish.workspace = true
 test-feed = []
 
 [dependencies]
+string-audio = { path = "../string-audio" }
 string-http = { path = "../string-http" }
 string-core = { path = "../string-core" }
 serde = { version = "1", features = ["derive"] }
@@ -32,4 +33,4 @@ realfft = "3.5.1"
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "std", "api-22"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_System_Threading"] }
+windows = { version = "0.62", features = ["Win32_System_JobObjects","Win32_Security","Win32_UI_Shell", "Win32_System_Threading"] }

@@ -88,6 +88,8 @@ struct Document {
 #[derive(Debug, Clone, Serialize)]
 #[serde(transparent)]
 pub struct Listening {
+    #[serde(skip)]
+    revision: u64,
     doc: Document,
     #[serde(skip)]
     phone: Option<PhoneImport>,
@@ -96,9 +98,16 @@ pub struct Listening {
     #[serde(skip)]
     artists: HashMap<String, usize>,
 }
+// In-memory cache identity. Independent loads and diverging clones must never collide.
+fn next_revision() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 impl Default for Listening {
     fn default() -> Self {
         Self {
+            revision: next_revision(),
             doc: Document {
                 v: 1,
                 tracks: vec![],
@@ -194,6 +203,7 @@ impl<'de> Deserialize<'de> for Listening {
             .map(|(i, s)| (s.clone(), i))
             .collect();
         Ok(Self {
+            revision: next_revision(),
             doc,
             phone,
             tracks,
@@ -261,6 +271,17 @@ pub(super) fn round1(s: f64) -> f64 {
 }
 
 impl Listening {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn total_seconds(&self, from: NaiveDate, to: NaiveDate) -> f64 {
+        if from > to {
+            return 0.;
+        }
+        round1(self.days().range(from..=to).map(|(_, day)| day.s).sum())
+    }
+
     pub(crate) fn recover_legacy_cursor(&mut self, status: &Value) {
         // Older profiles kept the only cursor in state.json. A malformed one needs the
         // same protection as a per-account cursor before the importer first migrates it.
@@ -326,7 +347,10 @@ impl Listening {
         self.doc.v
     }
     pub fn album(&self, id: &str) -> Option<&str> {
-        self.doc.tracks[*self.tracks.get(id)?].extra.first()?.as_str()
+        self.doc.tracks[*self.tracks.get(id)?]
+            .extra
+            .first()?
+            .as_str()
     }
     pub fn tracks(&self) -> impl Iterator<Item = &Track> {
         self.doc.tracks.iter().map(|t| &t.names)
@@ -345,6 +369,7 @@ impl Listening {
     /// came from `other` is also counted in the day's `sp`; the phone import state stays this layer's.
     pub fn merged(&self, other: &Listening) -> Listening {
         let mut out = other.clone();
+        out.revision = next_revision();
         for day in out.doc.days.dated.values_mut() {
             day.sp = day.s;
         }
@@ -386,7 +411,9 @@ impl Listening {
                 *day.p.get_or_insert(0.) += p;
             }
             for (key, value) in &mine.extra {
-                day.extra.entry(key.clone()).or_insert_with(|| value.clone());
+                day.extra
+                    .entry(key.clone())
+                    .or_insert_with(|| value.clone());
             }
         }
         out.doc.phone_import = self.doc.phone_import.clone();
@@ -456,6 +483,7 @@ impl Listening {
         if !(secs > 0. && secs <= limit) {
             return false;
         }
+        self.revision = next_revision();
         let ti = *self.tracks.entry(t.0.clone()).or_insert_with(|| {
             self.doc.tracks.push(SavedTrack {
                 names: t.clone(),
@@ -501,6 +529,7 @@ impl Listening {
         if from == to {
             return false;
         }
+        self.revision = next_revision();
         if let Some(&ti) = self.tracks.get(to) {
             for d in self.doc.days.dated.values_mut() {
                 if let Some(s) = d.t.remove(&fi) {

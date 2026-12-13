@@ -2,6 +2,9 @@
 app/
 app-new/
 bin/
+!native/string-extras/src/bin/
+/assets/isolator/
+/probe.wav
 obj/
 test-runs/
 /release/

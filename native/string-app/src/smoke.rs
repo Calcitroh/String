@@ -386,8 +386,38 @@ pub const CASES: &[Case] = &[
         ready: lists::playlist_ready,
     },
     Case {
+        name: "isolator-room",
+        prepare: |v| {
+            record(v);
+            v.views.toast = Default::default();
+            v.go(Route::Isolator);
+        },
+        ready: |v| {
+            v.st.playing
+                && v.st.position > 0.35
+                && v.s.bar_song(v.st).is_some()
+                && !v.views.isolator.busy()
+        },
+    },
+    Case {
+        name: "isolator-splitting",
+        prepare: |v| v.views.isolator.smoke_progress(v.force_mute),
+        ready: |v| v.views.isolator.busy(),
+    },
+    Case {
+        name: "isolator-compact",
+        prepare: |v| {
+            v.views.isolator.smoke_mix(v.force_mute);
+        },
+        ready: |v| v.views.isolator.badge() == "ON",
+    },
+    Case {
         name: "02-now-playing",
-        prepare: record,
+        prepare: |v| {
+            v.player.set_stems(None);
+            v.views.isolator = Default::default();
+            record(v);
+        },
         ready: record_ready,
     },
 ];
@@ -500,6 +530,15 @@ impl Smoke {
                     ));
                     self.index += 1;
                     return Ok(false);
+                }
+                match self.cases[self.index].name {
+                    "isolator-splitting" => ctx.send_viewport_cmd(
+                        egui::ViewportCommand::InnerSize(egui::vec2(820., 520.)),
+                    ),
+                    "02-now-playing" => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                        egui::vec2(1384., 841.),
+                    )),
+                    _ => {}
                 }
                 (self.cases[self.index].prepare)(v);
                 self.step(Step::Ready);

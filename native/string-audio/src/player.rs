@@ -94,6 +94,7 @@ macro_rules! controls {
 pub(crate) use controls;
 
 enum Msg {
+    Stems(Option<Box<crate::stems::Binding>>),
     Cmd(Command),
     Quit,
 }
@@ -144,6 +145,9 @@ impl Player {
         let _ = self.cmds.send(Msg::Cmd(cmd));
     }
 
+    pub fn set_stems(&self, binding: Option<crate::stems::Binding>) {
+        let _ = self.cmds.send(Msg::Stems(binding.map(Box::new)));
+    }
     controls!();
 }
 
@@ -170,7 +174,23 @@ fn run(
     let (mixer, link) = Mixer::new(rate, [ra, rb], spectrum, position.clone());
     let mixer = Arc::new(Mutex::new(mixer));
     let mut engine = Engine::new(host, config, [fa, fb], link, position);
-    let mut out = Output::new(mixer, epoch);
+    let mut out = Output::new(mixer.clone(), epoch);
+    let install = |binding: Option<Box<crate::stems::Binding>>| {
+        if let Some(b) = &binding {
+            let mut guard = mixer.lock().unwrap();
+            if let Some(prev) = &mut guard.stems
+                && prev.binding.key == b.key
+                && Arc::ptr_eq(&prev.binding.frames, &b.frames)
+            {
+                prev.binding.mix = b.mix;
+                return;
+            }
+        }
+        // Allocate and release large buffers outside the callback lock.
+        let prepared = binding.map(|b| Box::new(crate::stems::Processor::new(*b)));
+        let previous = std::mem::replace(&mut mixer.lock().unwrap().stems, prepared);
+        drop(previous);
+    };
     loop {
         let wait = if engine.busy() {
             Duration::from_millis(3)
@@ -181,10 +201,12 @@ fn run(
         };
         match rx.recv_timeout(wait) {
             Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(Msg::Stems(b)) => install(b),
             Ok(Msg::Cmd(c)) => {
                 engine.command(c);
                 while let Ok(m) = rx.try_recv() {
                     match m {
+                        Msg::Stems(b) => install(b),
                         Msg::Cmd(c) => engine.command(c),
                         Msg::Quit => return,
                     }

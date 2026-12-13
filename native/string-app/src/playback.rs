@@ -118,7 +118,7 @@ pub struct Session {
     pub spotify: Option<Document<SpotifyHistory>>,
     pub spotify_error: Option<String>,
     /// The history matched to the library: only Stats reads it, never `listening`.
-    spotify_view: Option<(Listening, Resolved)>,
+    spotify_view: Option<(Arc<Listening>, Resolved)>,
     /// The fingerprint of the songs `spotify_view` was matched to.
     spotify_matched: u64,
     spotify_loading: Option<Receiver<SpotifyLayer>>,
@@ -339,12 +339,11 @@ impl Session {
     pub fn set_spotify(&mut self, layer: SpotifyLayer) {
         let had = self.spotify_view.is_some();
         self.spotify_loading = None;
-        (
-            self.spotify,
-            self.spotify_error,
-            self.spotify_view,
-            self.spotify_matched,
-        ) = layer.into_parts();
+        let (doc, error, view, matched) = layer.into_parts();
+        self.spotify = doc;
+        self.spotify_error = error;
+        self.spotify_view = view.map(|(history, resolved)| (Arc::new(history), resolved));
+        self.spotify_matched = matched;
         // The history comes in a moment after String opens: its artist links join albums quietly then.
         let links = ArtistLinks::new(
             self.spotify
@@ -368,7 +367,8 @@ impl Session {
         self.spotify_view = self
             .spotify
             .as_ref()
-            .and_then(|doc| spotify::resolve(&doc.value.0, songs));
+            .and_then(|doc| spotify::resolve(&doc.value.0, songs))
+            .map(|(history, resolved)| (Arc::new(history), resolved));
     }
     fn spotify_changed(&mut self, had: bool) {
         if had || self.spotify_view.is_some() {
@@ -376,7 +376,10 @@ impl Session {
         }
     }
     pub fn spotify_view(&self) -> Option<&Listening> {
-        self.spotify_view.as_ref().map(|(view, _)| view)
+        self.spotify_view.as_ref().map(|(view, _)| view.as_ref())
+    }
+    pub(crate) fn spotify_shared(&self) -> Option<Arc<Listening>> {
+        self.spotify_view.as_ref().map(|(view, _)| Arc::clone(view))
     }
     pub fn spotify_summary(&self) -> Option<SpotifySummary> {
         let (view, resolved) = self.spotify_view.as_ref()?;
@@ -898,30 +901,7 @@ impl Session {
         }
     }
     pub fn add_to_playlist(&mut self, key: &str, ids: Ids) {
-        if let Some(pl) = self
-            .state
-            .fields
-            .get_mut("playlists")
-            .and_then(Value::as_array_mut)
-            .and_then(|p| p.iter_mut().find(|p| p["id"] == key))
-            && let Some(items) = pl["items"].as_array_mut()
-        {
-            let now = Local::now().timestamp_millis();
-            let mut seen: HashSet<_> = items
-                .iter()
-                .filter_map(|v| v.as_str().or_else(|| v["id"].as_str()))
-                .collect();
-            let fresh: Vec<_> = ids
-                .iter()
-                .filter(|id| seen.insert(id.as_str()))
-                .map(|id| json!({"id": id, "at": now}))
-                .collect();
-            items.extend(fresh);
-            pl["updated"] = now.into();
-            self.state_dirty = true;
-            self.models.refresh_lists(&self.state);
-            self.generation += 1;
-        }
+        self.playlist_add(key, &ids);
     }
 }
 /// A missing endpoint follows the corresponding end of the song. Leave room for the end dip

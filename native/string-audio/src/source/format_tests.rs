@@ -590,6 +590,57 @@ fn cueless_webm_seeks_back_from_eof() {
 
 #[cfg(windows)]
 #[test]
+fn audit42_isolated_bad_aac_frame_does_not_end_the_track() {
+    let Some(songs) = Songs::new("recover-one-aac") else {
+        return;
+    };
+    fn missing(
+        path: &Path,
+        seconds: Option<f64>,
+    ) -> Result<super::media_foundation::AacSource, super::Error> {
+        super::media_foundation::AacSource::open_with_platform(
+            path,
+            seconds,
+            "absent-test-media-runtime.dll",
+        )
+    }
+    let path = songs.make(
+        "local.aac",
+        "sine=sample_rate=48000:duration=1",
+        &["-ac", "2", "-c:a", "aac"],
+    );
+    let (_, reference) = decode(&path);
+    let good = std::fs::read(&path).unwrap();
+    let mut frames = vec![];
+    let mut offset = 0;
+    while offset + 7 <= good.len() {
+        let a = &good[offset..];
+        assert_eq!(a[0], 255);
+        let n = (((a[3] & 3) as usize) << 11) | ((a[4] as usize) << 3) | ((a[5] as usize) >> 5);
+        assert!(n > 7 && offset + n <= good.len());
+        frames.push(offset + 7..offset + n);
+        offset += n;
+    }
+    for index in [16, 1] {
+        let mut changed = good.clone();
+        changed[frames[index].clone()].fill(0);
+        std::fs::write(&path, changed).unwrap();
+        let mut s = Source::open_using(&path, missing).unwrap();
+        let mut pcm = vec![];
+        while s.read(&mut pcm, 4096).unwrap() != 0 {}
+        assert_eq!(pcm.len(), reference.len());
+        assert!(pcm[pcm.len() - 8000..].iter().any(|v| v.abs() > 0.01));
+    }
+    let mut damaged = good;
+    for r in &frames[10..15] {
+        damaged[r.clone()].fill(0);
+    }
+    std::fs::write(&path, damaged).unwrap();
+    let mut s = Source::open_using(&path, missing).unwrap();
+    assert!(s.read(&mut vec![], 48000).is_err());
+}
+#[cfg(windows)]
+#[test]
 fn implicit_he_aac_needs_media_foundation() {
     let Some(songs) = Songs::new("adts-sbr") else {
         return;

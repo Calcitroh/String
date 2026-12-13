@@ -31,6 +31,7 @@ pub struct Saved {
     path: PathBuf,
     items: Vec<Bookmark>,
     unreadable: bool,
+    keys: Vec<(String, String)>,
     // Match again after a scan, edit or removal. Never scan the library per frame.
     matched_at: Option<u64>,
     matches: Vec<Option<String>>,
@@ -47,6 +48,12 @@ impl Saved {
         Self {
             path,
             unreadable: read.is_none(),
+            keys: read
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|b| key(&b.artist, &b.title))
+                .collect(),
             items: read.unwrap_or_default(),
             matched_at: None,
             matches: Vec::new(),
@@ -64,12 +71,12 @@ impl Saved {
     }
 
     pub fn find(&self, track: &DiscoverSuggestion) -> Option<usize> {
-        self.items.iter().position(|b| {
+        let wanted = key(&track.artist, &track.title);
+        self.items.iter().zip(&self.keys).position(|(b, k)| {
             if !b.link.is_empty() && b.link == track.link {
                 return true;
             }
-            b.artist.eq_ignore_ascii_case(track.artist.trim())
-                && b.title.eq_ignore_ascii_case(track.title.trim())
+            *k == wanted
                 && (b.duration == track.duration || close(b.duration, track.duration as f64))
         })
     }
@@ -81,6 +88,7 @@ impl Saved {
         let mut tmp = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
         serde_json::to_writer(&mut tmp, &next)?;
         tmp.persist(&self.path).map_err(|e| e.error)?;
+        self.keys = next.iter().map(|b| key(&b.artist, &b.title)).collect();
         self.items = next;
         self.matches.clear();
         self.matched_at = None;
@@ -180,6 +188,23 @@ mod tests {
         );
         reloaded.remove(0).unwrap();
         assert!(Saved::load(dir.path()).items().is_empty());
+    }
+    #[test]
+    fn audit42_bookmark_punctuation_variants_share_a_row_but_live_versions_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Saved::load(dir.path());
+        let mut d = example();
+        s.save(&d).unwrap();
+        d.link.clear();
+        d.title = "Night's End".into();
+        s.save(&d).unwrap();
+        assert_eq!(s.items().len(), 1);
+        d.title.push_str(" (Live)");
+        s.save(&d).unwrap();
+        assert_eq!(s.items().len(), 2);
+        s.remove(0).unwrap();
+        assert_eq!(s.find(&d), None);
+        assert_eq!(Saved::load(dir.path()).find(&example()), Some(0));
     }
     #[test]
     fn failed_bookmark_writes_keep_the_original() {

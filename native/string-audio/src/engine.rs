@@ -400,7 +400,7 @@ impl Engine {
         {
             self.play(next, 0.0, Some(0), None);
         } else {
-            self.host.event(Event::Stopped);
+            self.host.stopped(track.key);
         }
     }
 
@@ -571,8 +571,9 @@ impl Engine {
                 self.preload.request(&next.path);
                 pending.track = next;
             } else {
+                let key = track.key;
                 self.play(track, 0., None, None);
-                self.host.event(Event::Stopped);
+                self.host.stopped(key);
             }
             return;
         }
@@ -747,8 +748,9 @@ impl Engine {
                         after_end: Some(end),
                     });
                 } else {
+                    let key = track.key;
                     self.play(track, 0.0, None, None);
-                    self.host.event(Event::Stopped);
+                    self.host.stopped(key);
                 }
             }
         }

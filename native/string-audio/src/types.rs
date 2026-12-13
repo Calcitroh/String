@@ -125,6 +125,10 @@ pub trait Host: Send + 'static {
     fn next_after(&mut self, current: &Track) -> Option<Track>;
     /// Something happened.
     fn event(&mut self, event: Event);
+    /// Identify the selection that stopped so a late notification cannot end a newer preview.
+    fn stopped(&mut self, _key: u64) {
+        self.event(Event::Stopped);
+    }
 }
 
 /// The player as the screens see it.

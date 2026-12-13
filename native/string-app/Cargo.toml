@@ -20,6 +20,7 @@ string-lyrics = { path = "../string-lyrics" }
 string-extras = { path = "../string-extras" }
 string-platform = { path = "../string-platform" }
 tempfile = "3"
+sha2 = "0.11"
 eframe = "0.37"
 egui = "0.37"
 egui-wgpu = "0.37"
