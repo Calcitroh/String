@@ -305,6 +305,15 @@ impl Library {
         .take(usize::from(MAX_DEPTH) + 1)
     }
 
+    /// A desktop rescan runs on its own background thread. Let its parallel
+    /// workers and their thread-local buffers exit once the batch is done.
+    pub fn scan_once(&mut self, roots: &[PathBuf], loose: &[PathBuf]) -> ScanReport {
+        match rayon::ThreadPoolBuilder::new().build() {
+            Ok(pool) => pool.install(|| self.scan(roots, loose)),
+            Err(_) => self.scan(roots, loose),
+        }
+    }
+
     pub fn scan(&mut self, roots: &[PathBuf], loose: &[PathBuf]) -> ScanReport {
         let mut report = ScanReport::default();
         let mut found = HashMap::new();

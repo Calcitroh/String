@@ -4,7 +4,7 @@ resolver = "3"
 members = ["string-core", "string-audio", "string-platform", "string-lyrics", "string-extras", "string-app", "string-http"]
 
 [workspace.package]
-version = "4.0.2"
+version = "4.0.3"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -16,3 +16,7 @@ publish = false
 inherits = "release"
 lto = "fat"
 codegen-units = 1
+
+# The pinned DX12 backend can stop once it has found the preferred hardware.
+[patch.crates-io]
+wgpu-hal = { path = "patches/wgpu-hal" }

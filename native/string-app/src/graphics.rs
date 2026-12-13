@@ -180,6 +180,16 @@ impl Watch {
 /// egui's setup for one try: the fastest card (a real one for `Dx12Card`), the device told to favour memory over
 /// allocation speed, and `watch` hearing of the frames that fail. `broken` makes the try fail (self-tests only).
 pub fn config(t: Try, watch: Option<Arc<Watch>>, broken: bool) -> egui_wgpu::WgpuConfiguration {
+    // Give only the normal hardware attempt a one-shot preference. Explicit
+    // backends, software and retry paths must retain the full adapter list.
+    let preferred = (t == Try::Dx12Card && !broken).then(|| {
+        if wgpu::PowerPreference::from_env() == Some(wgpu::PowerPreference::LowPower) {
+            wgpu::DeviceType::IntegratedGpu
+        } else {
+            wgpu::DeviceType::DiscreteGpu
+        }
+    });
+    wgpu::hal::dx12::prefer_next_hardware_adapter(preferred);
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     setup.instance_descriptor.backends = if broken {
         wgpu::Backends::empty()
@@ -192,9 +202,16 @@ pub fn config(t: Try, watch: Option<Arc<Watch>>, broken: bool) -> egui_wgpu::Wgp
         Try::VulkanOrGl | Try::Chosen(_) => {}
     }
     let device = setup.device_descriptor.clone();
-    setup.device_descriptor = Arc::new(move |adapter| wgpu::DeviceDescriptor {
-        memory_hints: wgpu::MemoryHints::MemoryUsage,
-        ..device(adapter)
+    setup.device_descriptor = Arc::new(move |adapter| {
+        let mut d = device(adapter);
+        d.memory_hints = wgpu::MemoryHints::MemoryUsage;
+        if adapter.get_info().backend == wgpu::Backend::Dx12 {
+            // DX12 preallocates this heap. Each egui texture needs three
+            // slots. Even a full cover cache uses only about 2,100, plus
+            // transient uploads and other screens. Keep ample headroom.
+            d.required_limits.max_non_sampler_bindings = 16_384;
+        }
+        d
     });
     let base = egui_wgpu::WgpuConfiguration::default();
     let egui_own = base.on_surface_status.clone();
@@ -216,7 +233,7 @@ pub fn config(t: Try, watch: Option<Arc<Watch>>, broken: bool) -> egui_wgpu::Wgp
     egui_wgpu::WgpuConfiguration {
         surface: egui_wgpu::SurfaceConfig {
             present_mode: wgpu::PresentMode::Fifo,
-            desired_maximum_frame_latency: Some(2),
+            desired_maximum_frame_latency: Some(if t == Try::Dx12Card { 1 } else { 2 }),
         },
         wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
         on_surface_status,

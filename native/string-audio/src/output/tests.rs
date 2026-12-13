@@ -705,7 +705,7 @@ fn review_loop_restarted_after_finished_accounts_for_the_rendered_rewind() {
 /// A live gain change must reach the output of the real deck, without a reload.
 #[test]
 fn isolator_vocal_gain_changes_the_playing_deck() {
-    use crate::stems::{Binding, Mix, Processor};
+    use crate::stems::{Binding, Mix, Processor, Stems};
     let source = Song::at("isolator-live-gain", 48000);
     let position = Arc::new(Position::new());
     let (a, ar) = deck::rings(48000);
@@ -742,7 +742,7 @@ fn isolator_vocal_gain_changes_the_playing_deck() {
     frame[6] = 6144;
     frame[7] = 6144;
     mixer.stems = Some(Box::new(Processor::new(Binding {
-        frames: Arc::new(vec![frame; 44100 * 4]),
+        frames: Arc::new(Stems::from(vec![frame; 44100 * 4])),
         key,
         mix: Mix::default(),
     })));

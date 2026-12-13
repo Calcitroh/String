@@ -11,6 +11,18 @@ use crate::{
     },
 };
 
+std::thread_local! {
+    static NEXT_HARDWARE: core::cell::Cell<Option<wgt::DeviceType>> =
+        const { core::cell::Cell::new(None) };
+}
+
+/// For the next enumeration on this thread only, expose the first preferred
+/// hardware device, or the first available hardware device if none match.
+/// Passing None restores normal enumeration (including software devices).
+pub fn prefer_next_hardware_adapter(preferred: Option<wgt::DeviceType>) {
+    NEXT_HARDWARE.with(|next| next.set(preferred));
+}
+
 impl crate::Instance for super::Instance {
     type A = super::Api;
 
@@ -169,21 +181,46 @@ impl crate::Instance for super::Instance {
     ) -> Vec<crate::ExposedAdapter<super::Api>> {
         let adapters = auxil::dxgi::factory::enumerate_adapters(self.factory.clone());
 
-        adapters
-            .into_iter()
-            .filter_map(|raw| {
-                super::Adapter::expose(
-                    raw,
-                    &self.library,
-                    &self.device_factory,
-                    &self.dcomp_lib,
-                    self.flags,
-                    self.memory_budget_thresholds,
-                    self.compiler_container.clone(),
-                    self.options.clone(),
-                    self.telemetry,
-                )
-            })
-            .collect()
+        let preferred = NEXT_HARDWARE.with(|next| next.take());
+        let mut exposed = adapters.into_iter().filter_map(|raw| {
+            if preferred.is_some() {
+                // SAFETY: the adapter was just enumerated and is held by raw.
+                if let Ok(desc) = unsafe { raw.GetDesc2() } {
+                    if Dxgi::DXGI_ADAPTER_FLAG(desc.Flags as i32)
+                        .contains(Dxgi::DXGI_ADAPTER_FLAG_SOFTWARE)
+                    {
+                        return None;
+                    }
+                }
+            }
+            super::Adapter::expose(
+                raw,
+                &self.library,
+                &self.device_factory,
+                &self.dcomp_lib,
+                self.flags,
+                self.memory_budget_thresholds,
+                self.compiler_container.clone(),
+                self.options.clone(),
+                self.telemetry,
+            )
+        });
+        let Some(preferred) = preferred else {
+            return exposed.collect();
+        };
+        // DX12 reports hardware as UMA (integrated) or discrete. Keep the
+        // same first-in-class tie breaking as the application, without
+        // creating D3D12 devices for every subsequent adapter.
+        let mut alternate = None;
+        for adapter in exposed.by_ref() {
+            let kind = adapter.info.device_type;
+            if kind == preferred {
+                return alloc::vec![adapter];
+            }
+            if kind != wgt::DeviceType::Cpu && alternate.is_none() {
+                alternate = Some(adapter);
+            }
+        }
+        alternate.into_iter().collect()
     }
 }

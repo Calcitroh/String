@@ -1,6 +1,6 @@
 mod feedback;
 mod timing;
-use crate::playback::Session;
+use crate::playback::{LibrarySnapshot, Session};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use egui::Context;
 use feedback::Feedback;
@@ -43,7 +43,7 @@ fn documents() -> Option<PathBuf> {
 struct Batch {
     state: Option<State>,
     listening: Option<Listening>,
-    library: Option<Library>,
+    library: Option<LibrarySnapshot>,
     /// Playlist pictures to delete once `state` is saved.
     pics: Vec<String>,
 }
@@ -95,7 +95,13 @@ fn write<T: Model>(src: Option<T>, doc: &mut Document<T>, backups: &mut Vec<Stri
         return Write::Skipped;
     };
     doc.value = src;
-    match doc.save() {
+    write_result::<T>(doc.save(), backups)
+}
+fn write_result<T: Model>(
+    result: io::Result<string_core::data::SaveResult>,
+    backups: &mut Vec<String>,
+) -> Write {
+    match result {
         Ok(r) => {
             if let Some(e) = r.backup_error {
                 backups.push(format!("Backup of {}: {e}", T::NAME));
@@ -125,9 +131,9 @@ impl Storage {
             ));
         }
         let mut s = Session::new(
-            profile.state.value.clone(),
-            profile.listening.value.clone(),
-            profile.library.value.clone(),
+            std::mem::take(&mut profile.state.value),
+            std::mem::take(&mut profile.listening.value),
+            std::mem::take(&mut profile.library.value),
         );
         // Only Stats uses the Spotify history: it comes in later, and a file that can't be read is reported there.
         s.load_spotify(folder.clone(), ctx);
@@ -139,6 +145,12 @@ impl Storage {
             .spawn(move || {
                 while let Ok(job) = rx.recv() {
                     job(&mut profile);
+                    // Each save job supplies a fresh snapshot.
+                    // Keep conflict fingerprints and backup dates, but let go of
+                    // the potentially large payloads between jobs, even on error.
+                    profile.state.value = State::default();
+                    profile.listening.value = Listening::default();
+                    profile.library.value = Library::default();
                     ctx.request_repaint();
                 }
             })?;
@@ -236,7 +248,13 @@ impl Storage {
             r.files = [
                 write(b.state, &mut profile.state, &mut r.backup_errors),
                 write(b.listening, &mut profile.listening, &mut r.backup_errors),
-                write(b.library, &mut profile.library, &mut r.backup_errors),
+                match b.library {
+                    Some(snapshot) => write_result::<Library>(
+                        profile.library.save_snapshot(&snapshot),
+                        &mut r.backup_errors,
+                    ),
+                    None => Write::Skipped,
+                },
             ];
             if matches!(r.files[0], Write::Saved) {
                 // state.json on disk no longer names them (unless a playlist took one back meanwhile).
@@ -308,6 +326,96 @@ fn broken() -> Receipt {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    #[ignore = "synthetic library handoff cost, without disk I/O"]
+    fn measure_library_handoff() {
+        let mut library = Library::default();
+        for n in 0..12_000 {
+            let mut t = string_core::library::Track {
+                path: format!(
+                    r"F:\Music\Generated Artist {}\Album {}\Song {n}.wav",
+                    n % 80,
+                    n % 600
+                ),
+                ..Default::default()
+            };
+            t.tags.title = format!("Track {n}");
+            t.tags.artist = format!("Generated Artist {}", n % 80);
+            t.tags.album = format!("Album {}", n % 600);
+            library.tracks.push(t);
+        }
+        let mut session = Session::new(State::default(), Default::default(), library);
+        for _ in 0..10 {
+            let start = Instant::now();
+            let full = std::hint::black_box((*session.library).clone());
+            let old = start.elapsed();
+            session.library_dirty = true;
+            let start = Instant::now();
+            let job = std::hint::black_box(Batch::take(&mut session));
+            let new = start.elapsed();
+            assert_eq!(full.tracks.len(), job.library.unwrap().tracks.len());
+            println!("handoff_ns {} {}", old.as_nanos(), new.as_nanos());
+        }
+    }
+
+    #[test]
+    fn queued_library_is_shared_then_isolated_and_conflicts_still_win() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = folder(dir.path(), true);
+        let (mut store, mut session) = Storage::open(&folder, &Context::default()).unwrap();
+        session.library.tracks.push(string_core::library::Track {
+            path: "before.wav".into(),
+            ..Default::default()
+        });
+        session.library_dirty = true;
+        let batch = Batch::take(&mut session);
+        let queued = batch.library.unwrap();
+        assert!(std::ptr::eq(&*queued, &*session.library));
+        session.library.tracks[0].path = "after.wav".into();
+        assert_eq!(queued.tracks[0].path, "before.wav");
+        assert!(!std::ptr::eq(&*queued, &*session.library));
+        session.library_dirty = true;
+        assert!(!store.flush(&mut session).failed());
+        let saved = folder.open().unwrap();
+        assert_eq!(saved.library.value.tracks[0].path, "after.wav");
+        let path = dir.path().join("library.json");
+        let outside = br#"{"tracks":[]}"#;
+        fs::write(&path, outside).unwrap();
+        session.library_dirty = true;
+        assert!(store.flush(&mut session).failed());
+        assert_eq!(fs::read(path).unwrap(), outside);
+    }
+
+    #[test]
+    fn writer_releases_snapshots_without_forgetting_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = folder(dir.path(), true);
+        let state = dir.path().join("state.json");
+        fs::write(&state, br#"{"v":1,"extra":"sentinel"}"#).unwrap();
+        let (mut store, mut s) = Storage::open(&folder, &Context::default()).unwrap();
+        let empty = |store: &Storage| {
+            let (tx, rx) = bounded(1);
+            store.with_profile(move |p| {
+                tx.send(!p.state.value.fields.contains_key("extra"))
+                    .unwrap()
+            });
+            assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        };
+        empty(&store);
+        assert_eq!(s.field("extra"), "sentinel");
+        s.set_field("extra", "edited".into());
+        assert!(!store.flush(&mut s).failed());
+        empty(&store);
+        assert_eq!(folder.open().unwrap().state.value.fields["extra"], "edited");
+        let outside = br#"{"v":1,"extra":"external"}"#;
+        fs::write(&state, outside).unwrap();
+        s.set_field("extra", "local".into());
+        assert!(store.flush(&mut s).failed());
+        empty(&store);
+        assert_eq!(fs::read(&state).unwrap(), outside);
+        assert_eq!(s.field("extra"), "local");
+    }
 
     #[test]
     fn playlist_actions_edit_only_the_selected_recovered_list() {

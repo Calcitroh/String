@@ -14,6 +14,7 @@ path = "src/main.rs"
 profile-pilot = []
 
 [dependencies]
+memmap2 = "0.9"
 string-core = { path = "../string-core" }
 string-audio = { path = "../string-audio" }
 string-lyrics = { path = "../string-lyrics" }

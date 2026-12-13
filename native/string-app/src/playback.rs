@@ -75,10 +75,36 @@ struct Previewed {
     counted: bool,
 }
 
+/// Readers can retain the exact scan result they were handed. Changes while
+/// a background reader is active get a private copy, never a mutable alias.
+#[derive(Clone)]
+pub struct LibrarySnapshot(Arc<Library>);
+
+impl std::ops::Deref for LibrarySnapshot {
+    type Target = Library;
+
+    fn deref(&self) -> &Library {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for LibrarySnapshot {
+    fn deref_mut(&mut self) -> &mut Library {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+#[cfg(test)]
+impl LibrarySnapshot {
+    pub fn into_library(self) -> Library {
+        Arc::unwrap_or_clone(self.0)
+    }
+}
+
 pub struct Session {
     pub state: State,
     pub listening: Listening,
-    pub library: Library,
+    pub library: LibrarySnapshot,
     pub models: Models,
     pub state_dirty: bool,
     pub listening_dirty: bool,
@@ -154,7 +180,7 @@ impl Session {
         Self {
             state,
             listening,
-            library,
+            library: LibrarySnapshot(Arc::new(library)),
             models,
             state_dirty: legacy,
             listening_dirty: false,
@@ -226,6 +252,9 @@ impl Session {
     }
     /// `rebuild` without replaying the card grids' rise: the pages still show what changed.
     fn rebuild_models(&mut self) {
+        // A refresh reads only the library, state and links. Let it reuse the old
+        // index's allocations. Lists and covers still on screen own their Arcs.
+        drop(std::mem::take(&mut self.models));
         self.models = Models::build_linked(&self.library, &self.state, &self.album_links);
         for id in &self.failed {
             if let Some(s) = self.models.catalog.tracks.get_mut(id) {
@@ -1326,7 +1355,7 @@ mod player_tests {
             let mut restored = Session::new(
                 serde_json::from_slice(&saved).unwrap(),
                 s.listening,
-                s.library,
+                s.library.into_library(),
             );
             restored.resume(&p);
             assert_eq!(restored.state.queue.current(), Some(next));

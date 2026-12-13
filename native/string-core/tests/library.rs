@@ -242,6 +242,28 @@ fn twelve_thousand() {
         "12,000 WAV files, {} rayon workers: cold {cold_time:?}, cached {warm_time:?}",
         rayon::current_num_threads()
     );
+    // Compare both pool lifetimes against the very same files and OS cache.
+    for trial in 0..6 {
+        for temporary in [trial % 2 == 0, trial % 2 != 0] {
+            let mut library = Library::default();
+            let run = |l: &mut Library| {
+                if temporary {
+                    l.scan_once(&roots, &[])
+                } else {
+                    l.scan(&roots, &[])
+                }
+            };
+            let start = Instant::now();
+            let cold = run(&mut library);
+            let read = start.elapsed();
+            let start = Instant::now();
+            let cached = run(&mut library);
+            let reuse = start.elapsed();
+            assert_eq!((cold.read, cached.reused, cached.read), (12000, 12000, 0));
+            assert!(cold.issues.is_empty() && cached.issues.is_empty());
+            println!("scan_us {temporary} {} {}", read.as_micros(), reuse.as_micros());
+        }
+    }
 }
 #[test]
 fn a_cache_with_numbers_string_1x_accepts_still_opens() {

@@ -191,6 +191,7 @@ fn run(
         let previous = std::mem::replace(&mut mixer.lock().unwrap().stems, prepared);
         drop(previous);
     };
+    let mut bound = None;
     loop {
         let wait = if engine.busy() {
             Duration::from_millis(3)
@@ -201,13 +202,23 @@ fn run(
         };
         match rx.recv_timeout(wait) {
             Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => break,
-            Ok(Msg::Stems(b)) => install(b),
+            Ok(Msg::Stems(b)) => {
+                bound = remember(&b);
+                install(b)
+            }
             Ok(Msg::Cmd(c)) => {
+                hint(&bound, &c);
                 engine.command(c);
                 while let Ok(m) = rx.try_recv() {
                     match m {
-                        Msg::Stems(b) => install(b),
-                        Msg::Cmd(c) => engine.command(c),
+                        Msg::Stems(b) => {
+                            bound = remember(&b);
+                            install(b)
+                        }
+                        Msg::Cmd(c) => {
+                            hint(&bound, &c);
+                            engine.command(c)
+                        }
                         Msg::Quit => return,
                     }
                 }
@@ -217,4 +228,23 @@ fn run(
         engine.pump();
         out.update(&mut engine);
     }
+}
+
+type Bound = Option<(u64, Arc<crate::stems::Stems>)>;
+
+/// The split bound to the player, and the key of the song it belongs to.
+fn remember(binding: &Option<Box<crate::stems::Binding>>) -> Bound {
+    binding.as_ref().map(|b| (b.key, b.frames.clone()))
+}
+
+/// A seek reaches this thread before the sound thread gets there: the split starts reading at
+/// its target, so the stems are ready for the first frame after the jump.
+fn hint(bound: &Bound, cmd: &Command) {
+    let Some((key, stems)) = bound else { return };
+    let secs = match *cmd {
+        Command::Seek(secs) => secs,
+        Command::SeekTrack { key: k, position } if k == *key => position,
+        _ => return,
+    };
+    stems.prefetch((secs.max(0.) * crate::stems::RATE as f64) as usize);
 }

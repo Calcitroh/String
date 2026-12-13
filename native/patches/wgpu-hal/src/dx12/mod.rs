@@ -85,6 +85,7 @@ mod descriptor;
 mod device;
 mod device_creation;
 mod instance;
+pub use instance::prefer_next_hardware_adapter;
 mod pipeline_desc;
 mod sampler;
 mod shader_compilation;

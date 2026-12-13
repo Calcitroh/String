@@ -564,11 +564,14 @@ impl<T: Model> Document<T> {
         self.previous.is_some()
     }
     pub fn json(&self) -> io::Result<Vec<u8>> {
-        if !self.value.valid() {
+        Self::json_for(&self.value)
+    }
+    fn json_for(value: &T) -> io::Result<Vec<u8>> {
+        if !value.valid() {
             return Err(invalid("unsupported document version"));
         }
         let mut bytes = Vec::new();
-        self.value
+        value
             .serialize(&mut serde_json::Serializer::with_formatter(
                 &mut bytes, Compact,
             ))
@@ -576,7 +579,14 @@ impl<T: Model> Document<T> {
         Ok(text::write_json(bytes))
     }
     pub fn save(&mut self) -> io::Result<SaveResult> {
-        let bytes = self.json()?;
+        self.save_bytes(self.json()?)
+    }
+    /// Write a caller-owned snapshot with the same conflict and backup rules.
+    /// Only the disk fingerprint and backup bookkeeping change, not self.value.
+    pub fn save_snapshot(&mut self, value: &T) -> io::Result<SaveResult> {
+        self.save_bytes(Self::json_for(value)?)
+    }
+    fn save_bytes(&mut self, bytes: Vec<u8>) -> io::Result<SaveResult> {
         let dir = &self.folder.root;
         fs::create_dir_all(dir)?;
         // The stable sibling lock survives replacement and is released by the OS on exit.

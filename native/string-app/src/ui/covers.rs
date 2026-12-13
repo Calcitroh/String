@@ -51,6 +51,15 @@ impl Size {
             Self::Medium | Self::Large => 4,
         }
     }
+    /// Index into `Footprint::textures`.
+    fn class(self) -> usize {
+        match self {
+            Self::Row(_) => 0,
+            Self::Small => 1,
+            Self::Medium => 2,
+            Self::Large => 3,
+        }
+    }
 }
 
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -74,15 +83,35 @@ struct ContentKey {
 
 struct Pixels {
     cover: ColorImage,
-    record: Option<ColorImage>,
     ambient: Option<ColorImage>,
 }
 
 #[derive(Clone)]
 pub struct Art {
     pub cover: TextureHandle,
-    pub record: Option<TextureHandle>,
     pub ambient: Option<TextureHandle>,
+}
+
+/// What the cache holds at one moment, for a memory probe around minimising and restoring. It only counts: nothing
+/// decides from it. While minimised egui paints nothing, so `poll` doesn't run: covers decoded meanwhile wait here on
+/// the CPU (`waiting`) and are uploaded on the first restored frames, and a texture dropped then is only freed on the
+/// graphics card at the first painted frame.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Footprint {
+    /// Textures per size class: row, small, medium, large.
+    pub textures: [usize; 4],
+    /// What those textures take on the graphics card (RGBA, no mipmaps), the large covers' light included.
+    pub texture_bytes: usize,
+    /// Pictures decoded and not uploaded yet.
+    pub waiting: usize,
+    pub waiting_bytes: usize,
+    /// Covers asked for and not decoded yet.
+    pub queued: usize,
+}
+
+fn rgba_bytes([w, h]: [usize; 2]) -> usize {
+    w * h * 4
 }
 
 enum DedupStatus {
@@ -165,11 +194,31 @@ impl CoverCache {
                 let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
                 let mut resizer = Resizer::new();
                 let mut raw_buf = Vec::<u8>::with_capacity(64 * 1024);
+                let mut used = false;
                 loop {
                     let (epoch, key) = {
                         let mut s = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                         while s.jobs.is_empty() && !s.closed {
-                            s = shared.wake.wait(s).unwrap_or_else(|e| e.into_inner());
+                            if used {
+                                // Reuse scratch space during a scroll. After the burst
+                                // release large files and resize buffers once, off-lock.
+                                let (guard, timeout) = shared
+                                    .wake
+                                    .wait_timeout(s, std::time::Duration::from_secs(1))
+                                    .unwrap_or_else(|e| e.into_inner());
+                                s = guard;
+                                if timeout.timed_out() && s.jobs.is_empty() && !s.closed {
+                                    drop(s);
+                                    resizer = Resizer::new();
+                                    if raw_buf.capacity() > 256 * 1024 {
+                                        raw_buf = Vec::new();
+                                    }
+                                    used = false;
+                                    s = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                                }
+                            } else {
+                                s = shared.wake.wait(s).unwrap_or_else(|e| e.into_inner());
+                            }
                         }
                         if s.closed {
                             break;
@@ -180,6 +229,7 @@ impl CoverCache {
                             None => continue,
                         }
                     };
+                    used = true;
                     if worker_process(&shared, epoch, key, &mut resizer, &mut raw_buf) {
                         ctx.request_repaint();
                     }
@@ -249,7 +299,6 @@ impl CoverCache {
                         let upload = |p| ctx.load_texture("cover", p, TextureOptions::LINEAR);
                         let art = Art {
                             cover: upload(pixels.cover),
-                            record: pixels.record.map(upload),
                             ambient: pixels.ambient.map(upload),
                         };
                         self.textures.insert(
@@ -419,6 +468,27 @@ impl CoverCache {
         self.entries.clear();
         self.textures.clear();
     }
+
+    /// A count for memory probes (see `Footprint`). One short lock; safe to call from `logic` while minimised.
+    #[allow(dead_code)]
+    pub fn footprint(&self) -> Footprint {
+        let mut f = Footprint::default();
+        for t in self.textures.values() {
+            f.textures[t.size.class()] += 1;
+            f.texture_bytes += rgba_bytes(t.art.cover.size())
+                + t.art.ambient.as_ref().map_or(0, |a| rgba_bytes(a.size()));
+        }
+        let s = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+        f.queued = s.jobs.len();
+        for item in &s.ready {
+            if let ReadyItem::Decoded { pixels, .. } = item {
+                f.waiting += 1;
+                f.waiting_bytes += rgba_bytes(pixels.cover.size)
+                    + pixels.ambient.as_ref().map_or(0, |a| rgba_bytes(a.size));
+            }
+        }
+        f
+    }
 }
 
 fn hash_bytes(bytes: &[u8]) -> (u64, u32) {
@@ -578,7 +648,11 @@ fn limited(mut reader: ImageReader<impl std::io::BufRead + Seek>) -> Option<Dyna
     reader.decode().ok().filter(has_pixels)
 }
 fn decode_raw_bytes(bytes: &[u8]) -> Option<DynamicImage> {
-    limited(ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?)
+    limited(
+        ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?,
+    )
 }
 
 /// A picture of no width or height (a broken file) counts as none: resizing it would stop a cover worker.
@@ -794,11 +868,9 @@ fn process_image(
             ];
         }
     }
-    let mut result = Pixels {
-        cover: color(&im),
-        record: None,
-        ambient: None,
-    };
+    // Large is consumed only as a grooved record and its blurred light.
+    // Derive the light first, then reuse the same pixel buffer for the disc.
+    let mut ambient = None;
     if size == Size::Large {
         let mut bg = image::imageops::blur(
             &image::imageops::resize(&im, 160, 96, FilterType::Triangle),
@@ -810,7 +882,7 @@ fn process_image(
                 *c = (5. + *c as f32 * 0.144 * (1. - 0.78 * d.min(1.))) as u8;
             }
         }
-        result.ambient = Some(color(&bg));
+        ambient = Some(color(&bg));
         for (x, y, p) in im.enumerate_pixels_mut() {
             let dx = (x as f32 + 0.5) * 2. / px as f32 - 1.;
             let dy = (y as f32 + 0.5) * 2. / px as f32 - 1.;
@@ -823,9 +895,11 @@ fn process_image(
                 *c = (*c as f32 * gain + sheen) as u8;
             }
         }
-        result.record = Some(color(&im));
     }
-    result
+    Pixels {
+        cover: color(&im),
+        ambient,
+    }
 }
 
 #[cfg(test)]
@@ -870,6 +944,21 @@ mod tests {
     }
 
     #[test]
+    fn large_art_keeps_the_grooves_and_uses_unmodified_pixels_for_light() {
+        let source = RgbaImage::from_pixel(960, 960, Rgba([120, 40, 200, 255]));
+        let mut r = Resizer::new();
+        let p = process_image(DynamicImage::ImageRgba8(source), Size::Large, None, &mut r);
+        assert_eq!(p.cover.size, [960, 960]);
+        let bg = p.ambient.unwrap();
+        assert_eq!(bg.size, [160, 96]);
+        assert_eq!(bg[(80, 48)].a(), 255);
+        // The light peaks at 45% height. At y=48 the original red channel (120) gives 21.
+        assert_eq!(bg[(80, 48)].r(), 21);
+        assert!(p.cover.pixels.iter().any(|v| v.r() < 105));
+        assert!(p.cover.pixels.iter().any(|v| v.r() >= 120));
+    }
+
+    #[test]
     fn identical_cover_bytes_share_one_gpu_texture() {
         let dir = tempfile::tempdir().unwrap();
         let img = RgbaImage::from_pixel(16, 16, Rgba([120, 40, 200, 255]));
@@ -910,5 +999,87 @@ mod tests {
         );
         assert_eq!(covers.textures.len(), 1);
         assert_eq!(covers.entries.len(), 2);
+    }
+
+    fn pattern_source(seed: &str) -> Arc<CoverSource> {
+        // no file, no embedded art, no folder picture: the pattern, so no disk is read
+        Arc::new(CoverSource {
+            seed: seed.into(),
+            ..Default::default()
+        })
+    }
+
+    fn wait_for(mut done: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done() && std::time::Instant::now() < deadline {
+            thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_minimised_gap_keeps_every_texture_and_restore_decodes_nothing() {
+        let ctx = Context::default();
+        let mut covers = CoverCache::new(&ctx);
+        let src = pattern_source("restore");
+        let mut art = None;
+        wait_for(|| {
+            covers.poll(&ctx);
+            art = covers.get(&src, Size::Medium, None);
+            art.is_some()
+        });
+        let art = art.expect("cover loaded");
+        let before = covers.footprint();
+        assert_eq!(before.textures, [0, 0, 1, 0]);
+        assert_eq!(before.texture_bytes, 420 * 420 * 4);
+
+        // Minimised: neither `poll` nor `get` runs.
+        thread::sleep(std::time::Duration::from_millis(50));
+
+        // The first restored frame draws the same texture, with nothing queued to decode again.
+        covers.poll(&ctx);
+        let again = covers
+            .get(&src, Size::Medium, None)
+            .expect("drawn on the first restored frame");
+        assert_eq!(again.cover.id(), art.cover.id());
+        assert!(covers.pending.is_empty());
+        assert_eq!(covers.footprint(), before);
+    }
+
+    #[test]
+    fn covers_decoded_while_minimised_wait_on_the_cpu_and_upload_on_restore() {
+        let ctx = Context::default();
+        let mut covers = CoverCache::new(&ctx);
+        let sources: Vec<_> = (0..6)
+            .map(|i| pattern_source(&format!("minimised {i}")))
+            .collect();
+        for s in &sources {
+            assert!(covers.get(s, Size::Small, None).is_none());
+        }
+
+        // Minimised from here: no `poll`. The workers still finish what was asked for before.
+        wait_for(|| covers.footprint().waiting == sources.len());
+        let held = covers.footprint();
+        assert_eq!(held.waiting, sources.len());
+        assert_eq!(held.waiting_bytes, sources.len() * 176 * 176 * 4);
+        assert_eq!(held.textures, [0; 4]);
+        assert_eq!(held.queued, 0);
+
+        // Restore: the budget uploads four small covers on the first frame and the rest on the next, without decoding
+        // any again.
+        let first = UPLOAD_BUDGET_PER_FRAME as usize;
+        covers.poll(&ctx);
+        let f = covers.footprint();
+        assert_eq!(f.textures, [0, first, 0, 0]);
+        assert_eq!(f.waiting, sources.len() - first);
+        covers.poll(&ctx);
+        let f = covers.footprint();
+        assert_eq!(f.textures, [0, sources.len(), 0, 0]);
+        assert_eq!(f.waiting, 0);
+        assert_eq!(f.texture_bytes, held.waiting_bytes);
+        for s in &sources {
+            assert!(covers.get(s, Size::Small, None).is_some());
+        }
+        assert!(covers.pending.is_empty());
+        assert_eq!(covers.footprint().queued, 0);
     }
 }

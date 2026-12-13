@@ -166,7 +166,7 @@ pub struct Models {
     pub duration: f64,
     pub recent_songs: Vec<String>,
     pub album_info: HashMap<String, AlbumInfo>,
-    title_order: Vec<String>,
+    title_order: Ids,
     text_keys: HashMap<String, Box<[u8]>>,
 }
 pub struct AlbumInfo {
@@ -647,10 +647,12 @@ impl Models {
             let s = &by_id[id];
             (&text_keys[&s.title], &text_keys[&s.artist])
         });
-        let mut recent_songs = catalog.songs.clone();
-        recent_songs.sort_by_key(|id| Reverse(by_id[id].added));
-        recent_songs.truncate(14);
-        let title_order = catalog.songs.clone();
+        // Keep the title-order ties stable without duplicating the entire
+        // library just to retain the most recent fourteen paths.
+        let mut recent: Vec<_> = catalog.songs.iter().collect();
+        recent.sort_by_key(|id| Reverse(by_id[*id].added));
+        let recent_songs = recent.into_iter().take(14).cloned().collect();
+        let title_order = catalog.songs.clone().into();
         let mut m = Self {
             by_id,
             catalog,
@@ -689,9 +691,14 @@ impl Models {
         let sort = state.fields.get("sort").unwrap_or(&Value::Null);
         // Every stable page sort starts from library order (title, then artist).
         let ids = &mut self.catalog.songs;
-        ids.clone_from(&self.title_order);
+        if ids.len() == self.title_order.len() {
+            ids.clone_from_slice(&self.title_order);
+        } else {
+            *ids = self.title_order.to_vec();
+        }
         let keys = &self.text_keys;
         let missing_last = |name: &str| &keys[if name.is_empty() { "\u{ffff}" } else { name }];
+        let reverse = sort["dir"].as_f64().is_some_and(|d| d < 0.);
         match sort["key"].as_str() {
             Some("artist") => ids.sort_by_cached_key(|id| {
                 let s = &self.by_id[id];
@@ -705,9 +712,15 @@ impl Models {
             Some("duration") => {
                 ids.sort_by(|a, b| self.by_id[a].duration.total_cmp(&self.by_id[b].duration))
             }
+            // The default page can share the immutable title index. A later
+            // sort creates a new snapshot and never mutates a visible list.
+            _ if !reverse => {
+                self.songs = self.title_order.clone();
+                return;
+            }
             _ => {}
         }
-        if sort["dir"].as_f64().is_some_and(|d| d < 0.) {
+        if reverse {
             ids.reverse();
         }
         self.songs = ids.clone().into();
