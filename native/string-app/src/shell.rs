@@ -272,6 +272,7 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
         ),
         (Route::Liked, "heart", v.s.models.liked.len().to_string()),
         (Route::Stats, "chart", short_time(today)),
+        (Route::Isolator, "sliders", v.views.isolator.badge().into()),
     ];
     // rows 38 px tall, 1 px apart; in String's own theme the one open is lit by a tint fading to the right and a
     // glowing edge; a theme with boxed buttons draws a box in each row, 5 px apart, the open one lighter
@@ -365,7 +366,7 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
         ui,
         v,
         Rect::from_min_max(
-            pos2(r.left(), (top + 254.).min(r.bottom() - 40.)),
+            pos2(r.left(), (top + 293.).min(r.bottom() - 40.)),
             pos2(r.right(), r.bottom() - 40.),
         ),
     );

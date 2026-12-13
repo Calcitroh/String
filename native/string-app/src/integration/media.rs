@@ -307,7 +307,12 @@ impl Transport {
         }
         // the playing song's picture goes up only while it is shared on Discord, playing, and its own
         let sharing = s.setting("discord").as_bool().unwrap_or(false)
-            && !s.setting("discordId").as_str().unwrap_or("").trim().is_empty();
+            && !s
+                .setting("discordId")
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .is_empty();
         if let (Some(song), Some((source, bytes))) = (song, &self.jpeg)
             && *song.cover == **source
             && uploads_cover(sharing, st.playing, has_image(&song.cover))

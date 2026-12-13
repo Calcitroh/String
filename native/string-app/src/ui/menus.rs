@@ -553,13 +553,9 @@ impl Session {
             return vec![];
         };
         let items = pl["items"].as_array_mut().unwrap();
-        let mut fresh = vec![];
-        for id in ids {
-            let has = |v: &Value| v.as_str() == Some(id) || v["id"] == *id;
-            if !items.iter().any(has) && !fresh.contains(id) {
-                fresh.push(id.clone());
-            }
-        }
+        let mut seen: std::collections::HashSet<&str> = items.iter()
+            .filter_map(|v| v.as_str().or_else(|| v["id"].as_str())).collect();
+        let fresh: Vec<_> = ids.iter().filter(|id| seen.insert(id.as_str())).cloned().collect();
         if fresh.is_empty() {
             return fresh;
         }
@@ -598,6 +594,7 @@ impl Session {
         };
         let items = pl["items"].as_array_mut().unwrap();
         let before = items.len();
+        let places: std::collections::HashSet<_> = places.iter().copied().collect();
         let mut i = 0;
         items.retain(|_| {
             i += 1;

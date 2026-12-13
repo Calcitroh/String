@@ -21,6 +21,7 @@ pub struct Views {
     /// "Your week", while it is open.
     pub recap: Option<crate::screens::recap::RecapView>,
     pub lyrics: Option<crate::screens::lyrics::LyricsView>,
+    pub isolator: crate::screens::isolator::Studio,
     pub stats: crate::screens::stats::StatsView,
     pub history: History,
     pub overlay: Option<Overlay>,

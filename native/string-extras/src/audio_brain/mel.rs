@@ -4,10 +4,7 @@
 use realfft::RealFftPlanner;
 use std::{f32::consts::PI, fs::File, path::Path, sync::OnceLock};
 use symphonia::core::{
-    codecs::{
-        audio::AudioDecoderOptions,
-        registry::CodecRegistry,
-    },
+    codecs::{audio::AudioDecoderOptions, registry::CodecRegistry},
     common::Tier,
     errors::Error as SymphoniaError,
     formats::{FormatOptions, TrackType, probe::Hint},
@@ -44,7 +41,12 @@ pub fn decode_mono_16k(path: &Path) -> Result<Vec<f32>, String> {
         hint.with_extension(ext);
     }
     let mut format = symphonia::default::get_probe()
-        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .probe(
+            &hint,
+            mss,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
         .map_err(|e| format!("probe failed: {e}"))?;
     let track = format
         .default_track(TrackType::Audio)
@@ -71,7 +73,7 @@ pub fn decode_mono_16k(path: &Path) -> Result<Vec<f32>, String> {
             Ok(Some(p)) => p,
             Ok(None) => break,
             Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                break
+                break;
             }
             Err(SymphoniaError::ResetRequired) => {
                 decoder.reset();
@@ -115,7 +117,11 @@ pub fn resample_linear(samples: &[f32], from_sr: u32, to_sr: u32) -> Vec<f32> {
     let ratio = from_sr as f64 / to_sr as f64;
     let out_len = ((samples.len() as f64) / ratio).floor() as usize;
     let mut out = Vec::with_capacity(out_len);
-    let radius = if ratio > 1.5 { (ratio * 0.5).ceil() as usize } else { 0 };
+    let radius = if ratio > 1.5 {
+        (ratio * 0.5).ceil() as usize
+    } else {
+        0
+    };
     for i in 0..out_len {
         let pos = i as f64 * ratio;
         if radius > 0 {
@@ -152,56 +158,42 @@ pub fn mel_patches(samples_16k: &[f32]) -> Result<(usize, Vec<f32>), String> {
     let mut scratch = r2c.make_scratch_vec();
 
     let n_frames = (samples_16k.len() - N_FFT) / HOP + 1;
-    let mut frames = vec![0.0_f32; n_frames * N_MELS];
     let mut power = vec![0.0_f32; n_bins];
-
-    for f in 0..n_frames {
-        let start = f * HOP;
-        for i in 0..N_FFT {
-            input[i] = samples_16k[start + i] * hann[i];
-        }
-        r2c.process_with_scratch(&mut input, &mut spectrum, &mut scratch)
-            .map_err(|e| format!("FFT error: {e}"))?;
-        for (b, c) in spectrum.iter().enumerate() {
-            power[b] = c.re * c.re + c.im * c.im;
-        }
-        let row = &mut frames[f * N_MELS..(f + 1) * N_MELS];
-        for (m, weights) in filterbank.iter().enumerate() {
-            let mut energy = 0.0_f32;
-            for &(bin, w) in weights {
-                energy += power[bin] * w;
-            }
-            // Essentia TensorflowInputMusiCNN compression: ln(10000 * mel + 1)
-            row[m] = (10_000.0 * energy + 1.0).ln();
-        }
-    }
-
+    // Only transform frames the model consumes. A short final input stays zero padded.
     let patch_elems = PATCH_FRAMES * N_MELS;
-    if n_frames < PATCH_FRAMES {
-        // Zero-pad short clips into a single [128, 96] patch.
-        let mut padded = vec![0.0_f32; patch_elems];
-        padded[..n_frames * N_MELS].copy_from_slice(&frames);
-        return Ok((1, padded));
-    }
-
-    // Pick evenly spaced patches across the middle 10%..90% of longer tracks to skip silent intros/outros.
-    let max_start = n_frames - PATCH_FRAMES;
-    let available = (max_start / PATCH_FRAMES) + 1;
-    let count = available.min(MAX_PATCHES);
+    let max_start = n_frames.saturating_sub(PATCH_FRAMES);
+    let count = (n_frames / PATCH_FRAMES).clamp(1, MAX_PATCHES);
     let (lo, hi) = if count >= 3 && max_start > PATCH_FRAMES * 2 {
         (max_start / 10, max_start - max_start / 10)
     } else {
         (0, max_start)
     };
-    let mut out = Vec::with_capacity(count * patch_elems);
-    for k in 0..count {
+    let mut out = vec![0.0_f32; count * patch_elems];
+    for (k, patch) in out.chunks_exact_mut(patch_elems).enumerate() {
         let start_frame = if count == 1 {
             (lo + hi) / 2
         } else {
             lo + (hi - lo) * k / (count - 1)
         };
-        let off = start_frame * N_MELS;
-        out.extend_from_slice(&frames[off..off + patch_elems]);
+        for (j, row) in patch.chunks_exact_mut(N_MELS).take(n_frames).enumerate() {
+            let start = (start_frame + j) * HOP;
+            for i in 0..N_FFT {
+                input[i] = samples_16k[start + i] * hann[i];
+            }
+            r2c.process_with_scratch(&mut input, &mut spectrum, &mut scratch)
+                .map_err(|e| format!("FFT error: {e}"))?;
+            for (b, c) in spectrum.iter().enumerate() {
+                power[b] = c.re * c.re + c.im * c.im;
+            }
+            for (m, weights) in filterbank.iter().enumerate() {
+                let mut energy = 0.0_f32;
+                for &(bin, w) in weights {
+                    energy += power[bin] * w;
+                }
+                // Essentia TensorflowInputMusiCNN compression: ln(10000 * mel + 1)
+                row[m] = (10_000.0 * energy + 1.0).ln();
+            }
+        }
     }
     Ok((count, out))
 }
@@ -238,9 +230,7 @@ fn slaney_mel_filterbank(sr: f32, n_fft: usize, n_mels: usize) -> Vec<Vec<(usize
     let freqs: Vec<f32> = (0..=n_mels + 1)
         .map(|i| mel_to_hz_slaney(mel_min + (mel_max - mel_min) * i as f32 / (n_mels + 1) as f32))
         .collect();
-    let bin_freqs: Vec<f32> = (0..n_bins)
-        .map(|b| b as f32 * sr / n_fft as f32)
-        .collect();
+    let bin_freqs: Vec<f32> = (0..n_bins).map(|b| b as f32 * sr / n_fft as f32).collect();
 
     let mut bank = Vec::with_capacity(n_mels);
     for m in 0..n_mels {
@@ -264,4 +254,27 @@ fn slaney_mel_filterbank(sr: f32, n_fft: usize, n_mels: usize) -> Vec<Vec<(usize
         bank.push(weights);
     }
     bank
+}
+
+#[cfg(test)]
+mod sampling_tests {
+    use super::*;
+
+    #[test]
+    fn centers_single_patch_and_pads_short_audio() {
+        let samples: Vec<_> = (0..N_FFT + (PATCH_FRAMES + 9) * HOP)
+            .map(|i| ((i as f32) * 0.0123).sin())
+            .collect();
+        let (n, centered) = mel_patches(&samples).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(
+            centered,
+            mel_patches(&samples[5 * HOP..samples.len() - 5 * HOP])
+                .unwrap()
+                .1
+        );
+        let (_, short) = mel_patches(&samples[..N_FFT]).unwrap();
+        assert!(short[..N_MELS].iter().any(|&v| v > 0.));
+        assert!(short[N_MELS..].iter().all(|&v| v == 0.));
+    }
 }

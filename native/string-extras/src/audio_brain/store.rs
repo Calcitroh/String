@@ -37,9 +37,9 @@ struct DiskProfile {
     emb: String,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct AudioBrainStore {
-    songs: HashMap<String, AudioProfile>,
+    songs: HashMap<String, std::sync::Arc<AudioProfile>>,
     revision: u64,
 }
 
@@ -60,13 +60,13 @@ impl AudioBrainStore {
                 let embedding: Vec<i8> = bytes.into_iter().map(|b| b as i8).collect();
                 out.songs.insert(
                     id,
-                    AudioProfile {
+                    std::sync::Arc::new(AudioProfile {
                         size: p.size,
                         mtime: p.mtime,
                         genres: p.genres,
                         styles: p.styles,
                         embedding,
-                    },
+                    }),
                 );
             }
         }
@@ -74,7 +74,7 @@ impl AudioBrainStore {
     }
 
     pub fn get(&self, id: &str) -> Option<&AudioProfile> {
-        self.songs.get(id)
+        self.songs.get(id).map(|p| p.as_ref())
     }
 
     pub fn is_fresh(&self, id: &str, size: u64, mtime: i64) -> bool {
@@ -84,7 +84,7 @@ impl AudioBrainStore {
     }
 
     pub fn insert(&mut self, id: String, profile: AudioProfile) {
-        self.songs.insert(id, profile);
+        self.songs.insert(id, std::sync::Arc::new(profile));
         self.revision += 1;
     }
 
@@ -101,7 +101,7 @@ impl AudioBrainStore {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&String, &AudioProfile)> {
-        self.songs.iter()
+        self.songs.iter().map(|(id, p)| (id, p.as_ref()))
     }
 
     pub fn save(&self, data: &Path) -> io::Result<()> {
@@ -155,5 +155,9 @@ pub fn cosine_similarity(a: &[i8], b: &[i8]) -> f32 {
         nb += yf * yf;
     }
     let denom = (na * nb).sqrt();
-    if denom <= 1e-9 { 0.0 } else { (dot / denom).clamp(-1.0, 1.0) }
+    if denom <= 1e-9 {
+        0.0
+    } else {
+        (dot / denom).clamp(-1.0, 1.0)
+    }
 }

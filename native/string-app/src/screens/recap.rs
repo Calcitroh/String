@@ -401,8 +401,7 @@ fn rv_step_due(v: &View<'_>) -> bool {
 /// The listening in the week starting `monday`, as a key for what's built from it.
 pub fn week_key(listening: &string_core::stats::Listening, monday: NaiveDate) -> u64 {
     listening
-        .range(monday, monday + chrono::Days::new(6))
-        .total
+        .total_seconds(monday, monday + chrono::Days::new(6))
         .to_bits()
 }
 /// A song's picture, unless it is hidden or no longer in the library.
@@ -1183,7 +1182,9 @@ fn find(
             None => {
                 let ctx = json!({"kind": "recap", "key": r.from.to_string(), "name": "Your week"});
                 if v.s.models.by_id.contains_key(&track.0) {
-                    if v.s.play_ids(v.player, std::slice::from_ref(&track.0), 0, ctx) {
+                    if v.s
+                        .play_ids(v.player, std::slice::from_ref(&track.0), 0, ctx)
+                    {
                         chose(v);
                     }
                 }
@@ -1738,7 +1739,13 @@ mod review_tests {
         let mut started = now - Duration::from_secs(8);
         let mut opened = now - Duration::from_secs(9);
         // the last frame drawn was 7 s ago (String was minimised): the 7 s don't count
-        catch_up(&mut started, &mut opened, now - Duration::from_secs(7), now, false);
+        catch_up(
+            &mut started,
+            &mut opened,
+            now - Duration::from_secs(7),
+            now,
+            false,
+        );
         assert!((now - started).as_secs_f64() < 1.1, "{:?}", now - started);
         assert!((now - opened).as_secs_f64() < 2.1);
         // frames a moment apart change nothing

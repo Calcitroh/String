@@ -4,8 +4,8 @@
 
 use crate::{model::Song, playback::Session};
 use std::collections::HashMap;
-use string_extras::genres::clean::{from_tag, split_own};
 pub use string_extras::audio_brain::AudioBrainStore;
+use string_extras::genres::clean::{from_tag, split_own};
 pub use string_extras::genres::store::GenreStore;
 
 /// A genre gets a button on Home once it has this many songs.
@@ -34,10 +34,14 @@ pub fn lead_artist(artist: &str) -> &str {
 
 /// The genres a song has of its own: what Edit info says (every word kept), else its tag when that is a real genre.
 pub fn own_genres(song: &Song) -> Vec<String> {
-    if song.genre_edited {
-        split_own(&song.genre)
+    tagged_genres(&song.genre, song.genre_edited)
+}
+
+fn tagged_genres(genre: &str, edited: bool) -> Vec<String> {
+    if edited {
+        split_own(genre)
     } else {
-        from_tag(&song.genre)
+        from_tag(genre)
     }
 }
 
@@ -50,23 +54,44 @@ pub fn song_genres_with_audio(
     store: &GenreStore,
     audio: Option<&AudioBrainStore>,
 ) -> Vec<String> {
-    let own = own_genres(song);
+    resolve_genres(
+        &song.id,
+        &song.artist,
+        &song.title,
+        &song.genre,
+        song.genre_edited,
+        store,
+        audio,
+    )
+}
+
+// Also used with a compact snapshot so library ranking need not copy covers or search text.
+pub(crate) fn resolve_genres(
+    id: &str,
+    artist: &str,
+    title: &str,
+    genre: &str,
+    edited: bool,
+    store: &GenreStore,
+    audio: Option<&AudioBrainStore>,
+) -> Vec<String> {
+    let own = tagged_genres(genre, edited);
     if !own.is_empty() {
         return own;
     }
-    if let Some(e) = store.song(&song.artist, &song.title)
+    if let Some(e) = store.song(artist, title)
         && !e.genres.is_empty()
     {
         return e.genres.clone();
     }
     // Prefer song-specific local Discogs-EffNet audio style over broad artist fallback.
-    if let Some(prof) = audio.and_then(|a| a.get(&song.id))
+    if let Some(prof) = audio.and_then(|a| a.get(id))
         && !prof.genres.is_empty()
     {
         return prof.genres.clone();
     }
     store
-        .artist(lead_artist(&song.artist))
+        .artist(lead_artist(artist))
         .map(|e| e.genres.clone())
         .unwrap_or_default()
 }

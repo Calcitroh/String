@@ -229,16 +229,23 @@ impl Source {
                     // Inspect the opening access units before committing this selection.
                     // Continue checking during decode in case the profile changes later.
                     let mut seen = 0;
+                    let mut verified = 0;
                     while seen < 4 {
                         let Some(p) = next_packet(format.as_mut()).map_err(|e| err(path, e))?
                         else {
                             break;
                         };
                         if p.track_id == track.id {
-                            check.check(&p.data).map_err(|e| err(path, e))?;
+                            if check.packet_valid(&p.data).map_err(|e| err(path, e))? {
+                                verified += 1;
+                            }
                             seen += 1;
                         }
                     }
+                    if verified == 0 || seen - verified > 1 {
+                        return Err(err(path, "cannot verify AAC profile"));
+                    }
+                    check.reset_packet_history();
                     format = reprobe(path, &mut file)?;
                     aac_check = Some(check);
                 }
@@ -463,6 +470,10 @@ impl NativeSource {
         self.pending.clear();
         self.pending_at = 0;
         let previous_cursor = self.cursor.take();
+        #[cfg(windows)]
+        if let Some(check) = &mut self.aac_check {
+            check.reset_packet_history();
+        }
         self.skip_to = frame;
         self.done = false;
         if let Some(limit) = self.limit
@@ -555,8 +566,28 @@ impl NativeSource {
             }
             let pts = self.ticks_to_frames(packet.pts.get());
             #[cfg(windows)]
-            if let Some(check) = &mut self.aac_check {
-                check.check(&packet.data)?;
+            if let Some(check) = &mut self.aac_check
+                && !check.packet_valid(&packet.data)?
+            {
+                // Keep the playback clock aligned across an isolated damaged
+                // AAC-LC packet. Only conceal one normal length access unit.
+                let duration = self.ticks_to_frames(packet.dur.get() as i64);
+                if !(1..=1024).contains(&duration) {
+                    return Err(Error::Decode(
+                        "cannot verify damaged AAC packet duration".into(),
+                    ));
+                }
+                let start = self.cursor.unwrap_or(pts.saturating_sub(self.delay as i64));
+                let end = start.saturating_add(duration);
+                self.cursor = Some(end);
+                self.decoder.reset();
+                let from = start.max(self.skip_to as i64);
+                let until = end.min(self.limit.unwrap_or(i64::MAX as u64) as i64);
+                if until > from {
+                    self.pending.resize(2 * (until - from) as usize, 0.);
+                    return Ok(());
+                }
+                continue;
             }
             let buf = match self.decoder.decode(&packet) {
                 Ok(b) => b,

@@ -282,11 +282,28 @@ impl Deck {
     }
 
     /// Reads `n` frames and adds them, at this deck's gain, into `out`.
-    fn mix(&mut self, n: usize, out: &mut [f32]) {
+    fn mix(
+        &mut self,
+        n: usize,
+        out: &mut [f32],
+        rate: u32,
+        stems: Option<&mut crate::stems::Processor>,
+    ) {
         if let Ok(chunk) = self.samples.read_chunk(n * 2) {
             let (a, b) = chunk.as_slices();
-            self.gain.mix(a, &mut out[..a.len()]);
-            self.gain.mix(b, &mut out[a.len()..a.len() + b.len()]);
+            if let Some(bus) = stems.filter(|bus| bus.binding.key == self.key) {
+                let mut scratch = [0f32; 512];
+                let mut offset = 0;
+                for src in [a, b].into_iter().flat_map(|s| s.chunks(512)) {
+                    let dst = &mut scratch[..src.len()];
+                    bus.render(self.pos + (offset / 2) as i64, rate, src, dst);
+                    self.gain.mix(dst, &mut out[offset..offset + src.len()]);
+                    offset += src.len();
+                }
+            } else {
+                self.gain.mix(a, &mut out[..a.len()]);
+                self.gain.mix(b, &mut out[a.len()..a.len() + b.len()]);
+            }
             chunk.commit_all();
         }
         self.read += n as u64;
@@ -315,6 +332,7 @@ struct Armed {
 }
 
 pub(crate) struct Mixer {
+    pub(crate) stems: Option<Box<crate::stems::Processor>>,
     rate: u32,
     decks: [Deck; 2],
     cmds: rtrb::Consumer<Cmd>,
@@ -353,6 +371,7 @@ impl Mixer {
         let (ep, ec) = rtrb::RingBuffer::new(256);
         let [a, b] = decks;
         let mixer = Mixer {
+            stems: None,
             rate,
             decks: [Deck::new(a.0, a.1), Deck::new(b.0, b.1)],
             cmds: cc,
@@ -680,7 +699,7 @@ impl Mixer {
             let slice = &mut out[done * 2..(done + n) * 2];
             for (i, deck) in self.decks.iter_mut().enumerate() {
                 if deck.audible() && ready[i] > 0 {
-                    deck.mix(n, slice);
+                    deck.mix(n, slice, self.rate, self.stems.as_deref_mut());
                 }
             }
             if self.transport.moving() || self.transport.target() != 1.0 {

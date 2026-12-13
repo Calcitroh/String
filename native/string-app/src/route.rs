@@ -11,6 +11,7 @@ pub enum Route {
     Liked,
     Search,
     Stats,
+    Isolator,
     Profile,
     People,
     PublicProfile(String),
@@ -66,6 +67,7 @@ impl Route {
             "liked" => Self::Liked,
             "search" => Self::Search,
             "stats" => Self::Stats,
+            "isolator" => Self::Isolator,
             "profile" => Self::Profile,
             "people" => Self::People,
             "profile-demo" => Self::ProfileDemo,
@@ -99,6 +101,7 @@ impl Route {
             Self::Liked => "Liked",
             Self::Search => "Search",
             Self::Stats => "Stats",
+            Self::Isolator => "Isolator",
             Self::Profile | Self::PublicProfile(_) | Self::ProfileDemo | Self::ProfilePreview => {
                 "Profile"
             }

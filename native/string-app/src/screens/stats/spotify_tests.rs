@@ -370,3 +370,52 @@ fn artist_links_in_the_history_join_albums_without_replaying_the_cards() {
         "without the history, the names are apart again"
     );
 }
+
+#[test]
+fn background_stats_reuse_the_merge_and_reject_stale_periods_and_imports() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = storage::folder(dir.path(), true);
+    let today = Local::now().date_naive();
+    let mut s = Session::new(Default::default(), Default::default(), Library::default());
+    let mut layer = folder.read::<SpotifyHistory>().unwrap();
+    layer.value = history(today);
+    s.set_spotify(SpotifyLayer::matched(layer, s.spotify_songs()));
+    let ctx = egui::Context::default();
+    let mut view = StatsView::default();
+    let wait = |view: &mut StatsView, s: &Session, kind| {
+        let start = Instant::now();
+        loop {
+            view.refresh(&ctx, s, kind, false);
+            if view.pending.is_none() {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let actual = view.snapshot.as_ref().unwrap();
+        let expected = Snapshot::read(s, view, kind);
+        assert_eq!(actual.kind, kind);
+        assert_eq!(actual.tiles, expected.tiles);
+        assert_eq!(actual.note, expected.note);
+        assert_eq!(actual.tracks.len(), expected.tracks.len());
+        assert_eq!(actual.spotify_revision, s.spotify_revision);
+    };
+    view.refresh(&ctx, &s, Day, false);
+    assert!(view.pending.is_some());
+    wait(&mut view, &s, All);
+    let revision = view.combined.as_ref().unwrap().model.revision();
+    wait(&mut view, &s, Week);
+    assert_eq!(revision, view.combined.as_ref().unwrap().model.revision());
+    assert!(s.listening.add(
+        &Track("a".into(), "A".into(), "Band".into()),
+        25.,
+        at(today, 9)
+    ));
+    wait(&mut view, &s, Day);
+    assert_ne!(revision, view.combined.as_ref().unwrap().model.revision());
+    view.refresh(&ctx, &s, All, false);
+    let mut layer = folder.read::<SpotifyHistory>().unwrap();
+    layer.value = history(today - Days::new(100));
+    s.set_spotify(SpotifyLayer::matched(layer, s.spotify_songs()));
+    wait(&mut view, &s, All);
+}

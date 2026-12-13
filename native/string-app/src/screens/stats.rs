@@ -245,10 +245,20 @@ fn fallback_art(seed: String) -> Arc<CoverSource> {
 fn total(model: &Listening, from: chrono::NaiveDate, to: chrono::NaiveDate) -> f64 {
     model.days().range(from..=to).map(|(_, d)| d.s).sum()
 }
-impl Snapshot {
-    fn read(s: &Session, view: &StatsView, kind: PeriodKind) -> Self {
-        let merged = s.spotify_view().map(|layer| s.listening.merged(layer));
-        let model = merged.as_ref().unwrap_or(&s.listening);
+/// Pure chart and ranking data, with no references to the UI or session.
+struct Calculated {
+    kind: PeriodKind,
+    subtitle: String,
+    has_history: bool,
+    tiles: Vec<(String, String)>,
+    note: String,
+    buckets: Vec<Bucket>,
+    current: Option<usize>,
+    range: string_core::stats::Range,
+}
+
+impl Calculated {
+    fn read(model: &Listening, kind: PeriodKind) -> Self {
         let now = Local::now().naive_local();
         let week = week_start();
         let period = |k| model.period(k, now, week).expect("current calendar period");
@@ -276,7 +286,9 @@ impl Snapshot {
             },
         );
         let p = period(kind);
-        let range = model.range(p.from, p.to);
+        let mut range = model.range(p.from, p.to);
+        range.tracks.truncate(TOP_EXPANDED);
+        range.artists.truncate(TOP_EXPANDED);
         let mut note = format!("{} in all", duration(range.total, false));
         if range.phone > 0. {
             note.push_str(&format!(
@@ -297,6 +309,37 @@ impl Snapshot {
             .enumerate()
             .map(|(i, (u, s))| bucket(kind, u, i, s))
             .collect();
+        Self {
+            kind,
+            subtitle,
+            has_history: first.is_some(),
+            tiles,
+            note,
+            buckets,
+            current: p.current,
+            range,
+        }
+    }
+}
+
+impl Snapshot {
+    fn read(s: &Session, view: &StatsView, kind: PeriodKind) -> Self {
+        let merged = s.spotify_view().map(|layer| s.listening.merged(layer));
+        let model = merged.as_ref().unwrap_or(&s.listening);
+        Self::finish(s, view, Calculated::read(model, kind))
+    }
+
+    fn finish(s: &Session, view: &StatsView, calculated: Calculated) -> Self {
+        let Calculated {
+            kind,
+            subtitle,
+            has_history,
+            tiles,
+            note,
+            buckets,
+            current,
+            range,
+        } = calculated;
         let models = &s.models;
         let artists = range
             .artists
@@ -370,21 +413,34 @@ impl Snapshot {
             kind,
             spotify_revision: s.spotify_revision,
             subtitle,
-            has_history: first.is_some(),
+            has_history,
             tiles,
             chart_title,
             note,
             buckets,
-            current: p.current,
+            current,
             artists,
             tracks,
             phone: PhoneSummary::read(s, view),
         }
     }
 }
+struct Combined {
+    local: u64,
+    spotify: u64,
+    model: Listening,
+}
+impl Combined {
+    fn matches(&self, s: &Session) -> bool {
+        (self.local, self.spotify) == (s.listening.revision(), s.spotify_revision)
+    }
+}
+
 #[derive(Default)]
 pub struct StatsView {
     snapshot: Option<Arc<Snapshot>>,
+    combined: Option<Combined>,
+    pending: Option<std::sync::mpsc::Receiver<(Combined, Calculated)>>,
     phone_users: Vec<(String, String)>,
     phone_sync_requested: bool,
     phone_connected: bool,
@@ -398,6 +454,77 @@ pub struct StatsView {
     expanded_row_painted: [bool; 2],
 }
 impl StatsView {
+    /// The worker owns the cached history during calculations. Even freeing an
+    /// outdated multi-year merge happens away from painting and the session lock.
+    fn refresh(&mut self, ctx: &egui::Context, s: &Session, kind: PeriodKind, hover: bool) {
+        use std::sync::mpsc::{self, TryRecvError};
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok((combined, calculated)) => {
+                    self.pending = None;
+                    if combined.spotify == s.spotify_revision && calculated.kind == kind {
+                        self.snapshot = Some(Arc::new(Snapshot::finish(s, self, calculated)));
+                    }
+                    self.combined = Some(combined);
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.pending = None;
+                    self.snapshot = Some(Arc::new(Snapshot::read(s, self, kind)));
+                    return;
+                }
+            }
+        }
+        if self.snapshot.as_ref().is_some_and(|old| {
+            old.kind == kind
+                && old.spotify_revision == s.spotify_revision
+                && (hover || old.drawn.elapsed() < REFRESH)
+        }) {
+            return;
+        }
+        let Some(layer) = s.spotify_shared() else {
+            self.combined = None;
+            self.snapshot = Some(Arc::new(Snapshot::read(s, self, kind)));
+            return;
+        };
+        let previous = self.combined.take();
+        let local = if previous.as_ref().is_some_and(|c| c.matches(s)) {
+            None
+        } else {
+            Some(s.listening.clone())
+        };
+        let spotify = s.spotify_revision;
+        let (tx, rx) = mpsc::channel();
+        let wake = ctx.clone();
+        let job = std::thread::Builder::new()
+            .name("string-stats".into())
+            .spawn(move || {
+                let combined = match local {
+                    Some(history) => {
+                        drop(previous);
+                        Combined {
+                            local: history.revision(),
+                            spotify,
+                            model: history.merged(&layer),
+                        }
+                    }
+                    None => previous.expect("matched history"),
+                };
+                let calculated = Calculated::read(&combined.model, kind);
+                let _ = tx.send((combined, calculated));
+                wake.request_repaint();
+            });
+        if job.is_ok() {
+            self.pending = Some(rx);
+            ctx.request_repaint_after(Duration::from_millis(100));
+        } else {
+            self.snapshot = Some(Arc::new(Snapshot::read(s, self, kind)));
+        }
+    }
+
     /// Exchange account choices and manual sync requests with the phone scheduler.
     pub fn sync_phone(&mut self, accounts: &[(String, String)]) -> bool {
         self.phone_connected = true;
@@ -409,20 +536,24 @@ impl StatsView {
 }
 pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     v.views.stats.expanded_row_painted = [false; 2];
-    let &(kind, key, name, _) = KINDS
+    let &(kind, _, _, _) = KINDS
         .iter()
         .find(|(_, k, _, _)| v.s.field("statsKind") == *k)
         .unwrap_or(&KINDS[1]);
     let hover = ui.rect_contains_pointer(ui.max_rect()) || egui::Popup::is_any_open(ui.ctx());
-    if v.views.stats.snapshot.as_ref().is_none_or(|s| {
-        s.kind != kind
-            || s.spotify_revision != v.s.spotify_revision
-            || (!hover && s.drawn.elapsed() >= REFRESH)
-    }) {
-        v.views.stats.snapshot = Some(Arc::new(Snapshot::read(v.s, &v.views.stats, kind)));
-    }
-    let s = v.views.stats.snapshot.as_ref().unwrap().clone();
-    if !hover {
+    v.views.stats.refresh(ui.ctx(), v.s, kind, hover);
+    let Some(s) = v
+        .views
+        .stats
+        .snapshot
+        .clone()
+        .filter(|s| s.spotify_revision == v.s.spotify_revision)
+    else {
+        super::heading(ui, "Stats", "READING LISTENING HISTORY…");
+        return;
+    };
+    let &(_, key, name, _) = KINDS.iter().find(|k| k.0 == s.kind).unwrap();
+    if !hover && v.views.stats.pending.is_none() {
         ui.ctx()
             .request_repaint_after(REFRESH.saturating_sub(s.drawn.elapsed()));
     }

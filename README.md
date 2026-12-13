@@ -12,6 +12,7 @@ Started as a personal passion project for myself and a friend — open-sourced u
 
 - **Library & Shelves:** Home, Songs, Albums (with Shelves like *Gathering dust*, *Most played*, *Soundtracks*, and *Singles*), Artists, Liked, playlists, genres, and instant search/filtering. Drop folders onto the window to add them.
 - **Playback:** Gapless or crossfade, queue + Recent tab, shuffle, repeat, media keys, taskbar controls, and optional autoplay when a list ends. Now Playing has a spinning record and a live spectrum ring.
+- **Isolator** — Open a local song and choose **Split Song**. Adjust vocals, drums, bass, guitar, piano and the remaining instruments. Solo parts, compare two mixes or switch back to the original, save your settings, and export a stereo WAV. Separation runs locally on the CPU. The original plays until the first split finishes.
 - **Playlist suggestions** — Try a song from your library, or turn on Discover New to find related recordings. Save a suggestion for later, copy its artist and title, or use Links to search a store in your browser. Previews play local files only.
 - **Synced lyrics & local translation:** Pulls from `.lrc` files, embedded tags, or optional online sources (LRCLIB, NetEase, and lyrics.ovh). Click any line to jump there, nudge timing by `0.1s` per song if a release is off, or hit `T` to translate lines locally through [Ollama](https://ollama.com).
 - **Per-song loops:** Right-click the seek bar (or use `[` and `]`) to loop a section; String remembers each song's loop until you clear it with `\`.
@@ -34,6 +35,12 @@ Started as a personal passion project for myself and a friend — open-sourced u
 Windows will likely show a SmartScreen warning since it isn't signed with a paid certificate — click **More info**, then **Run anyway**. Installs per-user (no admin needed), checks daily for signed updates (can be turned off in `Library → Updates`), and uninstalls cleanly from **Settings → Apps**. `Phone setup.txt` in the zip covers listening on your phone via Navidrome + Tailscale.
 
 *(Upgrading from String 1.x? It updates directly and keeps your library, likes, playlists, loops, and stats.)*
+
+### Using Isolator
+
+Keep the `isolator` folder with the player. The download includes the [six-part Demucs model](https://huggingface.co/StemSplitio/htdemucs-6s-onnx) and ONNX Runtime. Separation can take several minutes and some sounds can bleed between parts. Songs up to 12 minutes are supported. String keeps up to 2 GiB of reusable splits. Once full, new splits work for the current session. Saved mixer settings and WAV exports are separate.
+
+If String reports a missing runtime during a split, check Microsoft's [Visual C++ v14 x64 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Ordinary playback works independently.
 
 ## What goes online
 
