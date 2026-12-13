@@ -1,3 +1,4 @@
+pub mod audio_brain;
 pub mod files;
 pub mod genre_lookup;
 pub mod helpers;
@@ -7,6 +8,8 @@ pub mod phone;
 pub mod screens;
 pub mod smoke;
 pub mod spotify;
+pub mod saved;
+pub mod suggestions;
 pub mod update_check;
 pub mod updates;
 

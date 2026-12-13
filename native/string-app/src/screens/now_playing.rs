@@ -24,26 +24,33 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         p.hline(r.x_range(), r.top() + i as f32 * 32., (0.6, grid));
     }
     let lyrics = v.views.overlay == Some(Overlay::Lyrics);
-    let split = if lyrics {
-        r.left() + 86. + (r.width() - 142.) * 0.36
-    } else {
-        r.left() + r.width() * 0.54
-    };
-    let c = pos2(
-        (split + r.left() + 24.) / 2.,
-        r.center().y + if lyrics { 14. } else { 0. },
-    );
-    let radius = if lyrics {
-        (split - r.left() - 86.).min((r.height() + BAR) * 0.50) * 0.35
-    } else {
-        (split - r.left() - 100.).min((r.height() + BAR) * 0.64) * 0.35
-    }
-    .max(35.);
+    let motion = ui::library_motion::Motion::current(ui.ctx());
+    let arrival = motion.wave(ui.ctx(), ui.scope_id().with("record entrance"));
+    let tab = motion.wave(ui.ctx(), ui.scope_id().with(("now playing", lyrics)));
+    // Only the disc travels. The lyrics, tabs and their click targets use the final layout immediately.
+    let slide = motion
+        .marker(
+            ui.ctx(),
+            ui.scope_id().with("record position"),
+            vec2(f32::from(lyrics), 0.),
+        )
+        .x;
+    let record_split = r.left() + r.width() * 0.54;
+    let lyric_split = r.left() + 86. + (r.width() - 142.) * 0.36;
+    let split = if lyrics { lyric_split } else { record_split };
+    let center = |split: f32, dy: f32| pos2((split + r.left() + 24.) / 2., r.center().y + dy);
+    let c = center(split, if lyrics { 14. } else { 0. });
+    let disc = center(egui::lerp(record_split..=lyric_split, slide), 14. * slide);
+    let record_radius = (record_split - r.left() - 100.).min((r.height() + BAR) * 0.64) * 0.35;
+    let lyric_radius = (lyric_split - r.left() - 86.).min((r.height() + BAR) * 0.50) * 0.35;
+    let radius = egui::lerp(record_radius..=lyric_radius, slide).max(35.);
+    let mut p = p;
+    p.multiply_opacity(arrival.at(0, 1));
     if let Some(tex) = art.as_ref().and_then(|a| a.record.as_ref()) {
-        v.viz.paint(&p, c, radius, tex.id());
+        v.viz.paint(&p, disc, radius, tex.id());
     } else {
-        p.circle(c, radius, pal().panel2, (1., pal().hair2));
-        p.circle_filled(c, radius * 0.12, pal().bg);
+        p.circle(disc, radius, pal().panel2, (1., pal().hair2));
+        p.circle_filled(disc, radius * 0.12, pal().bg);
     }
     let mut controls = child(
         ui,
@@ -89,6 +96,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         area(split, top, width, r.bottom() - top - 12.),
         "record info",
     );
+    info.multiply_opacity(tab.at(0, 1));
     if lyrics {
         super::lyrics::show(&mut info, v);
         return;

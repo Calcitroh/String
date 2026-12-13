@@ -64,7 +64,7 @@ pub fn heading(ui: &mut Ui, title: &str, detail: &str) {
         ui.label(
             mono(&detail.to_uppercase(), 11.)
                 .extra_letter_spacing(0.88)
-                .color(pal().faint),
+                .color(pal().muted),
         );
     });
 }
@@ -78,7 +78,7 @@ pub fn section(ui: &mut Ui, title: &str, link: Option<Route>, v: &mut View<'_>) 
                 .link(
                     mono("Show all", 10.5)
                         .extra_letter_spacing(0.63)
-                        .color(pal().faint),
+                        .color(pal().muted),
                 )
                 .clicked()
         {

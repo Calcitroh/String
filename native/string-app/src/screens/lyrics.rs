@@ -16,7 +16,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use string_lyrics::{Lookup, Lyrics, LyricsResult, Ollama, Source};
+use string_lyrics::{Lookup, Lyrics, LyricsResult, Ollama, Providers, Source};
 use worker::{LanguageModel, Translator};
 
 const SETTLE: Duration = Duration::from_millis(1200);
@@ -31,20 +31,22 @@ struct Page {
     id: String,
     entered: Instant,
     permission: Option<bool>,
+    providers: Providers,
     online_started: bool,
     force: bool,
-    lookup: Option<Receiver<LyricsResult>>,
+    lookup: Option<Receiver<(LyricsResult, bool)>>,
     found: Option<LyricsResult>,
+    pending: bool,
     scroll: lines::Follow,
 }
 impl Page {
     fn online_wait(&self, now: Instant) -> Option<Duration> {
-        if self.online_started || self.permission != Some(true) {
+        if self.online_started || !self.providers.any() || !self.pending {
             return None;
         }
         self.found
             .as_ref()
-            .filter(|r| !r.synced && !r.online)
+            .filter(|r| !r.synced && !r.instrumental)
             .map(|_| SETTLE.saturating_sub(now.saturating_duration_since(self.entered)))
     }
 }
@@ -92,40 +94,50 @@ impl LyricsView {
         }
     }
 
-    fn open(&mut self, ctx: &Context, song: &Song, permission: Option<bool>, force: bool) {
+    fn open(
+        &mut self,
+        ctx: &Context,
+        song: &Song,
+        permission: Option<bool>,
+        providers: Providers,
+        force: bool,
+    ) {
         self.translator.page_opened(&song.id, force);
         self.page = Some(Page {
             id: song.id.clone(),
             entered: Instant::now(),
             permission,
+            providers,
             online_started: false,
             force,
             lookup: Some(lookup(
                 ctx,
                 &self.lyrics,
                 song,
-                if permission == Some(true) {
+                if providers.any() {
                     Lookup::BeforeOnlineDelay
                 } else {
                     Lookup::Offline
                 },
+                providers,
                 force,
             )),
             found: None,
+            pending: false,
             scroll: Default::default(),
         });
     }
 
-    fn update(&mut self, ctx: &Context, song: &Song, permission: Option<bool>) {
+    fn update(&mut self, ctx: &Context, song: &Song, permission: Option<bool>, providers: Providers) {
         if self
             .page
             .as_ref()
-            .is_none_or(|p| p.id != song.id || p.permission != permission)
+            .is_none_or(|p| p.id != song.id || p.permission != permission || p.providers != providers)
         {
-            self.open(ctx, song, permission, false);
+            self.open(ctx, song, permission, providers, false);
         }
         let page = self.page.as_mut().unwrap();
-        if let Some(result) = page.lookup.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        if let Some((result, pending)) = page.lookup.as_ref().and_then(|rx| rx.try_recv().ok()) {
             if page
                 .found
                 .as_ref()
@@ -135,12 +147,20 @@ impl LyricsView {
                 page.scroll = Default::default();
             }
             page.found = Some(result);
+            page.pending = pending;
             page.lookup = None;
         }
         if let Some(wait) = page.online_wait(Instant::now()) {
             if wait.is_zero() {
                 page.online_started = true;
-                page.lookup = Some(lookup(ctx, &self.lyrics, song, Lookup::Online, page.force));
+                page.lookup = Some(lookup(
+                    ctx,
+                    &self.lyrics,
+                    song,
+                    Lookup::Online,
+                    page.providers,
+                    page.force,
+                ));
             } else {
                 ctx.request_repaint_after(wait);
             }
@@ -153,13 +173,14 @@ fn lookup(
     service: &Arc<Lyrics>,
     song: &Song,
     phase: Lookup,
+    providers: Providers,
     force: bool,
-) -> Receiver<LyricsResult> {
+) -> Receiver<(LyricsResult, bool)> {
     let (tx, rx) = crossbeam_channel::bounded(1);
     let (ctx, service, song) = (ctx.clone(), service.clone(), song.clone());
     std::thread::spawn(move || {
         let song = song.lyrics_song();
-        let result = service.lookup(&song, phase, force);
+        let result = service.lookup_providers_with_pending(&song, phase, providers, force);
         let _ = tx.send(result);
         ctx.request_repaint();
     });
@@ -179,10 +200,12 @@ fn source(song: &Song, found: Option<&LyricsResult>) -> String {
         ),
         Source::File => "From the song file".to_owned(),
         Source::Lrclib => "Lyrics from LRCLIB".to_owned(),
+        Source::Netease => "Lyrics from NetEase".to_owned(),
+        Source::LyricsOvh => "Plain lyrics from lyrics.ovh".to_owned(),
         Source::None => return String::new(),
     };
     if !r.synced && !r.instrumental {
-        text.push_str(" · not synced");
+        text.push_str(" · unsynced (won't follow playback)");
     }
     text
 }
@@ -195,7 +218,12 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         return;
     };
     let permission = v.s.setting("lyricsOnline").as_bool();
-    state.update(ui.ctx(), &song, permission);
+    let providers = Providers {
+        lrclib: permission == Some(true),
+        netease: v.s.setting("lyricsNetease").as_bool().unwrap_or(false),
+        lyrics_ovh: v.s.setting("lyricsPlainFallback").as_bool().unwrap_or(false),
+    };
+    state.update(ui.ctx(), &song, permission, providers);
     let page = state.page.as_mut().unwrap();
     let found = page.found.as_ref();
     let has = found.is_some_and(|r| !r.lines.is_empty() && !r.instrumental);
@@ -317,9 +345,31 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         state.translator.clear();
     }
     let status = &state.translator.status;
-    let status_height = if has { 27. } else { 0. };
+    let unsynced_banner = has && !synced;
+    let status_height = if has {
+        if !status.is_empty() && unsynced_banner {
+            48.
+        } else {
+            27.
+        }
+    } else {
+        0.
+    };
+    let mut strip_y = header.bottom() + 3.;
+    if unsynced_banner {
+        let rect = ui::area(left, strip_y, r.width() - 12., 20.);
+        ui::label(
+            ui.painter(),
+            rect,
+            "UNSYNCED LYRICS · DOES NOT FOLLOW PLAYBACK",
+            "HUD",
+            10.,
+            pal().muted,
+        );
+        strip_y += 21.;
+    }
     if !status.is_empty() {
-        let rect = ui::area(left, header.bottom() + 3., r.width() - 12., 22.);
+        let rect = ui::area(left, strip_y, r.width() - 12., 22.);
         ui::label(ui.painter(), rect, status, "Mono", 11., pal().faint);
         ui.interact(
             rect,
@@ -336,7 +386,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     let pending = found.is_none()
         || found.is_some_and(|r| {
             r.source == Source::None
-                && permission == Some(true)
+                && providers.any()
                 && (!page.online_started || page.lookup.is_some())
                 && !r.online
         });
@@ -368,9 +418,9 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                 ui.link(mono("Reload lyrics", 11.).color(pal().muted)).clicked()
             });
             if reload.inner {
-                state.open(ui.ctx(), &song, permission, true);
+                state.open(ui.ctx(), &song, permission, providers, true);
             }
-        } else if let Some(action) = empty(&mut body, permission, result) {
+        } else if let Some(action) = empty(&mut body, permission, providers, result) {
             let allow = match action {
                 Action::Allow => Some(true),
                 Action::Deny => Some(false),
@@ -379,7 +429,17 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             if allow != permission {
                 v.s.set_setting("lyricsOnline", allow.into());
             }
-            state.open(ui.ctx(), &song, allow, !matches!(action, Action::Deny));
+            let next_providers = Providers {
+                lrclib: allow == Some(true),
+                ..providers
+            };
+            state.open(
+                ui.ctx(),
+                &song,
+                allow,
+                next_providers,
+                !matches!(action, Action::Deny),
+            );
         }
     }
 }
@@ -390,21 +450,30 @@ enum Action {
     Retry,
 }
 
-fn empty(ui: &mut Ui, allow: Option<bool>, result: &LyricsResult) -> Option<Action> {
-    let ask = !result.instrumental && allow.is_none();
+fn empty(
+    ui: &mut Ui,
+    allow: Option<bool>,
+    providers: Providers,
+    result: &LyricsResult,
+) -> Option<Action> {
+    let ask = !result.instrumental && allow.is_none() && !providers.any();
     let (title, text) = if result.instrumental {
         ("Instrumental", "No words in this one.")
     } else if ask {
         (
             "Look for lyrics online?",
-            "This song has no lyrics of its own. String can ask LRCLIB (lrclib.net), a free, open lyrics library, which often has them synced to the music. It sends the song's title, artist, album and length, nothing else, and keeps what it finds on this PC.",
+            "This song has no lyrics of its own. String can ask LRCLIB (lrclib.net), a free, open lyrics library, which often has them synced to the music. It sends the song's title, artist, album and length, nothing else, and keeps what it finds on this PC. Backup providers (NetEase, lyrics.ovh) stay off unless you turn them on in Library → Playback.",
         )
     } else if result.busy {
-        ("LRCLIB is busy", "Try again in a minute.")
-    } else if allow == Some(true) {
+        ("Lyrics service is busy", "Try again in a minute.")
+    } else if providers.any() {
         (
             "No lyrics for this one",
-            "LRCLIB doesn't have this song (or not under this title).",
+            if !providers.netease || !providers.lyrics_ovh {
+                "None of your enabled lyric providers had this song. You can turn on NetEase (synced backup) or lyrics.ovh (plain text) in Library → Playback."
+            } else {
+                "None of the lyric providers had this song (or not under this title)."
+            },
         )
     } else {
         (
@@ -486,7 +555,7 @@ mod tests {
             (Some(Overlay::Record), false),
             (Some(Overlay::Lyrics), true),
         ] {
-            view.open(&ctx, &song, None, false);
+            view.open(&ctx, &song, None, Providers::none(), false);
             let result = view.lyrics.get(&song.lyrics_song(), false, false);
             view.translator
                 .update(&ctx, &song, &result, options.clone());
@@ -509,7 +578,7 @@ mod tests {
         let record = serde_json::json!({"v":1,"source":"none","online":true,"asked":true,"at":chrono::Utc::now().timestamp_millis()}).to_string();
         std::fs::write(&file, &record).unwrap();
         view.lyrics.forget(&song.id);
-        view.open(&ctx, &song, Some(true), true);
+        view.open(&ctx, &song, Some(true), Providers::lrclib_only(), true);
         view.page
             .as_mut()
             .unwrap()
@@ -520,15 +589,16 @@ mod tests {
             .unwrap();
         view.check_visible(None, false, Some(&song.id));
         assert_eq!(std::fs::read_to_string(file).unwrap(), record);
-        view.open(&ctx, &song, Some(true), false);
+        view.open(&ctx, &song, Some(true), Providers::lrclib_only(), false);
         let page = view.page.as_mut().unwrap();
-        page.found = Some(
-            page.lookup
-                .take()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap(),
-        );
+        let (found, pending) = page
+            .lookup
+            .take()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        page.found = Some(found);
+        page.pending = pending;
         assert_eq!(page.online_wait(Instant::now() + SETTLE), None);
     }
 
@@ -540,6 +610,7 @@ mod tests {
             id: "one".into(),
             entered: now,
             permission: None,
+            providers: Providers::none(),
             online_started: false,
             force: false,
             lookup: None,
@@ -553,12 +624,14 @@ mod tests {
                 busy: false,
                 retry: false,
             }),
+            pending: true,
             scroll: Default::default(),
         };
         assert_eq!(page.online_wait(now + SETTLE), None);
         page.permission = Some(false);
         assert_eq!(page.online_wait(now + SETTLE), None);
         page.permission = Some(true);
+        page.providers = Providers::lrclib_only();
         assert_eq!(
             page.online_wait(now + Duration::from_millis(1199)),
             Some(Duration::from_millis(1))

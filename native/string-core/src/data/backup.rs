@@ -6,7 +6,9 @@ use std::{borrow::Cow, io};
 /// properties, unknown fields, and even the original escaping of Windows file names.
 pub(super) fn public_bytes<'a>(name: &str, bytes: &'a [u8]) -> io::Result<Cow<'a, [u8]>> {
     if name != State::NAME
-        || (!bytes.windows(6).any(|w| w == b"lfmKey") && !bytes.windows(2).any(|w| w == br"\u"))
+        || (!bytes.windows(6).any(|w| w == b"lfmKey")
+            && !bytes.windows(12).any(|w| w == b"discogsToken")
+            && !bytes.windows(2).any(|w| w == br"\u"))
     {
         return Ok(Cow::Borrowed(bytes));
     }
@@ -58,10 +60,18 @@ pub(super) fn public_bytes<'a>(name: &str, bytes: &'a [u8]) -> io::Result<Cow<'a
         while bytes.get(value).is_some_and(u8::is_ascii_whitespace) {
             value += 1;
         }
-        let key = if depth == 1 { "set" } else { "lfmKey" };
-        let matches = &token[1..token.len() - 1] == key.as_bytes()
-            || (token.contains(&b'\\')
-                && serde_json::from_slice::<String>(token).is_ok_and(|s| s == key));
+        let matches = if depth == 1 {
+            &token[1..token.len() - 1] == b"set"
+                || (token.contains(&b'\\')
+                    && serde_json::from_slice::<String>(token).is_ok_and(|s| s == "set"))
+        } else {
+            let inner = &token[1..token.len() - 1];
+            inner == b"lfmKey"
+                || inner == b"discogsToken"
+                || (token.contains(&b'\\')
+                    && serde_json::from_slice::<String>(token)
+                        .is_ok_and(|s| s == "lfmKey" || s == "discogsToken"))
+        };
         if depth == 1 {
             settings = matches && bytes.get(value) == Some(&b'{');
             continue;

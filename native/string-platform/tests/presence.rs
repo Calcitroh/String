@@ -1,5 +1,5 @@
 //! The Discord presence against a fake Discord (a named pipe of the test's own, never the real `discord-ipc-N`, so a
-//! real Discord status is never touched) and fake Apple and Deezer searches on 127.0.0.1 (never the real ones): what
+//! real Discord status is never touched) and fake Apple searches on 127.0.0.1 (never the real ones): what
 //! tests\test-presence.js checked of String 1.x's helper exe.
 
 use serde_json::{Value, json};
@@ -221,40 +221,35 @@ fn send(h: HANDLE, op: u32, v: &Value) {
     }
 }
 
-/* ---------- fake cover searches: Apple knows one song, Deezer another ---------- */
+/* ---------- fake cover searches: Apple knows one song ---------- */
 
 struct FakeSearch {
     base: String,
     asks: Arc<AtomicUsize>,
-    deezer_asks: Arc<AtomicUsize>,
 }
 
 impl FakeSearch {
     fn start() -> FakeSearch {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let (asks, deezer_asks) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let (a, d) = (asks.clone(), deezer_asks.clone());
+        let asks = Arc::new(AtomicUsize::new(0));
+        let a = asks.clone();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                answer(stream, &a, &d);
+                answer(stream, &a);
             }
         });
         FakeSearch {
             base,
             asks,
-            deezer_asks,
         }
     }
     fn itunes(&self) -> String {
         format!("{}/search", self.base)
     }
-    fn deezer(&self) -> String {
-        format!("{}/deezer", self.base)
-    }
 }
 
-fn answer(mut stream: TcpStream, asks: &AtomicUsize, deezer_asks: &AtomicUsize) {
+fn answer(mut stream: TcpStream, asks: &AtomicUsize) {
     let mut request = Vec::new();
     let mut byte = [0u8; 1];
     while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
@@ -271,18 +266,8 @@ fn answer(mut stream: TcpStream, asks: &AtomicUsize, deezer_asks: &AtomicUsize) 
             .unwrap_or_default()
     };
     asks.fetch_add(1, Ordering::SeqCst);
-    let body = if path == "/deezer" {
-        deezer_asks.fetch_add(1, Ordering::SeqCst);
-        let data = if param("q").to_lowercase().contains("deezer only") {
-            json!([
-                { "title": "Deezer Only Song", "artist": { "name": "Someone Else" }, "album": { "cover_xl": "https://example.test/dz/wrong.jpg" } },
-                { "title": "Deezer Only Song (Live)", "artist": { "name": "Test Signal" }, "album": { "cover_xl": "https://example.test/dz/1000x1000.jpg" } }
-            ])
-        } else {
-            json!([])
-        };
-        json!({ "data": data, "total": data.as_array().unwrap().len() })
-    } else {
+    assert_eq!(path, "/search");
+    let body = {
         let results = if param("term").to_lowercase().contains("glass orbit") {
             json!([
                 { "artistName": "Someone Else", "trackName": "Glass Orbit", "artworkUrl100": "https://example.test/wrong/100x100bb.jpg" },
@@ -356,7 +341,6 @@ fn options(dir: &Path, pipe: &str, search: Option<&FakeSearch>) -> Options {
     o.pipe = Some(pipe.to_string());
     // never the real searches: a fake, or nowhere at all
     o.itunes = search.map_or("http://127.0.0.1:9/none".into(), FakeSearch::itunes);
-    o.deezer = search.map_or("http://127.0.0.1:9/none".into(), FakeSearch::deezer);
     o.min_interval = Duration::from_millis(300);
     o.retry_after = Duration::from_millis(200);
     o.reconnect_after = Duration::from_millis(200);
@@ -474,7 +458,7 @@ fn the_normal_life_of_it() {
         json!({ "large_image": "https://example.test/art/600x600bb.jpg", "large_text": "Synthetic Weather" }),
         "the right one, 600 px"
     );
-    let key = "v2\ntest signal\nglass orbit";
+    let key = "v3\ntest signal\nglass orbit";
     assert!(
         wait_for(2000, || (cache(dir.path())[key]
             == "https://example.test/art/600x600bb.jpg")
@@ -482,28 +466,7 @@ fn the_normal_life_of_it() {
         .is_some(),
         "remembered on disk"
     );
-    assert_eq!(
-        search.deezer_asks.load(Ordering::SeqCst),
-        0,
-        "Apple had it: Deezer not asked"
-    );
-
-    p.set(Some(NowPlaying {
-        covers: true,
-        title: "Deezer Only Song".into(),
-        ..playing()
-    }));
-    let a2b = wait_for(8000, || {
-        activity_where(&d, |a| {
-            a["details"] == "Deezer Only Song" && a["assets"]["large_image"].is_string()
-        })
-    })
-    .expect("a cover from Deezer");
-    assert_eq!(
-        a2b["assets"]["large_image"], "https://example.test/dz/1000x1000.jpg",
-        "the right one"
-    );
-
+    assert_eq!(search.asks.load(Ordering::SeqCst), 1);
     p.set(Some(NowPlaying {
         covers: true,
         title: "Unknown Song".into(),
@@ -516,11 +479,11 @@ fn the_normal_life_of_it() {
         .is_some()
     );
     assert!(
-        wait_for(8000, || (cache(dir.path())["v2\nnobody\nunknown song"]
+        wait_for(8000, || (cache(dir.path())["v3\nnobody\nunknown song"]
             == "")
             .then_some(()))
         .is_some(),
-        "remembered as having none (both asked)"
+        "remembered as having none"
     );
     thread::sleep(Duration::from_millis(500));
     let a3 = d.last().unwrap();
@@ -537,7 +500,7 @@ fn the_normal_life_of_it() {
     }));
     assert!(wait_for(3000, || activity_where(&d, |a| a["state"] == "!!!")).is_some());
     assert!(
-        wait_for(8000, || (cache(dir.path())["v2\n!!!\nglass orbit"] == "")
+        wait_for(8000, || (cache(dir.path())["v3\n!!!\nglass orbit"] == "")
             .then_some(()))
         .is_some()
     );

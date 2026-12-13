@@ -78,6 +78,51 @@ impl LastFm {
         ])
     }
 
+    /// Similar tracks from Last.fm (`track.getSimilar`), returning `(artist, title, match 0.0..=1.0)`.
+    pub fn track_similar(&self, artist: &str, title: &str, limit: usize) -> Result<Vec<(String, String, f64)>, String> {
+        if self.key.is_empty() || artist.trim().is_empty() || title.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let lim = limit.clamp(1, 50).to_string();
+        let mut url = Url::parse(&self.base).map_err(|e| e.to_string())?;
+        url.query_pairs_mut()
+            .append_pair("method", "track.getsimilar")
+            .append_pair("artist", artist.trim())
+            .append_pair("track", title.trim())
+            .append_pair("autocorrect", "1")
+            .append_pair("limit", &lim)
+            .append_pair("api_key", &self.key)
+            .append_pair("format", "json");
+        let mut res = string_http::HTTP
+            .get(url.as_str(), Duration::from_secs(10), 0, |r| {
+                r.header("User-Agent", AGENT)
+                    .config()
+                    .http_status_as_error(false)
+                    .build()
+            })
+            .map_err(|e| e.to_string())?;
+        let text = res.body_mut().read_to_string().unwrap_or_default();
+        let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if json.get("error").is_some() {
+            return Ok(Vec::new());
+        }
+        let tracks = json["similartracks"]["track"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| {
+                let name = t["name"].as_str()?.trim().to_string();
+                let artist = t["artist"]["name"].as_str()?.trim().to_string();
+                let m = t["match"]
+                    .as_f64()
+                    .or_else(|| t["match"].as_str()?.parse().ok())
+                    .unwrap_or(0.0);
+                (!name.is_empty() && !artist.is_empty()).then_some((artist, name, m))
+            })
+            .collect();
+        Ok(tracks)
+    }
+
     fn ask(&self, query: &[(&str, &str)]) -> Lookup {
         let Ok(mut url) = Url::parse(&self.base) else {
             return Lookup::Failed("not an address".into());

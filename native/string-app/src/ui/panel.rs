@@ -121,7 +121,13 @@ impl<'a> Btn<'a> {
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, self.enabled, self.text));
         let hot = self.enabled && (resp.hovered() || resp.has_focus());
         let t = self.tint;
-        let (fill, edge, mut ink) = match (self.kind, hot) {
+        // A warning swaps black and white. Blending those states would hide the text halfway.
+        let light = if self.kind == Kind::Danger {
+            f32::from(hot)
+        } else {
+            super::feedback(&resp, hot)
+        };
+        let colors = |active| match (self.kind, active) {
             (Kind::Plain, false) => (white(0.03), pal().hair3, pal().secondary),
             (Kind::Plain, true) => (t.ink(0.08), t.ink(0.6), pal().text),
             (Kind::Primary, false) => (t.ink(1.), Color32::TRANSPARENT, INK),
@@ -131,6 +137,11 @@ impl<'a> Btn<'a> {
             (Kind::Danger, false) => (Color32::TRANSPARENT, white(0.5), pal().text),
             (Kind::Danger, true) => (Color32::WHITE, Color32::WHITE, INK),
         };
+        let (base, line, label) = colors(false);
+        let (lit, outline, text_ink) = colors(true);
+        let fill = base.lerp_to_gamma(lit, light);
+        let edge = line.lerp_to_gamma(outline, light);
+        let mut ink = label.lerp_to_gamma(text_ink, light);
         let fade = if self.enabled { 1. } else { 0.35 };
         let (fill, edge) = (fill.gamma_multiply(fade), edge.gamma_multiply(fade));
         ink = ink.gamma_multiply(fade);
@@ -176,7 +187,10 @@ impl<'a> Btn<'a> {
             );
         }
         p.with_clip_rect(r.intersect(ui.clip_rect())).galley(
-            pos2(r.left() + pad + lead, r.center().y - text.size().y * 0.5),
+            pos2(
+                r.left() + pad + lead,
+                r.center().y + 1.5 - text.size().y * 0.5,
+            ),
             text,
             ink,
         );
@@ -377,8 +391,9 @@ pub fn switch(ui: &mut Ui, label: &str, on: &mut bool, tint: Tint) -> bool {
     let state = *on;
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, state, label));
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-    if resp.hovered() || resp.has_focus() {
-        p.rect_filled(r, 0, white(0.04));
+    let light = super::feedback(&resp, resp.hovered() || resp.has_focus());
+    if light > 0. {
+        p.rect_filled(r, 0, white(0.04 * light));
     }
     p.text(
         pos2(r.left() + 10., r.center().y),
@@ -388,7 +403,11 @@ pub fn switch(ui: &mut Ui, label: &str, on: &mut bool, tint: Tint) -> bool {
         pal().secondary,
     );
     let b = Rect::from_min_size(pos2(r.right() - 44., r.center().y - 8.), vec2(34., 16.));
-    let k = ui.ctx().animate_bool_with_time(resp.id, state, 0.2);
+    let k = if super::library_motion::Motion::current(ui.ctx()).enabled() {
+        ui.ctx().animate_bool_with_time(resp.id, state, 0.2)
+    } else {
+        f32::from(state)
+    };
     p.rect(
         b,
         0,
@@ -416,10 +435,24 @@ pub fn seg<'a>(
         .map(|(_, name)| caps(ui, name, 10.5, 0.12))
         .collect();
     let w: f32 = texts.iter().map(|g| g.size().x + 20.).sum::<f32>() + 6.;
-    let (r, _) = ui.allocate_exact_size(vec2(w, 30.), Sense::hover());
+    let (r, group) = ui.allocate_exact_size(vec2(w, 30.), Sense::hover());
     ui.painter()
         .rect(r, 0, black(0.35), (1., pal().hair2), StrokeKind::Inside);
     let mut picked = None;
+    if let Some(i) = options.iter().position(|(key, _)| *key == current) {
+        let left = texts[..i].iter().map(|g| g.size().x + 20.).sum::<f32>();
+        let target = vec2(left, texts[i].size().x + 20.);
+        let marker =
+            super::library_motion::Motion::current(ui.ctx()).marker(ui.ctx(), group.id, target);
+        let cell = Rect::from_min_size(r.min + vec2(marker.x + 3., 3.), vec2(marker.y, 24.));
+        ui.painter().rect(
+            cell,
+            0,
+            tint.ink(0.14),
+            (1., tint.ink(0.35)),
+            StrokeKind::Inside,
+        );
+    }
     let mut x = r.left() + 3.;
     for ((key, name), text) in options.iter().zip(texts) {
         let cell = Rect::from_min_size(pos2(x, r.top() + 3.), vec2(text.size().x + 20., 24.));
@@ -433,23 +466,16 @@ pub fn seg<'a>(
         );
         resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *name));
         let p = ui.painter();
-        if on {
-            p.rect(
-                cell,
-                0,
-                tint.ink(0.14),
-                (1., tint.ink(0.35)),
-                StrokeKind::Inside,
-            );
-        }
+        let light = super::feedback(&resp, resp.hovered() || resp.has_focus());
         let ink = if on {
             tint.ink(1.)
-        } else if resp.hovered() || resp.has_focus() {
-            pal().text
         } else {
-            pal().muted
+            pal().muted.lerp_to_gamma(pal().text, light)
         };
-        let at = pos2(cell.left() + 10., cell.center().y - text.size().y * 0.5);
+        let at = pos2(
+            cell.left() + 10.,
+            cell.center().y + 1.5 - text.size().y * 0.5,
+        );
         if on {
             // the chosen name glows softly, inside its own cell
             let lit = Rect::from_min_size(at, text.size()).expand2(vec2(3., 0.));

@@ -3,7 +3,9 @@ pub mod credit;
 pub mod edit_info;
 pub mod genre_row;
 pub mod glyph;
+pub mod library_motion;
 pub mod logo_disc;
+pub use library_motion::feedback;
 pub mod menus;
 pub mod panel;
 pub mod queue_drawer;
@@ -271,12 +273,12 @@ fn styled_btn(
     t: Tint,
 ) -> Response {
     let resp = hit(ui, r, title, title);
-    let hot = resp.hovered() || resp.has_focus();
+    let light = feedback(&resp, resp.hovered() || resp.has_focus());
     let p = ui.painter();
     let (fill, line) = if on {
-        (t.ink(0.08), t.ink(0.25))
-    } else if hot {
-        (white(0.05), pal().hair)
+        (t.ink(0.08 + light * 0.06), t.ink(0.25 + light * 0.2))
+    } else if light > 0. {
+        (white(0.06 * light), pal().hair.gamma_multiply(light))
     } else {
         (Color32::TRANSPARENT, Color32::TRANSPARENT)
     };
@@ -293,10 +295,8 @@ fn styled_btn(
         name,
         if on {
             t.ink(1.)
-        } else if hot {
-            pal().text
         } else {
-            pal().muted
+            pal().muted.lerp_to_gamma(pal().text, light)
         },
     );
     if on && mode {
@@ -327,31 +327,25 @@ pub fn like_btn(ui: &mut Ui, r: Rect, title: &str, liked: bool, t: Tint) -> Resp
 pub fn play_big(ui: &mut Ui, r: Rect, playing: bool, t: Tint) -> Response {
     let name = if playing { "Pause" } else { "Play" };
     let res = hit(ui, r, "transport", name);
-    let hot = res.hovered();
+    let light = feedback(&res, res.hovered() || res.has_focus());
     let p = ui.painter();
     let c = r.center();
     let radius = r.width() * 0.5;
-    glow(
-        p,
-        r,
-        radius,
-        if hot { 34. } else { 24. },
-        t.ink(if hot { 0.2 } else { 0.11 }),
-    );
+    glow(p, r, radius, 24. + 10. * light, t.ink(0.11 + light * 0.09));
     radial(
         p,
         c,
         radius - 0.5,
         pos2(c.x, r.top() + r.height() * 0.35),
-        t.ink(if hot { 0.3 } else { 0.2 }),
-        Color32::from_black_alpha(if hot { 140 } else { 153 }),
+        t.ink(0.2 + light * 0.1),
+        Color32::from_black_alpha(153 - (13. * light) as u8),
     );
     ring(
         p,
         c,
         radius - 0.5,
         radius * 0.55,
-        t.ink(if hot { 0.2 } else { 0.12 }),
+        t.ink(0.12 + 0.08 * light),
         Color32::TRANSPARENT,
     );
     p.circle_stroke(c, radius - 0.5, (1., t.ink(0.7)));
@@ -400,7 +394,8 @@ pub fn rail(ui: &mut Ui, r: Rect, name: &str, frac: f32, t: Tint) -> (Response, 
     let p = ui.painter();
     // the web version's slider: a faint 3 px rail (5 px under the pointer), filled with a glowing tint gradient
     let hot = resp.hovered() || resp.dragged() || resp.has_focus();
-    let h = if hot { 5. } else { 3. };
+    let light = feedback(&resp, hot);
+    let h = 3. + 2. * light;
     let rail = Rect::from_min_max(pos2(r.left(), y - h / 2.), pos2(r.right(), y + h / 2.));
     p.rect_filled(rail, 0, white(0.1));
     let fill = rail.with_max_x(x);
@@ -408,10 +403,11 @@ pub fn rail(ui: &mut Ui, r: Rect, name: &str, frac: f32, t: Tint) -> (Response, 
         glow(p, fill, 0., 10., t.ink(0.16));
         gradient(p, fill, t.ink(0.5), t.ink(1.), true);
     }
-    if hot {
-        let knob = Rect::from_center_size(pos2(x, y), Vec2::splat(12.));
-        glow(p, knob, 6., 12., t.ink(0.45));
-        p.circle_filled(pos2(x, y), 6., t.ink(1.));
+    if light > 0. {
+        let radius = 3. + 3. * light;
+        let knob = Rect::from_center_size(pos2(x, y), Vec2::splat(radius * 2.));
+        glow(p, knob, radius, 12., t.ink(0.45 * light));
+        p.circle_filled(pos2(x, y), radius, t.ink(light));
     }
     (resp, value)
 }

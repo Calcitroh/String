@@ -34,19 +34,31 @@ const CATCH_ALL: &[&str] = &[
     "default",
 ];
 
-/// Tags listeners give that say nothing about the sound.
+/// Tags listeners give that say nothing about the genre/style of the music.
 const NOT_GENRES: &[&str] = &[
     "seen live",
     "favorites",
     "favourites",
     "favorite",
     "favourite",
+    "favorite songs",
+    "favourite songs",
+    "my favorites",
+    "my favourites",
     "love",
     "loved",
     "awesome",
     "beautiful",
     "cool",
     "amazing",
+    "great",
+    "good",
+    "best",
+    "epic",
+    "catchy",
+    "underrated",
+    "classic",
+    "classics",
     "my music",
     "spotify",
     "albums i own",
@@ -55,6 +67,62 @@ const NOT_GENRES: &[&str] = &[
     "all",
     "female vocalists",
     "male vocalists",
+    "female vocalist",
+    "male vocalist",
+    "vocal",
+    "vocals",
+    "singer",
+    "british",
+    "american",
+    "english",
+    "german",
+    "japanese",
+    "swedish",
+    "french",
+    "canadian",
+    "australian",
+    "korean",
+    "finnish",
+    "norwegian",
+    "italian",
+    "spanish",
+    "russian",
+    "uk",
+    "usa",
+    "sad",
+    "happy",
+    "chill",
+    "calm",
+    "angry",
+    "dark",
+    "melancholic",
+    "melancholy",
+    "relaxed",
+    "relaxing",
+    "upbeat",
+    "party",
+    "workout",
+    "driving",
+    "study",
+    "sleep",
+    "night",
+    "summer",
+    "winter",
+    "guitar",
+    "piano",
+    "drums",
+    "bass",
+    "violin",
+    "cover",
+    "covers",
+    "live",
+    "remix",
+    "single",
+    "album",
+    "track",
+    "song",
+    "songs",
+    "favorite artists",
 ];
 
 /// Lower case, runs of spaces and underscores as one space, and one spelling for genres written several ways.
@@ -76,12 +144,74 @@ pub fn canonical(name: &str) -> String {
         "jrock" => "j-rock",
         "jpop" => "j-pop",
         "kpop" => "k-pop",
-        "rb" | "rnb" | "randb" => "r&b",
+        "rb" | "rnb" | "randb" | "rhythmandblues" => "r&b",
         "lofi" => "lo-fi",
         "electronica" => "electronic",
+        "altrock" | "alternativerock" => "alternative rock",
+        "altmetal" | "alternativemetal" => "alternative metal",
+        "synthpop" => "synth-pop",
+        "postpunk" => "post-punk",
+        "postrock" => "post-rock",
+        "posthardcore" => "post-hardcore",
+        "postmetal" => "post-metal",
+        "numetal" => "nu metal",
+        "shoegazing" | "shoegaze" => "shoegaze",
+        "electropop" => "electropop",
+        "darkwave" => "darkwave",
+        "coldwave" => "coldwave",
+        "newwave" => "new wave",
+        "synthwave" => "synthwave",
+        "retrowave" => "synthwave",
+        "triphop" => "trip-hop",
+        "dreampop" => "dream pop",
+        "psychrock" | "psychedelicrock" => "psychedelic rock",
+        "progrock" | "progressiverock" => "progressive rock",
+        "progmetal" | "progressivemetal" => "progressive metal",
+        "indierock" => "indie rock",
+        "indiepop" => "indie pop",
+        "hardrock" => "hard rock",
+        "stonerrock" => "stoner rock",
+        "desertrock" => "desert rock",
+        "industrialrock" => "industrial rock",
+        "industrialmetal" => "industrial metal",
+        "ebm" | "electronicbodymusic" => "ebm",
+        "futurepop" => "futurepop",
+        "heavymetal" => "heavy metal",
+        "blackmetal" => "black metal",
+        "deathmetal" => "death metal",
+        "powermetal" => "power metal",
+        "doommetal" => "doom metal",
+        "thrashmetal" => "thrash metal",
+        "gothic" | "gothrock" | "gothicrock" => "gothic rock",
+        "punkrock" => "punk rock",
+        "poppunk" => "pop punk",
+        "poprock" => "pop rock",
+        "artrock" => "art rock",
+        "artpop" => "art pop",
+        "folkrock" => "folk rock",
+        "bluesrock" => "blues rock",
+        "garage" | "garagerock" => "garage rock",
+        "deephouse" => "deep house",
+        "techhouse" => "tech house",
+        "acidhouse" => "acid house",
+        "idm" | "intelligentdancemusic" => "idm",
+        "chiptune" | "8bit" => "chiptune",
+        "citypop" => "city pop",
+        "mathrock" => "math rock",
+        "noiserock" => "noise rock",
         _ => return squashed,
     };
     merged.to_string()
+}
+
+/// Split an Essentia Discogs-400 label like `"Electronic---Synth-pop"` into `(style, broad)`.
+pub fn from_discogs_label(label: &str) -> (String, String) {
+    if let Some((broad, style)) = label.split_once("---") {
+        (canonical(style), canonical(broad))
+    } else {
+        let c = canonical(label);
+        (c.clone(), c)
+    }
 }
 
 fn catch_all(genre: &str) -> bool {
@@ -125,6 +255,28 @@ pub fn from_tag(tag: &str) -> Vec<String> {
     for part in parts {
         let genre = canonical(part);
         if catch_all(&genre) || out.contains(&genre) {
+            continue;
+        }
+        out.push(genre);
+        if out.len() == MAX_PER_SONG {
+            break;
+        }
+    }
+    out
+}
+
+/// Clean curated genre/style names from MusicBrainz, Discogs, or Discogs-EffNet.
+pub fn from_curated(genres: &[String], artist: &str) -> Vec<String> {
+    let artist = canonical(artist);
+    let mut out = Vec::new();
+    for raw in genres {
+        let genre = canonical(raw);
+        if catch_all(&genre)
+            || NOT_GENRES.contains(&genre.as_str())
+            || year(&genre)
+            || (!artist.is_empty() && genre == artist)
+            || out.contains(&genre)
+        {
             continue;
         }
         out.push(genre);

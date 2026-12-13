@@ -31,13 +31,15 @@ mod cache;
 mod lrc;
 mod lrclib;
 mod lyrics;
+mod lyrics_ovh;
+mod netease;
 mod ollama;
 mod translation;
 mod unicode;
 
 pub use lrc::{Line, ParsedLyrics, line_at, parse_lrc};
 pub use lrclib::{Candidate, norm, pick_best};
-pub use lyrics::{Lookup, Lyrics, LyricsResult, Song, Source};
+pub use lyrics::{Lookup, Lyrics, LyricsResult, Providers, Song, Source};
 pub use ollama::Ollama;
 pub use translation::{
     LANGUAGES, Plan, Translation, TranslationOptions, messages, parse_reply, pick_model, plan,

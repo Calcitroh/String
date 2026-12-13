@@ -238,7 +238,9 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     let mut scroll = egui::ScrollArea::vertical()
         .id_salt(("playlist", &key))
         .auto_shrink([false, false]);
-    if let Some(y) = page.scroll.take() {
+    if v.platform.suggestions.saved_demo.is_some() {
+        scroll = scroll.vertical_scroll_offset(500.);
+    } else if let Some(y) = page.scroll.take() {
         scroll = scroll.vertical_scroll_offset(y);
     }
     ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -719,6 +721,10 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             );
             drop_at = Some(k);
         }
+        if !filtered && page.have > 0 {
+            ui.add_space(28.);
+            show_suggestions(ui, v, &key, &name, w, hi);
+        }
         ui.add_space(20.);
     });
 
@@ -840,6 +846,433 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
 }
 fn time_text(seconds: f64) -> String {
     time(seconds)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SuggestTab {
+    Library,
+    Discover,
+    Saved,
+}
+
+pub(super) fn pill_btn(ui: &mut Ui, label: &str, active: bool, hi: Tint) -> egui::Response {
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font("HUD", 10.5), pal().text);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 22., 26.), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hot = resp.hovered();
+    let p = ui.painter();
+    let fill = if active {
+        hi.ink(0.14)
+    } else if hot {
+        Color32::from_white_alpha(14)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let border = if active {
+        hi.ink(0.55)
+    } else if hot {
+        pal().hair3
+    } else {
+        pal().hair2
+    };
+    p.rect(rect, 2, fill, (1., border), StrokeKind::Inside);
+    p.galley(
+        pos2(rect.center().x - g.size().x * 0.5, rect.center().y - g.size().y * 0.5),
+        g,
+        if active || hot { pal().text } else { pal().muted },
+    );
+    resp
+}
+
+fn show_suggestions(ui: &mut Ui, v: &mut View<'_>, key: &str, pl_name: &str, w: f32, hi: Tint) {
+    use crate::integration::suggestions::DiscoverState;
+    use string_extras::suggest::discover_track_key;
+
+    let open_id = ui.scope_id().with(("suggest open", key));
+    let tab_id = ui.scope_id().with(("suggest tab", key));
+    let mut open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(true);
+    let mut tab: SuggestTab = ui
+        .data(|d| d.get_temp(tab_id))
+        .unwrap_or(SuggestTab::Library);
+    if let Some(saved) = v.platform.suggestions.saved_demo {
+        tab = if saved { SuggestTab::Saved } else { SuggestTab::Discover };
+    }
+
+    ui.painter()
+        .hline(Rangef::new(ui.cursor().left(), ui.cursor().left() + w), ui.cursor().top(), (1., pal().hair2));
+    ui.add_space(16.);
+
+    // Header row: fold toggle + tabs + Refresh + Stop preview (when active).
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8., 6.);
+        let chevron = if open { "▾" } else { "▸" };
+        let heading = ui
+            .add(
+                egui::Label::new(
+                    hud(&format!("{chevron} SUGGESTED FOR THIS PLAYLIST"), 11.5)
+                        .extra_letter_spacing(2.0)
+                        .color(pal().secondary),
+                )
+                .selectable(false)
+                .sense(Sense::click()),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if heading.clicked() {
+            open = !open;
+        }
+        if open {
+            ui.add_space(8.);
+            if pill_btn(ui, "IN YOUR LIBRARY", tab == SuggestTab::Library, hi).clicked() {
+                tab = SuggestTab::Library;
+            }
+            if pill_btn(ui, "DISCOVER NEW", tab == SuggestTab::Discover, hi).clicked() {
+                tab = SuggestTab::Discover;
+            }
+            let n = v.platform.suggestions.saved.items().len();
+            let saved_label = if n == 0 { "SAVED FOR LATER".to_owned() } else { format!("SAVED FOR LATER  ·  {n}") };
+            if pill_btn(ui, &saved_label, tab == SuggestTab::Saved, hi).clicked() {
+                tab = SuggestTab::Saved;
+            }
+            if tab != SuggestTab::Saved && pill_btn(ui, "REFRESH", false, hi).clicked() {
+                match tab {
+                    SuggestTab::Saved => {}
+                    SuggestTab::Library => v.platform.suggestions.refresh_library(key),
+                    SuggestTab::Discover => {
+                        if v.s.setting("discoverOnline").as_bool().unwrap_or(false) {
+                            v.platform.suggestions.request_discover(
+                                key,
+                                v.s,
+                                &v.platform.genres.store,
+                                &v.platform.audio_brain.store,
+                            );
+                        }
+                    }
+                }
+            }
+            if v.s.previewing() && pill_btn(ui, "STOP PREVIEW", true, hi).clicked() {
+                v.s.end_preview(v.player);
+                v.platform.suggestions.clear_preview();
+            }
+        }
+    });
+
+    ui.data_mut(|d| {
+        d.insert_temp(open_id, open);
+        d.insert_temp(tab_id, tab);
+    });
+    if !open {
+        return;
+    }
+    ui.add_space(12.);
+
+    match tab {
+        SuggestTab::Saved => super::saved::show(ui, v, Some((key, pl_name)), w, hi),
+        SuggestTab::Library => {
+            let items: Vec<_> = v
+                .platform
+                .suggestions
+                .library_for(
+                    key,
+                    v.s,
+                    &v.platform.genres.store,
+                    &v.platform.audio_brain.store,
+                )
+                .to_vec();
+            if items.is_empty() {
+                let note = if v.platform.audio_brain.store.is_empty() {
+                    "No strong matches in your library yet. Turn on local sound analysis in Library → Genres & Sound for acoustic matching."
+                } else {
+                    "No more close matches in your library. Press Refresh to cycle back through strong picks."
+                };
+                ui.add(egui::Label::new(mono(note, 11.5).color(pal().faint)).wrap());
+                return;
+            }
+            let mut add_id: Option<String> = None;
+            let mut dismiss: Option<(String, String)> = None;
+            let mut preview_song: Option<(String, f64)> = None;
+            for item in &items {
+                let Some(song) = v.s.models.by_id.get(&item.id).cloned() else {
+                    continue;
+                };
+                let (row, _) = ui.allocate_exact_size(vec2(w, 50.), Sense::hover());
+                let p = ui.painter().clone();
+                if ui.rect_contains_pointer(row) {
+                    p.rect_filled(row, 2, Color32::from_white_alpha(9));
+                }
+                let cy = row.center().y;
+                let cover = area(row.left() + 8., cy - 18., 36., 36.);
+                ui::sleeve(
+                    &p,
+                    cover,
+                    v.covers
+                        .get_row(&song.cover, cover.width(), v.mono.then_some(hi)),
+                );
+                let text_x = cover.right() + 12.;
+                let actions_w = 186.;
+                let room = (row.right() - text_x - actions_w).max(80.);
+                ui::label(
+                    &p,
+                    area(text_x, row.top() + 7., room, 18.),
+                    &song.title,
+                    "Strong",
+                    13.,
+                    pal().text,
+                );
+                let sub = format!("{}  ·  {}", song.artist_name(), item.reason);
+                ui::label(
+                    &p,
+                    area(text_x, row.top() + 26., room, 16.),
+                    &sub,
+                    "Mono",
+                    11.,
+                    pal().faint,
+                );
+
+                let play_r = area(row.right() - 172., cy - 13., 58., 26.);
+                let is_this_preview =
+                    v.s.previewing() && v.platform.suggestions.preview_key.as_deref() == Some(song.id.as_str());
+                let play_btn = ui::hit(ui, play_r, ("slib-play", &song.id), "Preview song");
+                p.rect(
+                    play_r,
+                    2,
+                    if play_btn.hovered() || is_this_preview {
+                        hi.ink(0.12)
+                    } else {
+                        Color32::TRANSPARENT
+                    },
+                    (1., pal().hair2),
+                    StrokeKind::Inside,
+                );
+                p.text(
+                    play_r.center(),
+                    Align2::CENTER_CENTER,
+                    if is_this_preview { "■ STOP" } else { "▶ TRY" },
+                    font("HUD", 9.5),
+                    if play_btn.hovered() || is_this_preview {
+                        pal().text
+                    } else {
+                        pal().muted
+                    },
+                );
+                if play_btn.clicked() {
+                    if is_this_preview {
+                        v.s.end_preview(v.player);
+                        v.platform.suggestions.clear_preview();
+                    } else {
+                        preview_song = Some((song.id.clone(), song.duration * 0.3));
+                    }
+                }
+
+                let add_r = area(row.right() - 106., cy - 13., 64., 26.);
+                let add_btn = ui::hit(ui, add_r, ("slib-add", &song.id), "Add to playlist");
+                p.rect(
+                    add_r,
+                    2,
+                    if add_btn.hovered() {
+                        hi.ink(0.18)
+                    } else {
+                        Color32::from_white_alpha(10)
+                    },
+                    (1., if add_btn.hovered() { hi.ink(0.6) } else { pal().hair2 }),
+                    StrokeKind::Inside,
+                );
+                p.text(
+                    add_r.center(),
+                    Align2::CENTER_CENTER,
+                    "+ ADD",
+                    font("HUD", 10.),
+                    if add_btn.hovered() { pal().text } else { pal().secondary },
+                );
+                if add_btn.clicked() {
+                    add_id = Some(song.id.clone());
+                }
+
+                let dis_r = area(row.right() - 34., cy - 13., 26., 26.);
+                let dis_btn = ui::hit(
+                    ui,
+                    dis_r,
+                    ("slib-dis", &song.id),
+                    "Dismiss (3 dismissals hide this artist)",
+                );
+                if dis_btn.hovered() {
+                    p.rect(
+                        dis_r,
+                        2,
+                        Color32::from_white_alpha(14),
+                        (1., pal().hair2),
+                        StrokeKind::Inside,
+                    );
+                }
+                p.text(
+                    dis_r.center(),
+                    Align2::CENTER_CENTER,
+                    "×",
+                    font("Strong", 14.),
+                    if dis_btn.hovered() { pal().text } else { pal().faint },
+                );
+                if dis_btn.clicked() {
+                    dismiss = Some((song.id.clone(), song.artist.clone()));
+                }
+            }
+            if let Some((id, from)) = preview_song {
+                v.platform.suggestions.preview_key = Some(id.clone());
+                let was_playing = v.st.playing;
+                v.s.preview(v.player, &id, from, was_playing);
+            }
+            if let Some(id) = add_id {
+                v.s.playlist_add(key, &[id.clone()]);
+                v.platform.suggestions.accept_library(key, &id);
+                v.views.toast.set(format!("Added to {pl_name}"));
+            }
+            if let Some((id, artist)) = dismiss {
+                v.platform.suggestions.dismiss_library(key, &id, &artist);
+            }
+        }
+        SuggestTab::Discover => {
+            let allowed = v.platform.suggestions.saved_demo.is_some() || v.s.setting("discoverOnline").as_bool().unwrap_or(false);
+            if !allowed {
+                ui.add(
+                    egui::Label::new(
+                        mono(
+                            "Discover New sends song titles and artists to MusicBrainz, recording IDs to ListenBrainz, and titles and artists to Last.fm if Last.fm genres are enabled. Use Links to find a song in your browser.",
+                            11.5,
+                        )
+                        .color(pal().muted),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(8.);
+                if pill_btn(ui, "ENABLE DISCOVER NEW", true, hi).clicked() {
+                    v.s.set_setting("discoverOnline", true.into());
+                    v.platform.suggestions.request_discover(
+                        key,
+                        v.s,
+                        &v.platform.genres.store,
+                        &v.platform.audio_brain.store,
+                    );
+                }
+                return;
+            }
+            let state = v.platform.suggestions.discover_state(key).clone();
+            if state == DiscoverState::Idle {
+                v.platform.suggestions.request_discover(
+                    key,
+                    v.s,
+                    &v.platform.genres.store,
+                    &v.platform.audio_brain.store,
+                );
+                ui.label(
+                    mono("Finding similar recordings…", 11.5)
+                        .color(pal().faint),
+                );
+                return;
+            }
+            match state {
+                DiscoverState::Idle | DiscoverState::Loading => {
+                    ui.label(
+                        mono("Finding similar recordings…", 11.5)
+                            .color(pal().faint),
+                    );
+                }
+                DiscoverState::Error(e) => {
+                    ui.label(mono(&e, 11.5).color(pal().muted));
+                }
+                DiscoverState::Ready(items) if items.is_empty() => {
+                    ui.add(
+                        egui::Label::new(
+                            mono(
+                                "No close matches yet. Try another playlist or refresh later.",
+                                11.5,
+                            )
+                            .color(pal().faint),
+                        )
+                        .wrap(),
+                    );
+                }
+                DiscoverState::Ready(items) => {
+                    let mut dismiss: Option<(String, String)> = None;
+                    for item in &items {
+                        let dkey = discover_track_key(&item.artist, &item.title);
+                        let narrow = w < 445.;
+                        let (row, _) = ui.allocate_exact_size(vec2(w, if narrow { 86. } else { 50. }), Sense::hover());
+                        let p = ui.painter().clone();
+                        if ui.rect_contains_pointer(row) {
+                            p.rect_filled(row, 2, Color32::from_white_alpha(9));
+                        }
+                        let right = row.right() - 10.;
+                        let cy = row.top() + 25.;
+                        let text_x = row.left() + 10.;
+                        let actions_w = if narrow { 12. } else { 234. };
+                        let room = (right - text_x - actions_w).max(0.);
+                        ui::label(
+                            &p,
+                            area(text_x, row.top() + 7., room, 18.),
+                            &item.title,
+                            "Strong",
+                            13.,
+                            pal().text,
+                        );
+                        let sub = format!("{}  ·  {}", item.artist, item.reason);
+                        ui::label(
+                            &p,
+                            area(text_x, row.top() + 26., room, 16.),
+                            &sub,
+                            "Mono",
+                            11.,
+                            pal().faint,
+                        );
+
+                        let cy = if narrow { row.top() + 66. } else { cy };
+                        super::saved::button(ui, v, area(right - 220., cy - 13., 108., 26.), item, &dkey, hi);
+                        if let Some(link) = super::saved::links_menu(
+                            ui,
+                            area(right - 104., cy - 13., 64., 26.),
+                            ("sdisc-links", &dkey),
+                            &item.artist,
+                            &item.title,
+                            &item.link,
+                            hi,
+                            &mut v.views.toast,
+                        ) {
+                            crate::services::fire(ui.ctx(), move |s| s.open_link(&link));
+                        }
+
+                        let dis_r = area(right - 32., cy - 13., 26., 26.);
+                        let dis_btn = ui::hit(
+                            ui,
+                            dis_r,
+                            ("sdisc-dis", &dkey),
+                            "Dismiss (3 dismissals hide this artist)",
+                        );
+                        if dis_btn.hovered() {
+                            p.rect(
+                                dis_r,
+                                2,
+                                Color32::from_white_alpha(14),
+                                (1., pal().hair2),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        p.text(
+                            dis_r.center(),
+                            Align2::CENTER_CENTER,
+                            "×",
+                            font("Strong", 14.),
+                            if dis_btn.hovered() { pal().text } else { pal().faint },
+                        );
+                        if dis_btn.clicked() {
+                            dismiss = Some((item.artist.clone(), item.title.clone()));
+                        }
+                    }
+                    if let Some((artist, title)) = dismiss {
+                        v.platform.suggestions.dismiss_discover(key, &artist, &title);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

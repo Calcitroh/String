@@ -2,13 +2,13 @@
 // presence.json String keeps in its data folder. String starts it while Discord is on in its settings and stops it when
 // it closes (and it stops by itself if String goes away); Discord clears the status as soon as this program is gone.
 //
-//   string-presence <application id> <presence.json> [--pipe <name>] [--itunes <search url>] [--deezer <search url>]
+//   string-presence <application id> <presence.json> [--pipe <name>] [--itunes <search url>]
 //
 // It prints one line per change, which String shows in its settings:
 //   status waiting | status connected <name> | sent playing <title> | sent clear | warn <text> | error <text>
 // Exit codes: 2 = bad arguments, 3 = Discord refused the application ID.
-// --pipe, --itunes and --deezer are for tests (a fake Discord, fake cover searches); normally it tries discord-ipc-0..9,
-// and for covers Apple's iTunes search, then Deezer's (only when String's "covers" setting is on, and then only the
+// --pipe and --itunes are for tests (a fake Discord, fake cover searches); normally it tries discord-ipc-0..9,
+// and for covers Apple's iTunes search (only when String's "covers" setting is on, and then only the
 // song and artist names go there).
 using System.Diagnostics;
 using System.IO.Pipes;
@@ -20,7 +20,7 @@ using System.Text.RegularExpressions;
 
 static class Program
 {
-    static string clientId = "", file = "", pipeName = "", itunes = "https://itunes.apple.com/search", deezer = "https://api.deezer.com/search/track";
+    static string clientId = "", file = "", pipeName = "", itunes = "https://itunes.apple.com/search";
     static string lastStatus = "";
     static readonly object outLock = new();
     static readonly Dictionary<string, string> covers = new();     // "artist\ntitle" -> image URL, "" when none was found
@@ -39,7 +39,6 @@ static class Program
         {
             if (args[i] == "--pipe" && i + 1 < args.Length) pipeName = args[++i];
             else if (args[i] == "--itunes" && i + 1 < args.Length) itunes = args[++i];
-            else if (args[i] == "--deezer" && i + 1 < args.Length) deezer = args[++i];
             else rest.Add(args[i]);
         }
         if (rest.Count < 2 || !Regex.IsMatch(rest[0], @"^\d{15,22}$"))
@@ -312,11 +311,11 @@ static class Program
         return s;
     }
 
-    /* ---------- covers: Apple's iTunes search, then Deezer's, only when covers are turned on; remembered in
-       discord-covers.json ("v2" keys: a song Apple alone didn't know is asked again now that Deezer is asked too) ---------- */
+    /* ---------- covers: Apple's iTunes search, only when covers are turned on; remembered in
+       discord-covers.json. The new key excludes cached results from previous providers. ---------- */
     static string Cover(string artist, string title)
     {
-        var key = "v2\n" + artist.Trim().ToLowerInvariant() + "\n" + title.Trim().ToLowerInvariant();
+        var key = "v3\n" + artist.Trim().ToLowerInvariant() + "\n" + title.Trim().ToLowerInvariant();
         lock (covers)
         {
             if (covers.TryGetValue(key, out var url)) return url;
@@ -337,7 +336,7 @@ static class Program
             }
             bool Same(string? artistName, string? trackName) => Match(artistName, artist, na) && Match(trackName, title, nt);
             string found = "";
-            bool appleAnswered = false, deezerAnswered = false;
+            bool appleAnswered = false;
             try
             {
                 var j = JsonNode.Parse(await http.GetStringAsync($"{itunes}?media=music&entity=song&limit=5&term={Uri.EscapeDataString(artist + " " + title)}"));
@@ -349,32 +348,13 @@ static class Program
                 }
             }
             catch { }
-            if (found.Length == 0)
-            {
-                try
-                {
-                    // Deezer: exact first (artist:"…" track:"…"), then loose words
-                    foreach (var q in new[] { $"artist:\"{artist}\" track:\"{title}\"", artist + " " + title })
-                    {
-                        var j = JsonNode.Parse(await http.GetStringAsync($"{deezer}?limit=5&q={Uri.EscapeDataString(q)}"));
-                        deezerAnswered = true;
-                        foreach (var r in j?["data"]?.AsArray() ?? new JsonArray())
-                        {
-                            var art = (string?)r?["album"]?["cover_xl"] ?? (string?)r?["album"]?["cover_big"];
-                            if (Same((string?)r?["artist"]?["name"], (string?)r?["title"]) && art is not null && art.StartsWith("https://")) { found = art; break; }
-                        }
-                        if (found.Length > 0) break;
-                    }
-                }
-                catch { }
-            }
             string? json = null;
             long ver = 0;
             lock (covers)
             {
                 looking.Remove(key);
-                // remembered when found, or when both said no; a lookup that failed (offline) is tried again next time
-                if (found.Length > 0 || (appleAnswered && deezerAnswered)) { covers[key] = found; json = CoversJson(); ver = ++coversVer; }
+                // remembered when found, or when the search returned no match; a lookup that failed (offline) is tried again next time
+                if (found.Length > 0 || appleAnswered) { covers[key] = found; json = CoversJson(); ver = ++coversVer; }
             }
             if (json is not null) SaveCovers(json, ver);   // written after letting go of the covers, so a slow disk holds up nothing
         });
@@ -385,7 +365,7 @@ static class Program
         try
         {
             if (JsonNode.Parse(File.ReadAllText(coverFile)) is JsonObject o)
-                foreach (var kv in o) covers[kv.Key] = (string?)kv.Value ?? "";
+                foreach (var kv in o) if (kv.Key.StartsWith("v3\n", StringComparison.Ordinal)) covers[kv.Key] = (string?)kv.Value ?? "";
         }
         catch { }
     }

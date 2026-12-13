@@ -1,7 +1,7 @@
 //! Covers for Discord, only when the person turned them on, and then only the song's and artist's names leave the PC:
-//! Apple's iTunes search, then Deezer's. A search's song counts only if its artist and title are the person's (set apart
-//! from case and punctuation, or one inside the other). Remembered in `discord-covers.json` ("v2\n<artist>\n<title>",
-//! the newest 3000): a cover found, or "" once both searches said no. A lookup that failed (offline) isn't remembered:
+//! Apple's iTunes search. A search's song counts only if its artist and title are the person's (set apart
+//! from case and punctuation, or one inside the other). Remembered in `discord-covers.json` ("v3\n<artist>\n<title>",
+//! the newest 3000): a cover found, or "" once the search returned no match. A lookup that failed (offline) isn't remembered:
 //! it's tried again, but not for 30 s.
 
 use serde::de::{Deserializer, MapAccess, Visitor};
@@ -27,7 +27,6 @@ struct Shared {
     saved: Mutex<u64>,
     file: PathBuf,
     itunes: String,
-    deezer: String,
 }
 
 #[derive(Default)]
@@ -40,11 +39,13 @@ struct Cache {
 }
 
 impl Covers {
-    pub fn load(file: &Path, itunes: &str, deezer: &str) -> Covers {
+    pub fn load(file: &Path, itunes: &str) -> Covers {
         let mut cache = Cache::default();
         if let Ok(text) = fs::read_to_string(file) {
             for (k, v) in parse(&text) {
-                cache.insert(k, v);
+                if k.starts_with("v3\n") {
+                    cache.insert(k, v);
+                }
             }
         }
         Covers {
@@ -53,7 +54,6 @@ impl Covers {
                 saved: Mutex::new(0),
                 file: file.to_path_buf(),
                 itunes: itunes.to_string(),
-                deezer: deezer.to_string(),
             }),
         }
     }
@@ -80,12 +80,12 @@ impl Covers {
         let started = thread::Builder::new()
             .name("string-cover".into())
             .spawn(move || {
-                let (found, apple, deezer) = lookup(&shared, &artist, &title);
+                let (found, apple) = lookup(&shared, &artist, &title);
                 let mut save = None;
                 {
                     let mut c = lock(&shared.cache);
                     c.looking.remove(&key);
-                    if !found.is_empty() || (apple && deezer) {
+                    if !found.is_empty() || apple {
                         c.failed.remove(&key);
                         c.insert(key, found);
                         c.version += 1;
@@ -163,11 +163,11 @@ impl Shared {
     }
 }
 
-/// Asks Apple, then (if Apple had nothing) Deezer: the cover found ("" if none), and whether each one answered.
-fn lookup(shared: &Shared, artist: &str, title: &str) -> (String, bool, bool) {
+/// Return the matching artwork URL and whether the search completed.
+fn lookup(shared: &Shared, artist: &str, title: &str) -> (String, bool) {
     let (na, nt) = (normalize(artist), normalize(title));
     let same = |a: Option<&str>, t: Option<&str>| matches(a, artist, &na) && matches(t, title, &nt);
-    let (mut apple, mut deezer) = (false, false);
+    let mut apple = false;
     let mut found = String::new();
     let url = format!(
         "{}?media=music&entity=song&limit=5&term={}",
@@ -188,41 +188,12 @@ fn lookup(shared: &Shared, artist: &str, title: &str) -> (String, bool, bool) {
             }
         }
     }
-    if found.is_empty() {
-        // exact first (artist:"…" track:"…"), then loose words; a failed ask ends both
-        for q in [
-            format!("artist:\"{artist}\" track:\"{title}\""),
-            format!("{artist} {title}"),
-        ] {
-            let Some(j) = shared.json(&format!("{}?limit=5&q={}", shared.deezer, escape(&q)))
-            else {
-                break;
-            };
-            deezer = true;
-            for r in j["data"].as_array().into_iter().flatten() {
-                let album = &r["album"];
-                let art = album["cover_xl"]
-                    .as_str()
-                    .or(album["cover_big"].as_str())
-                    .filter(|a| a.starts_with("https://"));
-                if let Some(art) =
-                    art.filter(|_| same(r["artist"]["name"].as_str(), r["title"].as_str()))
-                {
-                    found = art.to_string();
-                    break;
-                }
-            }
-            if !found.is_empty() {
-                break;
-            }
-        }
-    }
-    (found, apple, deezer)
+    (found, apple)
 }
 
-/// "v2\n<artist>\n<title>", trimmed and in lower case.
+/// "v3\n<artist>\n<title>", trimmed and in lower case.
 pub(crate) fn key(artist: &str, title: &str) -> String {
-    format!("v2\n{}\n{}", lower(artist.trim()), lower(title.trim()))
+    format!("v3\n{}\n{}", lower(artist.trim()), lower(title.trim()))
 }
 
 /// Lower case one character for one, as .NET's ToLowerInvariant (the 1.x keys were made with it).
@@ -354,7 +325,7 @@ mod tests {
             }
             true
         });
-        let covers = Covers::load(Path::new(""), &url, &url);
+        let covers = Covers::load(Path::new(""), &url);
         assert!(covers.shared.json(&url).is_some());
         let second = covers.shared.json(&url);
         assert!(worker.join().unwrap() && second.is_some());
@@ -364,11 +335,11 @@ mod tests {
     fn keys_are_string_1x_keys() {
         assert_eq!(
             key(" Test Signal ", "Glass Orbit"),
-            "v2\ntest signal\nglass orbit"
+            "v3\ntest signal\nglass orbit"
         );
         assert_eq!(
             key("ΣΟΦΟΣ", "İstanbul"),
-            "v2\nσοφοσ\nistanbul",
+            "v3\nσοφοσ\nistanbul",
             "one character for one, no final sigma"
         );
     }
@@ -412,10 +383,10 @@ mod tests {
 
     #[test]
     fn a_failed_lookup_waits_before_asking_again() {
-        // nothing listens on port 9 here: both searches fail at once
+        // nothing listens on port 9 here: the search fails at once
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("discord-covers.json");
-        let covers = Covers::load(&file, "http://127.0.0.1:9/none", "http://127.0.0.1:9/none");
+        let covers = Covers::load(&file, "http://127.0.0.1:9/none");
         let (tx, rx) = std::sync::mpsc::channel();
         let t = tx.clone();
         assert_eq!(covers.get("A", "B", move || t.send(()).unwrap()), "");
@@ -435,10 +406,10 @@ mod tests {
         let file = dir.path().join("discord-covers.json");
         fs::write(
             &file,
-            r#"{"v2\nb\nb":"https://x.test/b.jpg","v2\na\na":"","v2\nc\nc":7}"#,
+            r#"{"v2\nold\ntrack":"https://example.test/obsolete","v3\nb\nb":"https://x.test/b.jpg","v3\na\na":"","v3\nc\nc":7}"#,
         )
         .unwrap();
-        let covers = Covers::load(&file, "http://127.0.0.1:9/none", "http://127.0.0.1:9/none");
+        let covers = Covers::load(&file, "http://127.0.0.1:9/none");
         assert_eq!(
             covers.get("B", "b", || panic!("known: no lookup")),
             "https://x.test/b.jpg"
@@ -447,18 +418,18 @@ mod tests {
         let mut c = lock(&covers.shared.cache);
         assert_eq!(
             c.json(),
-            r#"{"v2\nb\nb":"https://x.test/b.jpg","v2\na\na":"","v2\nc\nc":""}"#
+            r#"{"v3\nb\nb":"https://x.test/b.jpg","v3\na\na":"","v3\nc\nc":""}"#
         );
         for i in 0..3100 {
             c.insert(
-                format!("v2\nartist\n{i}"),
+                format!("v3\nartist\n{i}"),
                 format!("https://x.test/{i}.jpg"),
             );
         }
         let kept = parse(&c.json());
         assert_eq!(kept.len(), 3000);
-        assert_eq!(kept[0].0, "v2\nartist\n100");
-        assert_eq!(kept[2999].0, "v2\nartist\n3099");
+        assert_eq!(kept[0].0, "v3\nartist\n100");
+        assert_eq!(kept[2999].0, "v3\nartist\n3099");
         assert!(parse("[1,2]").is_empty() && parse("{").is_empty());
     }
 }

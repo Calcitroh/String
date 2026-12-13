@@ -11,12 +11,12 @@ pub(crate) mod library_input;
 pub(crate) mod library_smoke;
 pub mod liked;
 pub mod lyrics;
-#[path = "../ui/library_motion.rs"]
-mod motion;
+use crate::ui::library_motion as motion;
 pub mod now_playing;
 pub mod playlist;
 pub mod profile;
 pub mod recap;
+pub(crate) mod saved;
 pub mod search;
 pub mod settings;
 pub mod shelves;

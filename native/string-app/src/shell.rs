@@ -137,6 +137,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     look::set_theme(themes::current());
     ui::set_tint(ui.ctx(), v.tint);
     screens::dupes::settle(v);
+    ui::library_motion::Motion::begin_frame(ui.ctx(), &v.views.history.current);
     let r = ui.max_rect();
     let main = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - BAR));
     if v.views.overlay.is_some() {
@@ -238,7 +239,7 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
     if brand.name {
         ui::glowing(
             &p,
-            area(x + 46., y - 10., 150., 20.),
+            area(x + 46., y - 8., 150., 20.),
             "STRING",
             "HUD",
             15.,
@@ -279,18 +280,21 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
         let row = area(r.left() + 10., top + idx as f32 * 39., r.width() - 21., 38.);
         let res = ui::hit(ui, row, route.path(), route.title());
         let on = v.views.history.current == route;
+        let light = ui::feedback(&res, res.hovered() || res.has_focus());
         match theme.nav {
             themes::Nav::Glow => {
                 if on {
                     ui::gradient(&p, row, t.ink(0.12), egui::Color32::TRANSPARENT, true);
-                    let edge = Rect::from_min_max(
-                        pos2(row.left(), row.top() + 9.),
-                        pos2(row.left() + 2., row.bottom() - 9.),
+                    let at = ui::library_motion::Motion::current(ui.ctx()).marker(
+                        ui.ctx(),
+                        ui.scope_id().with("nav cursor"),
+                        vec2(0., row.top() - top),
                     );
+                    let edge = area(row.left(), top + at.y + 9., 2., 20.);
                     ui::glow(&p, edge, 1., 10., t.ink(0.5));
                     p.rect_filled(edge, 0, t.ink(1.));
-                } else if res.hovered() {
-                    p.rect_filled(row, 0, white(0.035));
+                } else if light > 0. {
+                    p.rect_filled(row, 0, white(0.045 * light));
                 }
             }
             themes::Nav::Boxed {
@@ -301,10 +305,8 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
             } => {
                 let fill = if on {
                     open
-                } else if res.hovered() {
-                    fill.lerp_to_gamma(open, 0.5)
                 } else {
-                    fill
+                    fill.lerp_to_gamma(open, 0.5 * light)
                 };
                 p.rect(
                     row.shrink2(vec2(0., 2.)),
@@ -317,10 +319,10 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
         }
         let color = if on {
             t.ink(1.)
-        } else if res.hovered() || boxed {
+        } else if boxed {
             pal().text
         } else {
-            pal().muted
+            pal().muted.lerp_to_gamma(pal().text, light)
         };
         ui::glyph::draw(
             &p,
@@ -328,9 +330,10 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
             icon,
             color,
         );
+        // The HUD capitals sit two points above the centre of their line box.
         ui::spaced(
             &p,
-            area(row.left() + 40., row.top(), 120., 38.),
+            area(row.left() + 40., row.top() + 2., 120., 38.),
             &route.title().to_uppercase(),
             "HUD",
             11.5,
@@ -345,7 +348,13 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
             "Mono",
             10.5,
             0.,
-            if boxed { pal().muted } else { pal().faint },
+            if on {
+                pal().secondary
+            } else if boxed {
+                pal().muted
+            } else {
+                pal().faint.lerp_to_gamma(pal().muted, 0.6 + light * 0.4)
+            },
             egui::Align2::RIGHT_CENTER,
         );
         if res.clicked() {
@@ -416,10 +425,21 @@ fn topbar(ui: &mut Ui, v: &mut View<'_>) {
             v.route_changed();
         }
     }
+    let gear = area(r.right() - 54., y - 16., 32., 32.);
+    // Show the version of this executable, including when there is no update feed.
+    let version = ui.painter().text(
+        gear.left_center() - vec2(6., 0.),
+        egui::Align2::RIGHT_CENTER,
+        concat!("v", env!("CARGO_PKG_VERSION")),
+        font("Mono", 11.),
+        pal().muted,
+    );
+    let scan = v.scan.status();
+    let gap = if scan.is_some() { 208. } else { 16. };
     let rect = area(
         x + 86.,
         y - 19.,
-        (r.width() - 86. - 22. - 120.).clamp(175., 380.),
+        (version.left() - gap - (x + 86.)).clamp(175., 380.),
         38.,
     );
     // nearly black with a hairline, unless the theme has its own
@@ -464,13 +484,13 @@ fn topbar(ui: &mut Ui, v: &mut View<'_>) {
         screens::search::enter(ui, v);
         v.views.selection = Default::default();
     }
-    if let Some(status) = v.scan.status() {
+    if let Some(status) = scan {
         ui::label(
             ui.painter(),
             area(
                 rect.right() + 14.,
                 y - 10.,
-                r.right() - rect.right() - 75.,
+                version.left() - rect.right() - 28.,
                 20.,
             ),
             &status,
@@ -481,7 +501,7 @@ fn topbar(ui: &mut Ui, v: &mut View<'_>) {
     }
     let menu = ui::round_btn(
         ui,
-        area(r.right() - 54., y - 16., 32., 32.),
+        gear,
         "gear",
         "Profile and settings",
         matches!(

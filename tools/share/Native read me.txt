@@ -1,4 +1,4 @@
-String 2.0 for Windows
+String 3.0 for Windows
 ======================
 
 To install String, right-click String.zip, choose Extract All, then open
@@ -9,7 +9,7 @@ Updating from String 1.x
 
 String uses the same songs, library, playlists, likes and listening history.
 The installer replaces the program files. Your saved data stays in
-%LOCALAPPDATA%\String. String 2.0 runs natively and needs no WebView2 or .NET
+%LOCALAPPDATA%\String. String runs natively and needs no WebView2 or .NET
 runtime installation.
 
 If you changed files in the installed program, the installer shows where it

@@ -297,7 +297,7 @@ mod tests {
         let (tx, jobs) = unbounded();
         view.translator.jobs = tx;
         let draw = |view: &mut super::super::LyricsView| {
-            view.update(&ctx, &song, None);
+            view.update(&ctx, &song, None, string_lyrics::Providers::none());
             view.translator
                 .update(&ctx, &song, &lyrics, options.clone());
         };

@@ -4,7 +4,7 @@
 //! a later pass (10 minutes on), never stored.
 
 use crate::{
-    genres::{GenreIndex, GenreStore, lead_artist, own_genres},
+    genres::{AudioBrainStore, GenreIndex, GenreStore, lead_artist, own_genres},
     playback::Session,
 };
 use std::{
@@ -20,9 +20,11 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use string_extras::genres::{
-    clean::from_lastfm,
+    clean::{from_curated, from_lastfm},
+    discogs::{Discogs, DiscogsLookup},
     lastfm::{LastFm, Lookup, without_brackets},
-    store::{Entry, due},
+    musicbrainz::{MbLookup, MusicBrainz},
+    store::{CatalogIds, Entry, due},
 };
 
 /// The least time between two requests to Last.fm.
@@ -34,8 +36,10 @@ const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 pub enum Found {
     Song(String, String, Entry),
     Artist(String, Entry),
+    Ids(String, String, CatalogIds),
     Progress { done: usize, total: usize },
     BadKey,
+    BadDiscogsToken,
     Finished { failed: usize },
 }
 
@@ -114,11 +118,50 @@ pub struct GenreLookup {
     stop: Arc<AtomicBool>,
 }
 
+/// Online sources enabled by explicit user consent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnlineSources {
+    pub curated: bool, // Keyless MusicBrainz
+    pub discogs_token: String,
+    pub lfm_on: bool,
+    pub lfm_key: String,
+}
+impl OnlineSources {
+    pub fn any(&self) -> bool {
+        self.curated || !self.discogs_token.is_empty() || (self.lfm_on && !self.lfm_key.is_empty())
+    }
+}
+
 impl GenreLookup {
-    /// `known_artists`: lead artists (lower case) already answered and not due, never asked again.
+    /// Legacy Last.fm-only entry point (kept for existing tests).
     pub fn start(
         base: String,
         key: String,
+        todo: Vec<(String, String)>,
+        artists: Vec<String>,
+        known_artists: HashSet<String>,
+        pace: Duration,
+        ctx: Option<egui::Context>,
+    ) -> Self {
+        Self::start_multi(
+            base,
+            OnlineSources {
+                curated: false,
+                discogs_token: String::new(),
+                lfm_on: true,
+                lfm_key: key,
+            },
+            todo,
+            artists,
+            known_artists,
+            pace,
+            ctx,
+        )
+    }
+
+    pub fn start_multi(
+        lfm_base: String,
+        sources: OnlineSources,
         todo: Vec<(String, String)>,
         artists: Vec<String>,
         known_artists: HashSet<String>,
@@ -131,7 +174,11 @@ impl GenreLookup {
         thread::Builder::new()
             .name("string-genres".into())
             .spawn(move || {
-                let lastfm = LastFm::with_base(&base, &key);
+                let lastfm = (sources.lfm_on && !sources.lfm_key.is_empty())
+                    .then(|| LastFm::with_base(&lfm_base, &sources.lfm_key));
+                let discogs = (!sources.discogs_token.is_empty())
+                    .then(|| Discogs::new(&sources.discogs_token));
+                let mb = sources.curated.then(MusicBrainz::new);
                 let send = |f: Found| {
                     let ok = tx.send(f).is_ok();
                     if let Some(c) = &ctx {
@@ -139,9 +186,9 @@ impl GenreLookup {
                     }
                     ok
                 };
-                // every ask waits out the pace from the last answer, so Last.fm never sees two asks closer than it
+                // Pace asks cleanly across external APIs so we stay gentle with MusicBrainz/Discogs/Last.fm.
                 let last: Cell<Option<Instant>> = Cell::new(None);
-                let ask = |what: &dyn Fn() -> Lookup| -> Option<Lookup> {
+                let wait_pace = || -> bool {
                     if let Some(t) = last.get() {
                         loop {
                             let left = pace.saturating_sub(t.elapsed());
@@ -149,12 +196,15 @@ impl GenreLookup {
                                 break;
                             }
                             if halt.load(Ordering::Relaxed) {
-                                return None;
+                                return false;
                             }
                             thread::sleep(left.min(Duration::from_millis(50)));
                         }
                     }
-                    if halt.load(Ordering::Relaxed) {
+                    !halt.load(Ordering::Relaxed)
+                };
+                let ask_lfm = |what: &dyn Fn() -> Lookup| -> Option<Lookup> {
+                    if !wait_pace() {
                         return None;
                     }
                     let answer = what();
@@ -163,13 +213,13 @@ impl GenreLookup {
                 };
                 let mut asked = known_artists;
                 let total = todo.len() + artists.len();
-                // an artist's tags; false when the pass is over (stopped, a wrong key, or Last.fm out of reach)
-                let artist = |lead: &str, asked: &mut HashSet<String>| -> bool {
+                let artist_lfm = |lead: &str, asked: &mut HashSet<String>| -> bool {
+                    let Some(lfm) = &lastfm else { return true };
                     let known = lead.to_lowercase();
                     if lead.is_empty() || !asked.insert(known) {
                         return true;
                     }
-                    match ask(&|| lastfm.artist_tags(lead)) {
+                    match ask_lfm(&|| lfm.artist_tags(lead)) {
                         None => false,
                         Some(Lookup::Tags(tags)) => {
                             send(Found::Artist(lead.into(), entry(from_lastfm(&tags, lead))))
@@ -188,43 +238,118 @@ impl GenreLookup {
                     }
                 };
                 for (i, (name, title)) in todo.iter().enumerate() {
-                    let mut answer = ask(&|| lastfm.track_tags_exact(name, title));
-                    let bare = without_brackets(title);
-                    if answer == Some(Lookup::NotFound) && !bare.is_empty() && bare != title.trim()
-                    {
-                        answer = ask(&|| lastfm.track_tags_exact(name, &bare));
-                    }
-                    let ask_artist = match answer {
-                        None => return,
-                        Some(Lookup::Tags(tags)) => {
-                            let genres = from_lastfm(&tags, name);
-                            let none = genres.is_empty();
-                            send(Found::Song(name.clone(), title.clone(), entry(genres)));
-                            none
-                        }
-                        Some(Lookup::NotFound) => {
-                            send(Found::Song(name.clone(), title.clone(), entry(Vec::new())));
-                            true
-                        }
-                        Some(Lookup::BadKey) => {
-                            send(Found::BadKey);
-                            return;
-                        }
-                        // offline, busy or rate-limited: the whole pass waits for the next one
-                        Some(Lookup::Failed(_)) => {
-                            send(Found::Finished { failed: 1 });
-                            return;
-                        }
-                    };
-                    if ask_artist && !artist(lead_artist(name), &mut asked) {
+                    if halt.load(Ordering::Relaxed) {
                         return;
                     }
+                    let mut resolved: Vec<String> = Vec::new();
+                    let mut ids = CatalogIds::default();
+
+                    // 1. Discogs (optional free token — richest human sub-style accuracy).
+                    if let Some(dc) = &discogs
+                        && resolved.is_empty()
+                    {
+                        if !wait_pace() {
+                            return;
+                        }
+                        let ans = dc.track_styles(name, title);
+                        last.set(Some(Instant::now()));
+                        match ans {
+                            DiscogsLookup::Styles(styles) => {
+                                resolved = from_curated(&styles, name);
+                            }
+                            DiscogsLookup::BadToken => {
+                                send(Found::BadDiscogsToken);
+                                return;
+                            }
+                            DiscogsLookup::Busy | DiscogsLookup::Failed(_) => {
+                                send(Found::Finished { failed: 1 });
+                                return;
+                            }
+                            DiscogsLookup::NotFound => {}
+                        }
+                    }
+
+                    // 2. MusicBrainz genres and recording IDs for Discover New.
+                    if let Some(mb_api) = &mb
+                        && resolved.is_empty()
+                    {
+                        if !wait_pace() {
+                            return;
+                        }
+                        let mb_ans = mb_api.find_recording(name, title);
+                        last.set(Some(Instant::now()));
+                        match mb_ans {
+                            MbLookup::Found(rec) => {
+                                ids.mb_recording = Some(rec.recording_mbid);
+                                ids.mb_artist = rec.artist_mbid.clone();
+                                resolved = from_curated(&rec.genres, name);
+                                if resolved.is_empty()
+                                    && let Some(aid) = &rec.artist_mbid
+                                    && wait_pace()
+                                {
+                                    let art_ans = mb_api.artist_genres(aid);
+                                    last.set(Some(Instant::now()));
+                                    if let MbLookup::Found(g) = art_ans {
+                                        resolved = from_curated(&g, name);
+                                    }
+                                }
+                            }
+                            MbLookup::Busy | MbLookup::NotFound | MbLookup::Failed(_) => {}
+                        }
+                    }
+
+                    if ids.mb_recording.is_some()
+                        || ids.mb_artist.is_some()
+                    {
+                        let _ = send(Found::Ids(name.clone(), title.clone(), ids));
+                    }
+
+                    // 3. Last.fm (if enabled and earlier sources didn't resolve a song genre).
+                    if !resolved.is_empty() {
+                        send(Found::Song(name.clone(), title.clone(), entry(resolved)));
+                    } else if let Some(lfm) = &lastfm {
+                        let mut answer = ask_lfm(&|| lfm.track_tags_exact(name, title));
+                        let bare = without_brackets(title);
+                        if answer == Some(Lookup::NotFound)
+                            && !bare.is_empty()
+                            && bare != title.trim()
+                        {
+                            answer = ask_lfm(&|| lfm.track_tags_exact(name, &bare));
+                        }
+                        let ask_artist = match answer {
+                            None => return,
+                            Some(Lookup::Tags(tags)) => {
+                                let genres = from_lastfm(&tags, name);
+                                let none = genres.is_empty();
+                                send(Found::Song(name.clone(), title.clone(), entry(genres)));
+                                none
+                            }
+                            Some(Lookup::NotFound) => {
+                                send(Found::Song(name.clone(), title.clone(), entry(Vec::new())));
+                                true
+                            }
+                            Some(Lookup::BadKey) => {
+                                send(Found::BadKey);
+                                return;
+                            }
+                            Some(Lookup::Failed(_)) => {
+                                send(Found::Finished { failed: 1 });
+                                return;
+                            }
+                        };
+                        if ask_artist && !artist_lfm(lead_artist(name), &mut asked) {
+                            return;
+                        }
+                    } else {
+                        send(Found::Song(name.clone(), title.clone(), entry(Vec::new())));
+                    }
+
                     if !send(Found::Progress { done: i + 1, total }) {
                         return;
                     }
                 }
                 for (i, lead) in artists.iter().enumerate() {
-                    if !artist(lead, &mut asked) {
+                    if !artist_lfm(lead, &mut asked) {
                         return;
                     }
                     if !send(Found::Progress {
@@ -265,7 +390,8 @@ pub enum GenreStatus {
         total: usize,
     },
     BadKey,
-    /// Some lookups couldn't reach Last.fm; tried again later.
+    BadDiscogsToken,
+    /// Some lookups couldn't reach online genre services; tried again later.
     Offline,
 }
 
@@ -275,13 +401,13 @@ pub struct Genres {
     base: String,
     pub store: GenreStore,
     worker: Option<GenreLookup>,
-    config: Option<(String, bool)>,
+    config: Option<OnlineSources>,
     built_for: Option<u64>,
     retry_at: Option<Instant>,
     status: GenreStatus,
     dirty: bool,
     saved_at: Instant,
-    index: Option<((u64, u64), Arc<GenreIndex>)>,
+    index: Option<((u64, u64, u64), Arc<GenreIndex>)>,
     pub(crate) pace: Duration,
     pub(crate) ctx: Option<egui::Context>,
 }
@@ -310,36 +436,54 @@ impl Genres {
         self.status
     }
 
-    /// The genre buttons, built again when the songs or the genres change.
+    /// The genre buttons, built again when the songs, online genres, or local audio analysis change.
     pub fn index(&mut self, s: &Session) -> Arc<GenreIndex> {
-        let key = (s.generation, self.store.revision());
+        self.index_with_audio(s, None)
+    }
+
+    pub fn index_with_audio(
+        &mut self,
+        s: &Session,
+        audio: Option<&AudioBrainStore>,
+    ) -> Arc<GenreIndex> {
+        let audio_rev = audio.map_or(0, AudioBrainStore::revision);
+        let key = (s.generation, self.store.revision(), audio_rev);
         if let Some((k, index)) = &self.index
             && *k == key
         {
             return index.clone();
         }
-        let index = Arc::new(GenreIndex::build(s, &self.store));
+        let index = Arc::new(GenreIndex::build_with_audio(s, &self.store, audio));
         self.index = Some((key, index.clone()));
         index
     }
 
     /// Once a frame: follow Settings, take in what the lookups found, start a pass when there is something to ask.
     pub fn tick(&mut self, s: &Session) {
-        let key = s
-            .setting("lfmKey")
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let on = s.setting("lfmGenres").as_bool().unwrap_or(false);
-        if self.config.as_ref() != Some(&(key.clone(), on)) {
-            self.config = Some((key.clone(), on));
+        let sources = OnlineSources {
+            curated: s.setting("onlineGenres").as_bool().unwrap_or(false),
+            discogs_token: s
+                .setting("discogsToken")
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            lfm_on: s.setting("lfmGenres").as_bool().unwrap_or(false),
+            lfm_key: s
+                .setting("lfmKey")
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+        };
+        if self.config.as_ref() != Some(&sources) {
+            self.config = Some(sources.clone());
             self.worker = None;
             self.built_for = None;
             self.retry_at = None;
             self.status = GenreStatus::Off;
         }
-        if !on || key.is_empty() {
+        if !sources.any() {
             self.worker = None;
             self.status = GenreStatus::Off;
             self.save(true);
@@ -357,11 +501,19 @@ impl Genres {
                         self.store.set_artist(&artist, e);
                         self.dirty = true;
                     }
+                    Found::Ids(artist, title, ids) => {
+                        self.store.set_catalog_ids(&artist, &title, ids);
+                        self.dirty = true;
+                    }
                     Found::Progress { done, total } => {
                         self.status = GenreStatus::Looking { done, total };
                     }
                     Found::BadKey => {
                         self.status = GenreStatus::BadKey;
+                        ended = true;
+                    }
+                    Found::BadDiscogsToken => {
+                        self.status = GenreStatus::BadDiscogsToken;
                         ended = true;
                     }
                     Found::Finished { failed } => {
@@ -384,13 +536,17 @@ impl Genres {
         }
         let due_again = self.retry_at.is_some_and(|t| Instant::now() >= t);
         if self.worker.is_none()
-            && self.status != GenreStatus::BadKey
+            && !matches!(self.status, GenreStatus::BadKey | GenreStatus::BadDiscogsToken)
             && (self.built_for != Some(s.generation) || due_again)
         {
             self.built_for = Some(s.generation);
             self.retry_at = None;
             let todo = todo(s, &self.store, now_ms());
-            let artists = artists_todo(s, &self.store, now_ms());
+            let artists = if sources.lfm_on && !sources.lfm_key.is_empty() {
+                artists_todo(s, &self.store, now_ms())
+            } else {
+                Vec::new()
+            };
             if todo.is_empty() && artists.is_empty() {
                 if self.status != GenreStatus::Offline {
                     self.status = GenreStatus::Done {
@@ -411,9 +567,9 @@ impl Genres {
                     done: 0,
                     total: todo.len() + artists.len(),
                 };
-                self.worker = Some(GenreLookup::start(
+                self.worker = Some(GenreLookup::start_multi(
                     self.base.clone(),
-                    key,
+                    sources,
                     todo,
                     artists,
                     known,

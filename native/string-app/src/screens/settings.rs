@@ -55,6 +55,9 @@ pub struct State {
     /// The Last.fm key box while it's edited, saved once the typing pauses.
     lfm_key: Option<String>,
     lfm_due: Option<Instant>,
+    /// The optional Discogs personal token while it's edited.
+    discogs_token: Option<String>,
+    discogs_due: Option<Instant>,
     pub how_open: Option<bool>,
     /// Reveal this panel in whichever row the current window width gives it.
     reveal_panel: Option<usize>,
@@ -716,6 +719,19 @@ fn playback(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     if panel::switch(ui, "Find lyrics online (LRCLIB)", &mut online, tint) {
         set(v, "lyricsOnline", online.into());
     }
+    let mut netease = v.s.setting("lyricsNetease").as_bool().unwrap_or(false);
+    if panel::switch(ui, "Backup synced lyrics from NetEase", &mut netease, tint) {
+        set(v, "lyricsNetease", netease.into());
+    }
+    let mut plain = v.s.setting("lyricsPlainFallback").as_bool().unwrap_or(false);
+    if panel::switch(
+        ui,
+        "Unsynced plain lyrics from lyrics.ovh (last resort)",
+        &mut plain,
+        tint,
+    ) {
+        set(v, "lyricsPlainFallback", plain.into());
+    }
     let lang =
         v.s.setting("trLang")
             .as_str()
@@ -780,7 +796,7 @@ fn playback(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     );
     panel::note(
         ui,
-        "For songs without lyrics of their own: sends the title, artist, album and length to lrclib.net, a free open lyrics library.",
+        "Each online lyrics source is opt-in. LRCLIB receives title, artist, album and length. NetEase and lyrics.ovh receive title and artist only when LRCLIB misses and you turn them on. lyrics.ovh is plain text only and clearly marked unsynced.",
     );
 }
 /// Settings → Themes: the themes as cards, the tint (for a theme without its own), cover art, the spectrum, and the
@@ -961,7 +977,7 @@ fn discord(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     };
     fine(
         ui,
-        "Discord only shows pictures that are on the web. With your own cover server (below), each song's own cover goes there, the picture only, and Discord shows it. Otherwise, with this switch on, the song and artist name go to Apple's iTunes search to find the cover, then to Deezer's if Apple has none.",
+        "Discord only shows pictures that are on the web. With your own cover server (below), each song's own cover goes there, the picture only, and Discord shows it. Otherwise, with this switch on, the song and artist name go to Apple's iTunes search to find the cover.",
     );
     own_cover_server(ui, v, st);
     fine(
@@ -1286,16 +1302,53 @@ fn numbers(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
         .wrap(),
     );
 }
-/// Settings → Genres: the Last.fm key and switch for the genre shuffle on Home, and how far the lookups are.
+/// Settings → Genres & Sound: curated online genres, local Discogs-EffNet audio brain, and Discover New.
 fn genres(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
-    use crate::integration::genre_lookup::GenreStatus;
+    use crate::integration::{audio_brain::AudioBrainStatus, genre_lookup::GenreStatus};
     let tint = v.tint;
-    panel::panel_h(ui, "Genres", "Shuffle by genre on Home", tint);
+    panel::panel_h(
+        ui,
+        "Genres & Sound",
+        "Genres on Home and playlist suggestions",
+        tint,
+    );
+    let mut curated = v.s.setting("onlineGenres").as_bool().unwrap_or(false);
+    if panel::switch(
+        ui,
+        "Curated genres from MusicBrainz (no key needed)",
+        &mut curated,
+        tint,
+    ) {
+        set(v, "onlineGenres", curated.into());
+    }
+    let saved_discogs = v.s.setting("discogsToken").as_str().unwrap_or("").to_owned();
+    Frame::new()
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            panel::lbl(ui, "Discogs personal token (optional, deepest sub-styles)");
+            ui.add_space(7.);
+            let w = ui.available_width();
+            let text = st
+                .discogs_token
+                .get_or_insert_with(|| saved_discogs.clone());
+            if panel::secret_field(
+                ui,
+                text,
+                "optional: from discogs.com/settings/developers",
+                "Mono",
+                w,
+            )
+            .changed()
+            {
+                st.discogs_due = Some(Instant::now() + Duration::from_millis(600));
+                ui.ctx().request_repaint_after(Duration::from_millis(620));
+            }
+        });
     let saved = v.s.setting("lfmKey").as_str().unwrap_or("").to_owned();
     Frame::new()
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
-            panel::lbl(ui, "Last.fm API key");
+            panel::lbl(ui, "Last.fm API key (optional fallback)");
             ui.add_space(7.);
             let w = ui.available_width();
             let text = st.lfm_key.get_or_insert_with(|| saved.clone());
@@ -1311,12 +1364,13 @@ fn genres(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
     }
     let status = match v.platform.genres.status() {
         GenreStatus::Off => None,
-        GenreStatus::Looking { done, total } => Some(format!("Genres: {done} of {total} songs")),
+        GenreStatus::Looking { done, total } => Some(format!("Online genres: {done} of {total} songs")),
         GenreStatus::Done { total } => Some(format!(
             "{} with genres",
             super::library::count(total, "song")
         )),
         GenreStatus::BadKey => Some("Last.fm says that key is wrong".into()),
+        GenreStatus::BadDiscogsToken => Some("Discogs says that token is wrong".into()),
         GenreStatus::Offline => Some("Waiting for the internet".into()),
     };
     if let Some(line) = status {
@@ -1325,6 +1379,136 @@ fn genres(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
             .show(ui, |ui| {
                 ui.add(Label::new(mono(&line, 11.).color(pal().secondary)).wrap());
             });
+    }
+    ui.add_space(8.);
+    let mut brain = v.s.setting("audioBrain").as_bool().unwrap_or(false);
+    if panel::switch(
+        ui,
+        "Analyze song sound on this PC (offline genres + playlist matching)",
+        &mut brain,
+        tint,
+    ) {
+        set(v, "audioBrain", brain.into());
+    }
+    if brain {
+        let mut paused = v.s.setting("audioBrainPaused").as_bool().unwrap_or(false);
+        let brain_status = v.platform.audio_brain.status().clone();
+        Frame::new()
+            .inner_margin(Margin::symmetric(10, 4))
+            .show(ui, |ui| match brain_status {
+                AudioBrainStatus::NeedsDownload => {
+                    ui.horizontal_wrapped(|ui| {
+                        if Btn::new("Download sound model (~31 MB)", tint)
+                            .icon("down")
+                            .kind(Kind::Primary)
+                            .sm()
+                            .show(ui)
+                            .clicked()
+                        {
+                            v.platform.audio_brain.start_download();
+                        }
+                        ui.label(
+                            mono("Essentia Discogs-EffNet + ONNX Runtime (once)", 11.)
+                                .color(pal().faint),
+                        );
+                    });
+                }
+                AudioBrainStatus::Downloading {
+                    bytes_done,
+                    bytes_total,
+                } => {
+                    let msg = if bytes_total > 0 {
+                        format!(
+                            "Downloading sound model… {:.1} / {:.1} MB",
+                            bytes_done as f64 / 1_048_576.0,
+                            bytes_total as f64 / 1_048_576.0
+                        )
+                    } else {
+                        format!(
+                            "Downloading sound model… {:.1} MB",
+                            bytes_done as f64 / 1_048_576.0
+                        )
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(mono(&msg, 11.).color(pal().secondary));
+                        if Btn::new("Cancel", tint).sm().show(ui).clicked() {
+                            v.platform.audio_brain.cancel_download();
+                        }
+                    });
+                }
+                AudioBrainStatus::Analyzing {
+                    done,
+                    total,
+                    current,
+                } => {
+                    let msg = if current.is_empty() {
+                        format!("Analyzing on this PC: {done} of {total} songs")
+                    } else {
+                        format!("Analyzing {done} of {total} · {current}")
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(mono(&msg, 11.).color(pal().secondary));
+                        if Btn::new("Pause", tint).sm().show(ui).clicked() {
+                            paused = true;
+                            set(v, "audioBrainPaused", paused.into());
+                        }
+                    });
+                }
+                AudioBrainStatus::PausedGaming { done, total } => {
+                    ui.label(
+                        mono(
+                            &format!("Paused while gaming / fullscreen ({done} of {total})"),
+                            11.,
+                        )
+                        .color(pal().muted),
+                    );
+                }
+                AudioBrainStatus::PausedUser { done, total } => {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            mono(&format!("Paused ({done} of {total} songs)"), 11.)
+                                .color(pal().muted),
+                        );
+                        if Btn::new("Resume", tint).sm().show(ui).clicked() {
+                            paused = false;
+                            set(v, "audioBrainPaused", paused.into());
+                        }
+                    });
+                }
+                AudioBrainStatus::Done { analyzed } => {
+                    ui.label(
+                        mono(
+                            &format!(
+                                "{} analyzed locally (400 styles + sound fingerprints)",
+                                super::library::count(analyzed, "song")
+                            ),
+                            11.,
+                        )
+                        .color(pal().secondary),
+                    );
+                }
+                AudioBrainStatus::Error(e) => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(mono(&format!("Sound model error: {e}"), 11.).color(pal().muted));
+                        if Btn::new("Try download again", tint).sm().show(ui).clicked() {
+                            v.platform.audio_brain.start_download();
+                        }
+                    });
+                }
+                AudioBrainStatus::Off => {}
+            });
+    }
+    let mut discover = v.s.setting("discoverOnline").as_bool().unwrap_or(false);
+    if panel::switch(
+        ui,
+        "Discover New songs in playlists (MusicBrainz & ListenBrainz)",
+        &mut discover,
+        tint,
+    ) {
+        set(v, "discoverOnline", discover.into());
+        if !discover {
+            v.platform.suggestions.cancel_discover();
+        }
     }
     Frame::new()
         .inner_margin(Margin {
@@ -1337,7 +1521,7 @@ fn genres(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
             ui.add(
                 Label::new(
                     mono(
-                        "Your songs' own genre tags come first. For the rest, the artist and song name go to Last.fm to ask for its tags; nothing else. Set a song's genre yourself in Edit info.",
+                        "Your Edit info and file tags always come first. Local sound analysis runs quietly at low priority, pauses automatically during fullscreen games, caches every song once, and powers offline playlist suggestions. Discover New sends song titles and artists to MusicBrainz, recording IDs to ListenBrainz, and titles and artists to Last.fm if Last.fm genres are enabled.",
                         11.,
                     )
                     .line_height(Some(17.))
@@ -1409,16 +1593,36 @@ fn due_discord_id(st: &mut State, now: Instant) -> Option<String> {
     st.id_due = None;
     Some(st.discord_id.as_deref().unwrap_or("").split_whitespace().collect())
 }
+fn due_discogs(st: &mut State, now: Instant) -> Option<String> {
+    if !st.discogs_due.is_some_and(|due| now >= due) {
+        return None;
+    }
+    st.discogs_due = None;
+    Some(
+        st.discogs_token
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+    )
+}
 /// Every frame, wherever the person is: a key or Discord ID typed in Settings is saved even if they left the page
 /// straight away.
 pub fn flush_pending(v: &mut View<'_>) {
-    let (key, id) = {
+    let (key, discogs, id) = {
         let mut st = state();
         let now = Instant::now();
-        (due_key(&mut st, now), due_discord_id(&mut st, now))
+        (
+            due_key(&mut st, now),
+            due_discogs(&mut st, now),
+            due_discord_id(&mut st, now),
+        )
     };
     if let Some(key) = key {
         set(v, "lfmKey", key.into());
+    }
+    if let Some(tok) = discogs {
+        set(v, "discogsToken", tok.into());
     }
     if let Some(id) = id {
         set(v, "discordId", id.into());

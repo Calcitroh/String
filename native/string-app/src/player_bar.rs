@@ -141,7 +141,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         "UI",
         12.,
         0.,
-        pal().faint,
+        pal().muted,
         Align2::LEFT_CENTER,
     );
     let text_end = title.right().max(sub.right()).max(text_x);
@@ -231,7 +231,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         "Mono",
         11.,
         0.,
-        pal().faint,
+        pal().muted,
         Align2::CENTER_CENTER,
     );
     let remain = v.s.setting("timeLeft") == true;
@@ -248,7 +248,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         "Mono",
         11.,
         0.,
-        pal().faint,
+        pal().muted,
         Align2::CENTER_CENTER,
     );
     if ui::hit(ui, total, "duration", "Toggle time remaining").clicked() {

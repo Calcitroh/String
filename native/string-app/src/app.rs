@@ -485,6 +485,10 @@ impl eframe::App for App {
         }
         self.platform.genres.ctx.get_or_insert_with(|| ctx.clone());
         self.platform.genres.tick(&s);
+        self.platform.audio_brain.ctx.get_or_insert_with(|| ctx.clone());
+        self.platform.audio_brain.tick(&s);
+        self.platform.suggestions.ctx.get_or_insert_with(|| ctx.clone());
+        self.platform.suggestions.poll();
         if let Some(msg) = self.platform.phone.backup_warning.take() {
             rt.store.feedback.backup(msg);
         }
