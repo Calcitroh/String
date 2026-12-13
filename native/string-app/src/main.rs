@@ -3,8 +3,8 @@
 /// things, and it hands them out faster.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
-mod add_work;
 mod accounts;
+mod add_work;
 pub mod app;
 #[cfg(test)]
 mod checks;
@@ -291,11 +291,13 @@ fn run() -> Result<i32, Error> {
     let outcome = if let Some(chosen) = egui_wgpu::wgpu::Backends::from_env() {
         open(graphics::Try::Chosen(chosen), None, false)
     } else {
-        let broken = auto && std::env::var_os("STRING_SMOKE_GRAPHICS").is_some_and(|v| v == "no-dx12");
+        let broken =
+            auto && std::env::var_os("STRING_SMOKE_GRAPHICS").is_some_and(|v| v == "no-dx12");
         let tries = graphics::tries(graphics::marked(&root, std::time::SystemTime::now()));
         let mut outcome = Ok(());
         for (n, &t) in tries.iter().enumerate() {
-            let watch = (t == graphics::Try::Dx12Card).then(|| graphics::Watch::new(&root, log.clone()));
+            let watch =
+                (t == graphics::Try::Dx12Card).then(|| graphics::Watch::new(&root, log.clone()));
             outcome = open(t, watch, broken && n == 0);
             match &outcome {
                 Err(eframe::Error::Wgpu(why)) if pending.borrow().is_some() => {
@@ -317,7 +319,27 @@ fn run() -> Result<i32, Error> {
     })?;
     Ok(result.load(Ordering::Acquire))
 }
+// The pinned mimalloc 3.3.2 normally commits an entire medium/large
+// allocator page for the first object. Request physical backing in smaller
+// increments. Leave environment overrides and other allocator versions alone.
+fn configure_heap() {
+    use std::ffi::{c_int, c_long};
+    unsafe extern "C" {
+        fn mi_version() -> c_int;
+        fn mi_option_set_default(option: c_int, value: c_long);
+    }
+    // mimalloc v3/include/mimalloc.h, mi_option_page_commit_on_demand.
+    const PAGE_COMMIT_ON_DEMAND: c_int = 40;
+    // SAFETY: the global allocator links these C functions. Only pass the
+    // version-specific enum value to its matching release before workers start.
+    unsafe {
+        if mi_version() == 30302 {
+            mi_option_set_default(PAGE_COMMIT_ON_DEMAND, 1);
+        }
+    }
+}
 fn main() {
+    configure_heap();
     match run() {
         Ok(code) => std::process::exit(code),
         Err(e) => {

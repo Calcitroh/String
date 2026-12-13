@@ -71,9 +71,31 @@ pub fn install(ctx: &Context) {
     // other scripts render as they do in the web version instead of as boxes.
     // Yu Gothic's letters land about a third of an em above the baseline of the text around them (measured in
     // String's own screenshots against Segoe UI and Cascadia Mono), so they're moved down by that much.
+    let font_blob = |f: &str| -> Option<egui::epaint::text::Blob> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = dir.join(f);
+        {
+            // Open this fixed system font read-only, disallowing concurrent
+            // writers. A replacement by rename keeps this file object intact.
+            if let Ok(file) = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1 | 4)
+                .open(&path)
+            {
+                // SAFETY: the immutable mapping owns its file handle. Windows
+                // denies in-place writes while we hold this non-write-sharing open.
+                if let Ok(mapping) =
+                    unsafe { memmap2::MmapOptions::new().no_probe_handle().map(&file) }
+                {
+                    return Some(Arc::new(mapping));
+                }
+            }
+        }
+        Some(Arc::new(std::fs::read(path).ok()?))
+    };
     let mut load = |name: &str, files: &[&str], drop: f32| {
-        let bytes = files.iter().find_map(|f| std::fs::read(dir.join(f)).ok())?;
-        let data = FontData::from_owned(bytes).tweak(FontTweak {
+        let bytes = files.iter().find_map(|f| font_blob(f))?;
+        let data = FontData::from_blob(bytes, 0).tweak(FontTweak {
             y_offset_factor: drop,
             ..Default::default()
         });
@@ -87,16 +109,7 @@ pub fn install(ctx: &Context) {
     // default is regular (400); without the weight set, HUD labels drew thinner than in the web version. A file is read
     // once and shared by every weight drawn from it; older Windows without the variable fonts gets the static ones.
     let mut files: HashMap<&str, Option<egui::epaint::text::Blob>> = HashMap::new();
-    let mut blob = |f: &'static str| {
-        files
-            .entry(f)
-            .or_insert_with(|| {
-                std::fs::read(dir.join(f))
-                    .ok()
-                    .map(|b| Arc::new(b) as egui::epaint::text::Blob)
-            })
-            .clone()
-    };
+    let mut blob = |f: &'static str| files.entry(f).or_insert_with(|| font_blob(f)).clone();
     for (family, choices) in [
         (
             "UI",

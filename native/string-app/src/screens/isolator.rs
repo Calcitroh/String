@@ -17,7 +17,7 @@ use std::{
 };
 use string_audio::{
     Player, Status,
-    stems::{Audio, Binding, Mix, NAMES, RATE},
+    stems::{Binding, Mix, NAMES, RATE, Stems},
 };
 const ORDER: [usize; 6] = [3, 0, 1, 4, 5, 2];
 
@@ -86,7 +86,10 @@ impl Controls {
     }
 }
 struct Loaded {
-    frames: Arc<Audio>,
+    /// Streamed from the checked cache file; only a small window is ever in memory.
+    frames: Arc<Stems>,
+    /// Each stem's mean energy every `files::METER` frames, for the meter.
+    levels: Vec<[f32; 6]>,
     settings: PathBuf,
     cached: bool,
     controls: Option<Controls>,
@@ -151,8 +154,10 @@ impl Studio {
             self.task = None;
             self.smoke_sender = None;
             self.controls = Default::default();
+            let audio = vec![[0; 12]; RATE as usize * 3];
             self.loaded = Some(Loaded {
-                frames: Arc::new(vec![[0; 12]; RATE as usize * 3]),
+                levels: files::summary(&audio),
+                frames: Arc::new(Stems::from(audio)),
                 settings: out.join("fixture.json"),
                 cached: true,
                 controls: None,
@@ -209,7 +214,7 @@ impl Studio {
             create,
         });
     }
-    fn publish(&mut self, p: &Player, s: &Session, st: Status) {
+    fn publish(&mut self, p: &Player, s: &Session, st: Status, ctx: &egui::Context) {
         if s.previewing() {
             return;
         }
@@ -217,8 +222,26 @@ impl Studio {
             && let Some(key) = st.key
             && s.bar_song(st).is_some_and(|song| song.id == self.id)
         {
+            // Keep the loop's start in memory, so every jump back plays at once.
+            l.frames.pin_loop(
+                s.loop_for(&self.id)
+                    .map(|lp| (lp.start.max(0.) * RATE as f64) as usize),
+            );
             let mix = self.controls.mix(self.original);
             if self.published != Some((key, mix)) {
+                // Until the current and next blocks are ready, the original
+                // keeps playing. Never wait on the audio or UI thread.
+                if !mix.original
+                    && self
+                        .published
+                        .is_none_or(|(k, old)| k != key || old.original)
+                    && !l
+                        .frames
+                        .prepare((st.position.max(0.) * RATE as f64) as usize)
+                {
+                    ctx.request_repaint_after(Duration::from_millis(5));
+                    return;
+                }
                 p.set_stems(Some(Binding {
                     frames: l.frames.clone(),
                     key,
@@ -334,7 +357,16 @@ impl Studio {
                 _ => {}
             }
         }
-        self.publish(p, s, st);
+        if self.loaded.as_ref().is_some_and(|l| l.frames.failed()) {
+            // A block couldn't be read back as checked. The player already went back to the
+            // original; let go of the split.
+            self.loaded = None;
+            if self.published.take().is_some() {
+                p.set_stems(None);
+            }
+            self.message = "Cached audio is damaged. Split the song again.".into();
+        }
+        self.publish(p, s, st, ctx);
     }
     fn export(&mut self, song: &crate::model::Song, root: &Path, ctx: &egui::Context) {
         let Some(loaded) = &self.loaded else { return };
@@ -387,13 +419,27 @@ mod tests {
         s.controls.gain[3] = 0.;
         assert!(
             tx.send(Ok(Some(Loaded {
-                frames: Arc::new(vec![[0; 12]]),
+                frames: Arc::new(Stems::from(vec![[0; 12]])),
+                levels: vec![[0.; 6]],
                 cached: true,
                 settings: Default::default(),
                 controls: Some(Controls::default())
             })))
             .is_ok()
         );
+        let (player, session) = world();
+        s.tick(
+            &session,
+            &player,
+            Status::default(),
+            &egui::Context::default(),
+            Path::new(""),
+            false,
+        );
+        s
+    }
+    /// A muted player and a session playing "a.wav".
+    fn world() -> (Player, Session) {
         struct Quiet;
         impl string_audio::Host for Quiet {
             fn next_after(&mut self, _: &string_audio::Track) -> Option<string_audio::Track> {
@@ -419,6 +465,40 @@ mod tests {
             serde_json::json!({}),
             &session.models.catalog
         ));
+        (player, session)
+    }
+    #[test]
+    fn a_damaged_split_goes_back_to_the_original_with_a_message() {
+        struct Damaged;
+        impl string_audio::stems::Store for Damaged {
+            fn read_block(
+                &self,
+                _: usize,
+                _: &mut [string_audio::stems::Frame],
+            ) -> std::io::Result<()> {
+                Err(std::io::Error::other("damaged"))
+            }
+        }
+        let stems = Arc::new(Stems::stream(RATE as usize, Arc::new(Damaged)).unwrap());
+        stems.prefetch(0);
+        let begin = std::time::Instant::now();
+        while !stems.failed() {
+            assert!(begin.elapsed() < Duration::from_secs(20), "never failed");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (player, session) = world();
+        let mut s = Studio {
+            id: "a.wav".into(),
+            checked: true,
+            loaded: Some(Loaded {
+                frames: stems,
+                levels: vec![[0.; 6]],
+                cached: true,
+                settings: Default::default(),
+                controls: None,
+            }),
+            ..Default::default()
+        };
         s.tick(
             &session,
             &player,
@@ -427,7 +507,82 @@ mod tests {
             Path::new(""),
             false,
         );
-        s
+        assert!(s.loaded.is_none());
+        assert!(s.message.contains("damaged"));
+    }
+    #[test]
+    fn the_meter_reads_the_same_from_the_summary_as_from_the_frames() {
+        // The same energy in every frame: the old sampled sum and the summary agree.
+        let mut audio = vec![[0i16; 12]; 5000];
+        for (n, f) in audio.iter_mut().enumerate() {
+            let sign = if n % 2 == 0 { 1 } else { -1 };
+            for (c, v) in f.iter_mut().enumerate() {
+                *v = sign * 1000 * (c as i16 + 1);
+            }
+        }
+        let old = |position: f64| {
+            let mut rms = [0f32; 6];
+            let start = (position * RATE as f64) as usize;
+            for f in audio.iter().skip(start).take(2048).step_by(16) {
+                for i in 0..6 {
+                    for j in 0..2 {
+                        rms[i] += (f[2 * i + j] as f32 / 32768.).powi(2);
+                    }
+                }
+            }
+            rms.map(|v| (v.sqrt() * 0.75).sqrt().min(1.))
+        };
+        let l = Loaded {
+            levels: files::summary(&audio),
+            frames: Arc::new(Stems::from(audio.clone())),
+            cached: true,
+            settings: Default::default(),
+            controls: None,
+        };
+        for position in [0., 0.01, 4000. / 44100., 4990. / 44100., 1.] {
+            let start = (position * RATE as f64) as usize;
+            let (a, b) = (
+                fallback_levels(&l, start, (start + 2048).min(l.frames.len())),
+                old(position),
+            );
+            for (x, y) in a.iter().zip(&b) {
+                assert!((x - y).abs() < 1e-4, "{position}: {a:?} vs {b:?}");
+            }
+        }
+    }
+    #[test]
+    fn the_meter_matches_the_original_on_rapid_transients() {
+        // Sharp transients between sampled frames must not change the meter.
+        let mut audio = vec![[0i16; 12]; 5000];
+        for (n, f) in audio.iter_mut().enumerate() {
+            let sign = if n % 2 == 0 { 1 } else { -1 };
+            for (c, v) in f.iter_mut().enumerate() {
+                *v = sign * ((n * 37 + c * 11) % 900) as i16;
+            }
+        }
+        let old = |position: f64| {
+            let mut rms = [0f32; 6];
+            let start = (position * RATE as f64) as usize;
+            for f in audio.iter().skip(start).take(2048).step_by(16) {
+                for i in 0..6 {
+                    for j in 0..2 {
+                        rms[i] += (f[2 * i + j] as f32 / 32768.).powi(2);
+                    }
+                }
+            }
+            rms.map(|v| (v.sqrt() * 0.75).sqrt().min(1.))
+        };
+        let l = Loaded {
+            levels: files::summary(&audio),
+            frames: Arc::new(Stems::from(audio.clone())),
+            cached: true,
+            settings: Default::default(),
+            controls: None,
+        };
+        for position in [0., 0.01, 4000. / 44100., 4990. / 44100., 1.] {
+            let (a, b) = (levels_at(&l, position), old(position));
+            assert_eq!(a, b);
+        }
     }
     #[test]
     fn audit42_pending_edit_beats_saved_mix() {
@@ -541,22 +696,51 @@ fn slider(ui: &mut Ui, r: Rect, id: usize, value: &mut f32, min: f32, max: f32, 
     );
     p.circle_filled(pt, 4., gray(245));
 }
+/// Preserve the original sample positions and arithmetic, including partial
+/// windows near the end. Only use the verified summary during a read miss.
+fn levels_at(l: &Loaded, position: f64) -> [f32; 6] {
+    let mut rms = [0f32; 6];
+    let start = (position * RATE as f64) as usize;
+    let end = start.saturating_add(2048).min(l.frames.len());
+    for index in (start..end).step_by(16) {
+        let Some(f) = l.frames.buffered_frame(index) else {
+            return fallback_levels(l, start, end);
+        };
+        for i in 0..6 {
+            for j in 0..2 {
+                rms[i] += (f[2 * i + j] as f32 / 32768.).powi(2);
+            }
+        }
+    }
+    rms.map(|v| (v.sqrt() * 0.75).sqrt().min(1.))
+}
+fn fallback_levels(l: &Loaded, start: usize, end: usize) -> [f32; 6] {
+    let mut rms = [0f32; 6];
+    if start < end
+        && let Some(blocks) = l
+            .levels
+            .get(start / files::METER..=(end - 1) / files::METER)
+    {
+        let taken = (end - start).div_ceil(16) as f32 / blocks.len() as f32;
+        for block in blocks {
+            for (v, e) in rms.iter_mut().zip(block) {
+                *v += e * taken;
+            }
+        }
+    }
+    rms.map(|v| (v.sqrt() * 0.75).sqrt().min(1.))
+}
 fn meter(studio: &mut Studio, st: Status, viz: &crate::viz::Viz, dt: f32) {
     let mut rms = [0f32; 6];
     if st.playing {
         if let Some(l) = &studio.loaded {
-            let start = (st.position * RATE as f64) as usize;
-            let window = l.frames.iter().skip(start).take(2048).step_by(16);
-            for f in window {
-                for i in 0..6 {
-                    for j in 0..2 {
-                        rms[i] += (f[2 * i + j] as f32 / 32768.).powi(2);
-                    }
-                }
+            // The bypassed processor sleeps. Only the visible meter needs
+            // current samples then. This hint does no disk work on the UI.
+            if studio.published.is_none_or(|(_, mix)| mix.original) {
+                l.frames
+                    .prefetch((st.position.max(0.) * RATE as f64) as usize);
             }
-            for v in &mut rms {
-                *v = (v.sqrt() * 0.75).sqrt().min(1.);
-            }
+            rms = levels_at(l, st.position);
         } else {
             for (i, v) in rms.iter_mut().enumerate() {
                 *v = viz.level[i * viz.level.len() / 6].clamp(0., 1.);
@@ -1086,7 +1270,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                 11.,
                 gray(if studio.busy(){232}else{161}),
             );
-            studio.publish(v.player, v.s, v.st);
+            studio.publish(v.player, v.s, v.st, ui.ctx());
             if choose {
                 v.go(Route::Songs);
             }

@@ -271,3 +271,105 @@ fn measure_twelve_thousand_songs() {
         println!("12,000-song {key} sort: {:?}", start.elapsed());
     }
 }
+
+#[test]
+fn title_index_is_shared_and_recent_ties_and_snapshots_survive_resorts() {
+    let mut state = State::default();
+    let mut m = model(
+        (0..40)
+            .rev()
+            .map(|n| track(&format!("Song {n}"), "A", "B", 2000, 7))
+            .collect(),
+        &state,
+    );
+    assert!(Arc::ptr_eq(&m.songs, &m.title_order));
+    let original = m.songs.clone();
+    assert_eq!(m.recent_songs, original[..14]);
+    for (key, dir) in [("title", -1), ("artist", 1), ("title", 1)] {
+        state.fields.insert("sort".into(), json!({"key":key,"dir":dir}));
+        m.sort_songs(&state);
+        assert_eq!(&*m.songs, &m.catalog.songs[..]);
+        if dir < 0 {
+            assert!(m.songs.iter().eq(original.iter().rev()));
+        }
+        assert_eq!(m.recent_songs, original[..14]);
+    }
+    assert!(Arc::ptr_eq(&m.songs, &original));
+}
+
+#[test]
+fn refresh_keeps_live_snapshots_and_updates_the_queue() {
+    let mut lib = Library::default();
+    lib.tracks = vec![
+        track("One", "A", "B", 2026, 0),
+        track("Two", "A", "B", 2026, 0),
+    ];
+    let mut s = crate::playback::Session::new(State::default(), Default::default(), lib);
+    let old_ids = s.models.songs.clone();
+    let old_cover = s.models.by_id[&old_ids[0]].cover.clone();
+    let old_seed = old_cover.seed.clone();
+    s.library.tracks[0].tags.album = "Other".into();
+    s.library.tracks[1].tags.title = "A new title".into();
+    s.rebuild();
+    assert_eq!(titles(&s.models, &old_ids), ["One", "A new title"]);
+    assert_eq!(s.models.songs[0], old_ids[1]);
+    assert_eq!(s.models.catalog.songs, s.models.songs.as_ref());
+    assert_eq!(old_cover.seed, old_seed);
+    assert_ne!(s.models.by_id[&old_ids[0]].cover.seed, old_seed);
+    assert_eq!(s.models.catalog.albums.len(), 2);
+}
+
+#[test]
+#[ignore = "isolated synthetic refresh and Windows memory counters"]
+fn measure_library_refresh() {
+    use std::time::Instant;
+    use windows::Win32::System::{
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2},
+        Threading::GetCurrentProcess,
+    };
+
+    fn sample(label: &str, elapsed: f64) {
+        let mut m = PROCESS_MEMORY_COUNTERS_EX2::default();
+        m.cb = std::mem::size_of_val(&m) as u32;
+        // SAFETY: the current process pseudo-handle is valid and cb covers the buffer.
+        unsafe {
+            GetProcessMemoryInfo(GetCurrentProcess(), std::ptr::addr_of_mut!(m).cast(), m.cb)
+                .unwrap();
+        }
+        println!(
+            "fw-refresh {label} {elapsed:.4} {} {} {} {}",
+            m.PrivateWorkingSetSize, m.PrivateUsage, m.PeakWorkingSetSize, m.PeakPagefileUsage
+        );
+    }
+
+    let mut lib = Library::default();
+    lib.tracks = (0..12_000)
+        .map(|i| {
+            let n = i * 7919 % 12_000;
+            let mut t = track(
+                &format!(r"Music\Generated Artist {}\Album {}\Táké {n}", n % 80, n % 600),
+                &format!("Generated Artist {}", n % 80),
+                &format!("Album {}", n % 600),
+                2000 + n % 25,
+                n as i64,
+            );
+            t.tags.duration = 180.;
+            t.art = json!({"p":1});
+            t
+        })
+        .collect();
+    let start = Instant::now();
+    let mut s = crate::playback::Session::new(State::default(), Default::default(), lib);
+    sample("initial", start.elapsed().as_secs_f64() * 1000.);
+    let snapshot = s.models.songs.clone();
+    for n in 0..3 {
+        s.library.tracks[n].tags.title = format!("Updated track {n}");
+        let start = Instant::now();
+        s.rebuild();
+        sample("again", start.elapsed().as_secs_f64() * 1000.);
+        assert_eq!(s.models.by_id.len(), 12_000);
+        assert_eq!(s.models.songs.len(), snapshot.len());
+        assert_eq!(s.models.catalog.songs, s.models.songs.as_ref());
+    }
+    std::hint::black_box(snapshot);
+}

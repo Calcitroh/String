@@ -4229,7 +4229,7 @@ checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 
 [[package]]
 name = "string-app"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "base64",
  "bytemuck",
@@ -4241,6 +4241,7 @@ dependencies = [
  "egui-wgpu",
  "fast_image_resize",
  "image",
+ "memmap2",
  "mimalloc",
  "rand",
  "rustc-hash 2.1.3",
@@ -4262,7 +4263,7 @@ dependencies = [
 
 [[package]]
 name = "string-audio"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "cpal",
  "libloading 0.8.9",
@@ -4276,7 +4277,7 @@ dependencies = [
 
 [[package]]
 name = "string-core"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "chrono",
  "lofty",
@@ -4291,7 +4292,7 @@ dependencies = [
 
 [[package]]
 name = "string-extras"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "base64",
  "chrono",
@@ -4318,7 +4319,7 @@ dependencies = [
 
 [[package]]
 name = "string-http"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "regex-lite",
  "ureq",
@@ -4328,7 +4329,7 @@ dependencies = [
 
 [[package]]
 name = "string-lyrics"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "chrono",
  "serde",
@@ -4343,7 +4344,7 @@ dependencies = [
 
 [[package]]
 name = "string-platform"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "raw-window-handle",
  "serde",
@@ -5408,8 +5409,6 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a57452fe453658e141aafdb09de1028afa498805fab518238ddf372a518813ff"
 dependencies = [
  "android_system_properties",
  "arrayvec",

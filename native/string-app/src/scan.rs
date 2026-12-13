@@ -1,14 +1,14 @@
-use crate::playback::Session;
+use crate::playback::{LibrarySnapshot, Session};
 use crossbeam_channel::{Receiver, bounded};
 use egui::Context;
-use std::{collections::HashSet, path::PathBuf, thread, time::Instant};
-use string_core::library::{Library, ScanReport};
+use std::{collections::HashSet, path::PathBuf, sync::Arc, thread, time::Instant};
+use string_core::library::ScanReport;
 struct Job {
-    rx: Receiver<(Library, ScanReport)>,
+    rx: Receiver<(LibrarySnapshot, ScanReport)>,
     inputs: [Vec<PathBuf>; 2],
     /// `Session::removals` when the scan started
     removals: u64,
-    reread: HashSet<String>,
+    reread: Arc<HashSet<String>>,
     start: Instant,
 }
 
@@ -96,14 +96,8 @@ impl Scanner {
             let [roots, files] = inputs.clone();
             let (tx, rx) = bounded(1);
             let mut lib = s.library.clone();
-            let reread = std::mem::take(&mut self.reread);
-            if !reread.is_empty() {
-                for t in &mut lib.tracks {
-                    if reread.contains(&t.path) {
-                        t.read_error = 1; // bypass cache reuse in this scan only
-                    }
-                }
-            }
+            let reread = Arc::new(std::mem::take(&mut self.reread));
+            let force = reread.clone();
             let ctx = ctx.clone();
             self.job = Some(Job {
                 rx,
@@ -113,7 +107,15 @@ impl Scanner {
                 start: Instant::now(),
             });
             thread::spawn(move || {
-                let rep = lib.scan(&roots, &files);
+                // Copy the scan input here, off the UI thread, only on the first write.
+                if !force.is_empty() {
+                    for t in &mut lib.tracks {
+                        if force.contains(&t.path) {
+                            t.read_error = 1;
+                        }
+                    }
+                }
+                let rep = lib.scan_once(&roots, &files);
                 let _ = tx.send((lib, rep));
                 ctx.request_repaint();
             });

@@ -4,7 +4,7 @@ use std::{
     fs::{self, File},
     io::{BufWriter, Read, Write},
     os::windows::{
-        fs::{MetadataExt, OpenOptionsExt},
+        fs::{FileExt, MetadataExt, OpenOptionsExt},
         process::CommandExt,
     },
     path::{Path, PathBuf},
@@ -15,7 +15,7 @@ use std::{
     },
     time::Duration,
 };
-use string_audio::stems::{Audio, Binding, Mix, Processor, RATE};
+use string_audio::stems::{BLOCK, Binding, Frame, Mix, Processor, RATE, Stems, Store};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
@@ -101,37 +101,145 @@ fn sweep(parent: &Path) {
     }
 }
 
-#[cfg(test)]
-fn read(path: &Path) -> Result<Arc<Audio>> {
-    read_audio(path, &Progress::default())
+/// Readers only (FILE_SHARE_READ | FILE_SHARE_DELETE): while String holds a checked split,
+/// nothing can write to it, and a job's split can still be renamed into the cache.
+const READERS: u32 = 1 | 4;
+/// Frames per meter reading (23 ms).
+pub(super) const METER: usize = 1024;
+
+/// A split whose checksum matched, still open so its bytes can't change underneath.
+struct Verified {
+    file: File,
+    frames: usize,
+    /// CRC32 of each block, checked again every time the block is read.
+    crcs: Vec<u32>,
+    levels: Vec<[f32; 6]>,
 }
-fn read_audio(path: &Path, progress: &Progress) -> Result<Arc<Audio>> {
-    let mut f = File::open(path)?;
-    let n = f.metadata()?.len();
+impl Verified {
+    /// Plays from the checked file instead of memory. An uncached split keeps its job
+    /// folder (and the marker that keeps `sweep` away) until the stems are let go.
+    fn stream(self, job: Option<Scratch>) -> Result<(Arc<Stems>, Vec<[f32; 6]>)> {
+        let frames = self.frames;
+        let split = Split {
+            file: self.file,
+            frames,
+            crcs: self.crcs,
+            _job: job,
+        };
+        Ok((Arc::new(Stems::stream(frames, Arc::new(split))?), self.levels))
+    }
+}
+
+/// The blocks of a checked split, read where they lie in its file.
+struct Split {
+    file: File,
+    frames: usize,
+    crcs: Vec<u32>,
+    // Fields drop in declaration order: the file closes before its folder goes.
+    _job: Option<Scratch>,
+}
+impl Store for Split {
+    fn read_block(&self, index: usize, out: &mut [Frame]) -> std::io::Result<()> {
+        let crc = self.crcs.get(index).copied();
+        let size = self
+            .frames
+            .saturating_sub(index.saturating_mul(BLOCK))
+            .min(BLOCK);
+        let (Some(crc), true) = (crc, out.len() == size) else {
+            return Err(std::io::Error::other("No such block"));
+        };
+        let bytes: &mut [u8] = bytemuck::cast_slice_mut(out);
+        let start = 8 + (index * BLOCK) as u64 * FRAME;
+        let mut done = 0;
+        while done < bytes.len() {
+            match self.file.seek_read(&mut bytes[done..], start + done as u64)? {
+                0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                n => done += n,
+            }
+        }
+        if crc32fast::hash(bytes) != crc {
+            return Err(std::io::Error::other("Cached audio is damaged"));
+        }
+        Ok(())
+    }
+}
+
+/// Each stem's mean energy (both channels, full scale 1) over `frames`, for the meter.
+fn energy(frames: &[Frame]) -> [f32; 6] {
+    let mut sum = [0i64; 12];
+    for f in frames {
+        for (s, &v) in sum.iter_mut().zip(f) {
+            *s += v as i64 * v as i64;
+        }
+    }
+    let scale = 1. / (32768f64 * 32768. * frames.len().max(1) as f64);
+    std::array::from_fn(|i| ((sum[2 * i] + sum[2 * i + 1]) as f64 * scale) as f32)
+}
+/// The meter's summary of a split held in memory.
+pub(super) fn summary(frames: &[Frame]) -> Vec<[f32; 6]> {
+    frames.chunks(METER).map(energy).collect()
+}
+
+/// Every frame of a split, read through the same checks as playback (tests only).
+#[cfg(test)]
+fn read(path: &Path) -> Result<Vec<Frame>> {
+    let found = read_audio(path, &Progress::default())?;
+    let frames = found.frames;
+    let split = Split {
+        file: found.file,
+        frames,
+        crcs: found.crcs,
+        _job: None,
+    };
+    let mut audio = vec![[0i16; 12]; frames];
+    for (index, block) in audio.chunks_mut(BLOCK).enumerate() {
+        split.read_block(index, block)?;
+    }
+    Ok(audio)
+}
+/// Checks a split's SHA-256 a block at a time, without holding the audio in memory, and
+/// keeps it open for playback.
+fn read_audio(path: &Path, progress: &Progress) -> Result<Verified> {
+    let mut file = File::options()
+        .read(true)
+        .share_mode(READERS)
+        .open(path)?;
+    let n = file.metadata()?.len();
     if n <= 40 || (n - 40) % FRAME != 0 || (n - 40) / FRAME > 12 * 60 * RATE as u64 {
         return Err("Incomplete separation".into());
     }
     let mut header = [0; 8];
-    f.read_exact(&mut header)?;
+    file.read_exact(&mut header)?;
     if &header != b"STR6PCM1" {
         return Err("Unknown separation format".into());
     }
-    let mut frames = vec![[0i16; 12]; ((n - 40) / FRAME) as usize];
-    let bytes = bytemuck::cast_slice_mut(&mut frames);
+    let frames = ((n - 40) / FRAME) as usize;
     let mut digest = Sha256::new();
-    for chunk in bytes.chunks_mut(1024 * 1024) {
+    let mut crcs = Vec::with_capacity(frames.div_ceil(BLOCK));
+    let mut levels = Vec::with_capacity(frames.div_ceil(METER));
+    let mut block = vec![[0i16; 12]; BLOCK];
+    for first in (0..frames).step_by(BLOCK) {
         if progress.cancel.load(Ordering::Relaxed) {
             return Err("Separation canceled".into());
         }
-        f.read_exact(chunk)?;
-        digest.update(&*chunk);
+        let part = &mut block[..(frames - first).min(BLOCK)];
+        let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut *part);
+        file.read_exact(bytes)?;
+        digest.update(&*bytes);
+        crcs.push(crc32fast::hash(bytes));
+        levels.extend(part.chunks(METER).map(energy));
     }
     let mut checksum = [0u8; 32];
-    f.read_exact(&mut checksum)?;
+    file.read_exact(&mut checksum)?;
     if digest.finalize()[..] != checksum {
         return Err("Cached audio is damaged".into());
     }
-    Ok(Arc::new(frames))
+    Ok(Verified {
+        file,
+        frames,
+        crcs,
+        levels,
+    })
 }
 #[derive(Default)]
 pub struct Progress {
@@ -178,22 +286,23 @@ pub fn load(
         .and_then(|_| fs::read(&settings).ok())
         .and_then(|bytes| serde_json::from_slice::<Controls>(&bytes).ok())
         .filter(|c| c.valid());
-    let loaded = |frames: Arc<Audio>, cached| {
+    let loaded = |(frames, levels): (Arc<Stems>, Vec<[f32; 6]>), cached| {
         Some(Loaded {
             frames,
+            levels,
             settings: settings.clone(),
             cached,
             controls: controls.clone(),
         })
     };
-    if let Ok(frames) = read_audio(&target, progress) {
+    if let Ok(found) = read_audio(&target, progress) {
         if cancelled() {
             return Ok(None);
         }
         if key(source)? != fingerprint {
             return Err("Song changed while loading its split.".into());
         }
-        return Ok(loaded(frames, true));
+        return Ok(loaded(found.stream(None)?, true));
     }
     if !create || cancelled() {
         return Ok(None);
@@ -260,7 +369,7 @@ pub fn load(
     if cancelled() {
         return Ok(None);
     }
-    let frames = read_audio(&split, progress)?;
+    let found = read_audio(&split, progress)?;
     if cancelled() {
         return Ok(None);
     }
@@ -278,13 +387,27 @@ pub fn load(
         <= LIMIT
         && !cancelled()
         && fs::rename(&split, &target).is_ok();
-    Ok(loaded(frames, cached))
+    Ok(loaded(finish(found, working, cached)?, cached))
+}
+/// Streams a checked split. Moved into the cache, it no longer needs its job folder. Left in
+/// the job folder (cache full), it keeps the folder, and its marker, until it's let go.
+fn finish(
+    found: Verified,
+    working: Scratch,
+    cached: bool,
+) -> Result<(Arc<Stems>, Vec<[f32; 6]>)> {
+    if cached {
+        drop(working);
+        found.stream(None)
+    } else {
+        found.stream(Some(working))
+    }
 }
 
 pub fn export(
     folder: &Path,
     name: &str,
-    frames: Arc<Audio>,
+    frames: Arc<Stems>,
     mix: Mix,
     source: Option<(&Path, &Path)>,
 ) -> Result<PathBuf> {
@@ -304,7 +427,7 @@ pub fn export(
     let n = frames.len();
     let mut dsp = Processor::new(Binding {
         key: 0,
-        frames,
+        frames: frames.clone(),
         mix,
     });
     {
@@ -343,9 +466,14 @@ pub fn export(
                 return Err("Song changed while exporting.".into());
             }
         } else {
-            for i in 0..n {
-                for v in dsp.export_frame(i) {
-                    sample(v)?;
+            // A block at a time, through the same checks as playback.
+            let mut block = vec![[0i16; 12]; BLOCK];
+            for index in 0..n.div_ceil(BLOCK) {
+                let count = frames.read_block(index, &mut block)?;
+                for frame in &block[..count] {
+                    for v in dsp.export_frame(frame) {
+                        sample(v)?;
+                    }
                 }
             }
         }
@@ -464,8 +592,9 @@ mod tests {
         let l = load(&source, dir.path(), true, &progress).unwrap().unwrap();
         assert_eq!(l.frames.len(), 18 * 44100);
         assert!(l.cached);
+        let frames = all(&l.frames);
         let energy: [i64; 6] = std::array::from_fn(|n| {
-            l.frames
+            frames
                 .iter()
                 .map(|f| (f[2 * n] as i64).abs() + (f[2 * n + 1] as i64).abs())
                 .sum()
@@ -482,7 +611,7 @@ mod tests {
             .unwrap();
         println!("Cache hit {:?}", then.elapsed());
         assert_eq!(again.controls.as_ref(), Some(&c));
-        assert_eq!(l.frames, again.frames);
+        assert_eq!(frames, all(&again.frames));
         let wav = export(dir.path(), "CPU test", again.frames, c.mix(false), None).unwrap();
         let mut stream = string_audio::Stream::open(&wav, RATE).unwrap();
         let mut data = vec![0.; 18 * 44100 * 2];
@@ -499,13 +628,13 @@ mod tests {
         let original = export(
             dir.path(),
             "fixture",
-            Arc::new(vec![frame; 44100]),
+            Arc::new(Stems::from(vec![frame; 44100])),
             Mix::default(),
             None,
         )
         .unwrap();
         let settings = dir.path().join(format!("{}.json", key(&original).unwrap()));
-        let frames = Arc::new(vec![[0i16; 12]; 44100]);
+        let frames = Arc::new(Stems::from(vec![[0i16; 12]; 44100]));
         let neutral = Controls::default().mix(false);
         let out = export(
             dir.path(),
@@ -540,7 +669,14 @@ mod tests {
         };
         mix.levels[6] = 1.;
         mix.levels[7] = 1.;
-        let path = export(dir.path(), "a/b:?", Arc::new(vec![frame; 44100]), mix, None).unwrap();
+        let path = export(
+            dir.path(),
+            "a/b:?",
+            Arc::new(Stems::from(vec![frame; 44100])),
+            mix,
+            None,
+        )
+        .unwrap();
         let wav = fs::read(&path).unwrap();
         assert_eq!(wav.len(), 44 + 176400);
         assert_eq!(i16::from_le_bytes([wav[44], wav[45]]), 12000);
@@ -555,5 +691,178 @@ mod tests {
         b[10] ^= 1;
         fs::write(&file, b).unwrap();
         assert!(read(&file).is_err());
+    }
+
+    /// Every frame of a split, read back block by block.
+    fn all(stems: &Stems) -> Vec<Frame> {
+        let mut audio = vec![[0i16; 12]; stems.len()];
+        for (index, block) in audio.chunks_mut(BLOCK).enumerate() {
+            assert_eq!(stems.read_block(index, block).unwrap(), block.len());
+        }
+        audio
+    }
+    /// A split file in the cache's format (the same as String 4.0.2 writes and reads).
+    fn split_file(path: &Path, audio: &[Frame]) {
+        let mut bytes = b"STR6PCM1".to_vec();
+        bytes.extend_from_slice(bytemuck::cast_slice(audio));
+        let sum = Sha256::digest(&bytes[8..]);
+        bytes.extend_from_slice(&sum);
+        fs::write(path, bytes).unwrap();
+    }
+    fn noise(len: usize) -> Vec<Frame> {
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        (0..len)
+            .map(|_| {
+                std::array::from_fn(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    x as i16
+                })
+            })
+            .collect()
+    }
+    /// Waits until the reader thread has closed `path` after its stems were let go.
+    fn released(path: &Path) {
+        let begin = std::time::Instant::now();
+        while File::options().write(true).open(path).is_err() {
+            assert!(
+                begin.elapsed() < Duration::from_secs(20),
+                "the split stayed open"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    #[test]
+    fn a_cached_split_streams_its_frames_and_cant_be_rewritten_while_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("song.wav");
+        fs::write(&source, b"song identity").unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let audio = noise(2 * BLOCK + 777);
+        let target = cache.join(format!("{}.s6", key(&source).unwrap()));
+        split_file(&target, &audio);
+        let l = load(&source, dir.path(), false, &Progress::default())
+            .unwrap()
+            .unwrap();
+        assert!(l.cached);
+        assert_eq!(l.frames.len(), audio.len());
+        assert_eq!(all(&l.frames), audio);
+        assert_eq!(l.levels, summary(&audio));
+        // Checked bytes stay the checked bytes: no writer while it's held, readers welcome.
+        assert!(File::options().write(true).open(&target).is_err());
+        assert!(File::open(&target).is_ok());
+        drop(l);
+        released(&target);
+    }
+    #[test]
+    fn a_block_that_changes_after_the_check_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("split.s6");
+        let audio = noise(BLOCK + 5);
+        split_file(&path, &audio);
+        let mut found = read_audio(&path, &Progress::default()).unwrap();
+        // As if block 1 read back differently from what the checksum covered.
+        found.crcs[1] ^= 1;
+        let (stems, _) = found.stream(None).unwrap();
+        let mut block = vec![[0i16; 12]; BLOCK];
+        assert_eq!(stems.read_block(0, &mut block).unwrap(), BLOCK);
+        assert_eq!(&block[..], &audio[..BLOCK]);
+        assert!(stems.read_block(1, &mut block).is_err());
+        stems.prefetch(0);
+        let begin = std::time::Instant::now();
+        while !stems.failed() {
+            assert!(begin.elapsed() < Duration::from_secs(20), "never refused");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(stems);
+        released(&path);
+    }
+    #[test]
+    fn export_streams_the_same_wav_as_from_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("split.s6");
+        let audio = noise(2 * BLOCK + 99);
+        split_file(&path, &audio);
+        let (streamed, _) = read_audio(&path, &Progress::default())
+            .unwrap()
+            .stream(None)
+            .unwrap();
+        let mix = Mix {
+            eq: [1.5, 0.8, 1.2],
+            width: 1.4,
+            space: 0.5,
+            ..Default::default()
+        };
+        let a = export(dir.path(), "streamed", streamed, mix, None).unwrap();
+        let memory = Arc::new(Stems::from(audio.clone()));
+        let b = export(dir.path(), "memory", memory, mix, None).unwrap();
+        let (a, b) = (fs::read(a).unwrap(), fs::read(b).unwrap());
+        assert_eq!(a.len(), 44 + audio.len() * 4);
+        assert_eq!(a, b);
+        // Frame by frame through one processor, as String 4.0.2 exported.
+        let mut dsp = Processor::new(Binding {
+            key: 0,
+            frames: Arc::new(Stems::from(Vec::new())),
+            mix,
+        });
+        let expected: Vec<u8> = audio
+            .iter()
+            .flat_map(|f| dsp.export_frame(f))
+            .flat_map(|v| ((v * 32768.).round() as i16).to_le_bytes())
+            .collect();
+        assert_eq!(&a[44..], &expected[..]);
+        released(&path);
+    }
+    #[test]
+    fn an_uncached_split_keeps_its_job_folder_until_it_is_let_go() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let audio = noise(BLOCK + 3);
+        // Cache full: the split stays in its job folder for this session.
+        let working = Scratch::new(&cache).unwrap();
+        let job = working.dir.path().to_owned();
+        let split = job.join("split.tmp");
+        split_file(&split, &audio);
+        let found = read_audio(&split, &Progress::default()).unwrap();
+        let (stems, _) = finish(found, working, false).unwrap();
+        sweep(&cache);
+        assert!(split.is_file(), "a split in use survives a sweep");
+        assert_eq!(all(&stems), audio);
+        drop(stems);
+        let begin = std::time::Instant::now();
+        while job.exists() {
+            assert!(
+                begin.elapsed() < Duration::from_secs(20),
+                "the job folder stayed"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Cached: a checked split can be renamed into the cache while held, and its job
+        // folder goes at once.
+        let working = Scratch::new(&cache).unwrap();
+        let job = working.dir.path().to_owned();
+        let split = job.join("split.tmp");
+        split_file(&split, &audio);
+        let found = read_audio(&split, &Progress::default()).unwrap();
+        let target = cache.join("done.s6");
+        fs::rename(&split, &target).unwrap();
+        let (stems, _) = finish(found, working, true).unwrap();
+        assert!(!job.exists());
+        assert_eq!(all(&stems), audio);
+        drop(stems);
+        released(&target);
+    }
+    #[test]
+    fn a_canceled_check_stops_and_closes_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("split.s6");
+        split_file(&path, &noise(3 * BLOCK));
+        let p = Progress::default();
+        p.cancel.store(true, Ordering::Relaxed);
+        assert!(read_audio(&path, &p).is_err());
+        assert!(File::options().write(true).open(&path).is_ok());
     }
 }

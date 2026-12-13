@@ -534,7 +534,7 @@ mod tests {
         fs::remove_dir(&target).unwrap();
         scan_selection(&mut s);
         assert_eq!(s.field("playlists")[0]["items"][0], marker);
-        let mut s = Session::new(s.state, Default::default(), s.library);
+        let mut s = Session::new(s.state, Default::default(), s.library.into_library());
         fs::create_dir(&target).unwrap();
         song(&target, "first.flac");
         let recovered = link.join("first.flac");

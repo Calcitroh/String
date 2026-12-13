@@ -46,7 +46,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     let radius = egui::lerp(record_radius..=lyric_radius, slide).max(35.);
     let mut p = p;
     p.multiply_opacity(arrival.at(0, 1));
-    if let Some(tex) = art.as_ref().and_then(|a| a.record.as_ref()) {
+    if let Some(tex) = art.as_ref().map(|a| &a.cover) {
         v.viz.paint(&p, disc, radius, tex.id());
     } else {
         p.circle(disc, radius, pal().panel2, (1., pal().hair2));
