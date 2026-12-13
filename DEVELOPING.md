@@ -115,8 +115,8 @@ Dark and monochrome on purpose: contrast and weight do the work colour would do.
   `presence.json` and talks to Discord's `discord-ipc-N` pipe (only one whose server runs as the same Windows user in
   the same session: pipe names are shared by everyone signed in) with the person's own application ID: activity type 2,
   `status_display_type` from the setting, at most one update per 4.2 s, cleared on pause and when a stale song's time
-  bar has run out; optional covers (song + artist only, off by default) from Apple's iTunes search, then Deezer's,
-  remembered in `discord-covers.json` ("v2" keys). String closes its stdin at once, so it watches its parent process
+  bar has run out; optional covers (song + artist only, off by default) from Apple's iTunes search,
+  remembered in `discord-covers.json` ("v3" keys). String closes its stdin at once, so it watches its parent process
   to stop with String.
 - The host's `lrclib` call (`belt.native.lrclib(path)`) is the one door to LRCLIB: only `/api/` paths, with String's
   User-Agent; `--lrclib <url>` (self-tests only) points it at `tests\fake-lrclib.js`.
@@ -191,7 +191,7 @@ powershell -File install-update.ps1
   legacy queue restore, a folder added mid-scan, hour-long saving, saves the disk refused, unreadable folders, loops,
   lyrics retries), `test-profile-recovery.js` (a copy of app-new in test-runs with locked state/listening files:
   nothing overwritten, Try again recovers; needs app-new), `test-presence.js` (a fake Discord on a pipe of its own,
-  never a real Discord, and fake Apple and Deezer searches), `fake-lrclib.js`, `fake-ollama.js`, `fake-navidrome.js`
+  never a real Discord, and fake Apple searches), `fake-lrclib.js`, `fake-ollama.js`, `fake-navidrome.js`
   (a WAL SQLite file with Navidrome's three tables, made with node:sqlite), `fake-github.js` (releases signed with a
   key of its own: a good one, a tampered one, one that lies about its version, an older one, none).
 - `measure.ps1` (needs app-new; `-Build <folder>` measures another build, e.g. a release to compare against): a
@@ -286,7 +286,7 @@ at a time.
 - `string-audio`: decoding (Symphonia), the two decks, gapless and crossfade, loops, the output device. Songs play
   at 8–768 kHz (`resample::RATES`); a file claiming another rate is refused like an unplayable song, before the
   playing one is let go.
-- `string-lyrics`: lyrics (.lrc, the song's own, LRCLIB) and translation through Ollama.
+- `string-lyrics` reads sidecar and embedded lyrics and supports independent LRCLIB, NetEase and lyrics.ovh settings. Translation runs through Ollama.
 - `string-extras`: duplicates, Edit info (writing tags), phone listening from Navidrome, and updates (the same feed and
   key as the web version). Without a Navidrome database, once a check has told Stats so (`phone.found` false, no
   error), the next checks stop there: no staging copy of the library, no state.json write every five minutes.
@@ -310,22 +310,20 @@ at a time.
   tests). The JPEG String already makes of the playing song's picture for Windows' media controls is named by its
   SHA-256 and PUT once (`integration/own_covers.rs`, one upload at a time on its own thread; names already sent are
   in `<data>\own-covers.json` per address); its address goes to Discord as `NowPlaying.cover`, which wins over the
-  Apple/Deezer lookup. With a server set, a song with a picture never asks Apple; one without falls back to the
+  Apple lookup. With a server set, a song with a picture never asks Apple; one without falls back to the
   Apple switch. A refusal (wrong key) or a server out of reach pauses uploads for 30 s. Self-tests never upload: the
   transport doesn't run with `--smoke-test`.
 - **Genres** (Home's Genres row, Settings → Genres, Edit info's Genre box): a song's genres are, in order, Edit info's
   (`edits[id].genre`, saved in String), its own genre tag when that is a real genre (`string-extras/src/genres/clean.rs`
   leaves out catch-all words like "Music" or "People & Blogs", piles of more than four keywords, and merges spellings),
-  then what Last.fm's listeners tagged the song, then its lead artist; at most three. State backups clear `set.lfmKey`.
-  If an old, damaged state could contain the key, its recovery copy stays in the local profile as `state-private-recovery-<hash>.json`.
-  With `lfmKey` and `lfmGenres`
-  set, `integration/genre_lookup.rs` asks Last.fm (`track.getTopTags`, a title's brackets dropped on a second try,
-  then `artist.getTopTags` once per artist) on a thread of its own, at least 1.1 s after the previous answer, only
-  artist and title sent; answers go into `<data>\genres.json` (nothing found: asked again after 30 days; a failed ask
-  is never stored, and a pass with failures runs again 10 minutes on), saved every 30 s, when a pass ends and on
-  close. A genre with at least five shown songs gets a button on Home (the 30 biggest, then "More genres"); a click
-  plays it shuffled with context `{kind: "genre"}`, which ends like a search (`queue/continuation.rs`). In a
-  self-test, Last.fm is `STRING_SMOKE_LASTFM_PORT` on this PC.
+  then optional online lookups and local sound analysis. The genre worker in `integration/genre_lookup.rs` checks
+  Discogs when a token is set, MusicBrainz when enabled, and Last.fm when enabled with a key. State backups
+  clear both `set.lfmKey` and `set.discogsToken`. Results live in the local profile.
+- **Playlist suggestions** use local files for playback. Discover New requires `discoverOnline`. A worker looks up
+  recording IDs with MusicBrainz and related recordings with ListenBrainz. Last.fm can supplement those results
+  if its genre setting and key are present. Genre and discovery lookups share the MusicBrainz rate limit.
+  Bookmarks in `saved-for-later.json` contain metadata. Links builds browser searches on click and validates
+  direct recording links. Tests use local mock services and synthetic playlist rows.
 - **Your week** (`screens/recap.rs`, numbers in `string-core/src/stats/recap.rs`): the last full Monday–Sunday week
   (`last_full_week`) from the listening Stats reads (with the Spotify layer where it covers the week); under ten
   minutes of listening, no recap. A full-window overlay of steps: the hours (the week pressed into one record by

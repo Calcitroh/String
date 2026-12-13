@@ -64,25 +64,18 @@ function run(args) {
   fs.rmSync(DIR, { recursive: true, force: true });
   fs.mkdirSync(DIR, { recursive: true });
 
-  // a fake iTunes search that knows one song, and a fake Deezer search that knows another
-  let searches = 0, deezerAsks = 0;
+  // A fake iTunes search that knows one song
+  let searches = 0;
   const itunes = http.createServer((req, res) => {
     searches++;
     const u = new URL(req.url, 'http://x');
     res.setHeader('content-type', 'application/json');
-    if (u.pathname === '/deezer') {
-      deezerAsks++;
-      const q = u.searchParams.get('q') || '';
-      const data = /deezer only/i.test(q) ? [{ title: 'Deezer Only Song', artist: { name: 'Someone Else' }, album: { cover_xl: 'https://example.test/dz/wrong.jpg' } }, { title: 'Deezer Only Song (Live)', artist: { name: 'Test Signal' }, album: { cover_xl: 'https://example.test/dz/1000x1000.jpg' } }] : [];
-      res.end(JSON.stringify({ data, total: data.length }));
-      return;
-    }
     const term = u.searchParams.get('term') || '';
     const results = /glass orbit/i.test(term) ? [{ artistName: 'Someone Else', trackName: 'Glass Orbit', artworkUrl100: 'https://example.test/wrong/100x100bb.jpg' }, { artistName: 'Test Signal', trackName: 'Glass Orbit (Remastered)', artworkUrl100: 'https://example.test/art/100x100bb.jpg' }] : [];
     res.end(JSON.stringify({ resultCount: results.length, results }));
   }).listen(0, '127.0.0.1');
   await new Promise(r => itunes.once('listening', r));
-  const ITUNES = `http://127.0.0.1:${itunes.address().port}/search`, DEEZER = `http://127.0.0.1:${itunes.address().port}/deezer`;
+  const ITUNES = `http://127.0.0.1:${itunes.address().port}/search`;
 
   /* bad arguments */
   const bad = run(['not-a-number', FILE]);
@@ -92,7 +85,7 @@ function run(args) {
   const pipe = 'string-fake-discord-' + process.pid;
   const d = fakeDiscord(pipe);
   write({ app: 'String', state: 'paused', title: 'Glass Orbit', at: Date.now() });
-  const p = run([ID, FILE, '--pipe', pipe, '--itunes', ITUNES, '--deezer', DEEZER]);
+  const p = run([ID, FILE, '--pipe', pipe, '--itunes', ITUNES]);
   check('connects and says who to', !!await waitFor(() => p.lines.includes('status connected Tester'), 6000), p.lines);
   check('handshake carries the application ID', d.hello && d.hello.v === 1 && d.hello.client_id === ID, d.hello);
   check('paused: the status is cleared', !!await waitFor(() => d.sets().length && !d.last().args.activity, 3000), d.last());
@@ -110,14 +103,8 @@ function run(args) {
   check('cover found, the right one, 600 px', a2 && a2.assets.large_image === 'https://example.test/art/600x600bb.jpg' && a2.assets.large_text === 'Synthetic Weather', a2 && a2.assets);
   await sleep(500);
   const cache = JSON.parse(fs.readFileSync(path.join(DIR, 'discord-covers.json'), 'utf8'));
-  check('cover remembered on disk', cache['v2\ntest signal\nglass orbit'] === 'https://example.test/art/600x600bb.jpg', cache);
-  check('Apple had it: Deezer not asked', deezerAsks === 0, deezerAsks);
-
-  await sleep(4300);
-  write(playing({ covers: true, title: 'Deezer Only Song' }));
-  const a2b = await waitFor(() => { const a = d.last().args.activity; return a && a.details === 'Deezer Only Song' && a.assets && a.assets.large_image ? a : null; }, 12000);
-  check('a song Apple lacks gets its cover from Deezer, the right one', a2b && a2b.assets.large_image === 'https://example.test/dz/1000x1000.jpg', a2b && a2b.assets);
-
+  check('cover remembered on disk', cache['v3\ntest signal\nglass orbit'] === 'https://example.test/art/600x600bb.jpg', cache);
+  check('one search for the first song', searches === 1, searches);
   await sleep(4300);
   write(playing({ covers: true, title: 'Unknown Song', artist: 'Nobody' }));
   await waitFor(() => { const a = d.last().args.activity; return a && a.details === 'Unknown Song'; }, 7000);
@@ -125,7 +112,7 @@ function run(args) {
   const a3 = d.last().args.activity;
   check('a song with no cover found shows without one', a3 && a3.details === 'Unknown Song' && !a3.assets, a3);
   const cache2 = JSON.parse(fs.readFileSync(path.join(DIR, 'discord-covers.json'), 'utf8'));
-  check('and is remembered as having none (both asked)', cache2['v2\nnobody\nunknown song'] === '', cache2);
+  check('and is remembered as having none', cache2['v3\nnobody\nunknown song'] === '', cache2);
 
   // an artist of symbols only ("!!!") has nothing left once punctuation goes: it must not take the cover of whoever
   // Apple lists first for that title

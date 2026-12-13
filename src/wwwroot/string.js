@@ -1126,7 +1126,7 @@
       `<label class="f dc-id"><span class="lbl">Application ID</span><input class="field mono" id="dcId" value="${attr(s.discordId || '')}" placeholder="a long number from Discord's developer site" spellcheck="false" autocomplete="off" inputmode="numeric"></label>` +
       `<div class="set-row"><span>Your status line shows</span><div class="seg" id="dcShow">${[['song', 'Song'], ['artist', 'Artist'], ['app', 'App name']].map(([k, n]) => `<button data-k="${k}" class="${(s.dcShow || 'song') === k ? 'on' : ''}">${n}</button>`).join('')}</div></div>` +
       `<label class="switch"><span>Covers from Apple's iTunes search</span><input type="checkbox" id="dcCovers"${s.dcCovers ? ' checked' : ''}></label>` +
-      `<p class="dc-note">Discord only shows pictures that are on the web, so your own cover files can't appear there. With this on, the song and artist name go to Apple's iTunes search to find the cover (then to Deezer's if Apple has none); off, there's no picture.</p>` +
+      `<p class="dc-note">Discord only shows pictures that are on the web, so your own cover files can't appear there. With this on, the song and artist name go to Apple's iTunes search to find the cover; off, there's no picture.</p>` +
       `<div class="dc-status" id="dcStatus"></div>` +
       `<details class="dc-how"${s.discordId ? '' : ' open'}><summary>Getting an application ID (once)</summary><ol>` +
       `<li>Open <a class="link" data-ext="https://discord.com/developers/applications">Discord's developer site</a> and sign in with your Discord account.</li>` +

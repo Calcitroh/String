@@ -5,6 +5,7 @@
 use crate::{model::Song, playback::Session};
 use std::collections::HashMap;
 use string_extras::genres::clean::{from_tag, split_own};
+pub use string_extras::audio_brain::AudioBrainStore;
 pub use string_extras::genres::store::GenreStore;
 
 /// A genre gets a button on Home once it has this many songs.
@@ -41,6 +42,14 @@ pub fn own_genres(song: &Song) -> Vec<String> {
 }
 
 pub fn song_genres(song: &Song, store: &GenreStore) -> Vec<String> {
+    song_genres_with_audio(song, store, None)
+}
+
+pub fn song_genres_with_audio(
+    song: &Song,
+    store: &GenreStore,
+    audio: Option<&AudioBrainStore>,
+) -> Vec<String> {
     let own = own_genres(song);
     if !own.is_empty() {
         return own;
@@ -49,6 +58,12 @@ pub fn song_genres(song: &Song, store: &GenreStore) -> Vec<String> {
         && !e.genres.is_empty()
     {
         return e.genres.clone();
+    }
+    // Prefer song-specific local Discogs-EffNet audio style over broad artist fallback.
+    if let Some(prof) = audio.and_then(|a| a.get(&song.id))
+        && !prof.genres.is_empty()
+    {
+        return prof.genres.clone();
     }
     store
         .artist(lead_artist(&song.artist))
@@ -64,6 +79,14 @@ pub struct GenreIndex {
 
 impl GenreIndex {
     pub fn build(s: &Session, store: &GenreStore) -> GenreIndex {
+        Self::build_with_audio(s, store, None)
+    }
+
+    pub fn build_with_audio(
+        s: &Session,
+        store: &GenreStore,
+        audio: Option<&AudioBrainStore>,
+    ) -> GenreIndex {
         let mut by: HashMap<String, Vec<String>> = HashMap::new();
         for id in s.models.songs.iter() {
             if s.state.hidden(id) {
@@ -72,7 +95,7 @@ impl GenreIndex {
             let Some(song) = s.models.by_id.get(id) else {
                 continue;
             };
-            for g in song_genres(song, store) {
+            for g in song_genres_with_audio(song, store, audio) {
                 by.entry(g).or_default().push(id.clone());
             }
         }

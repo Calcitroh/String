@@ -9,7 +9,10 @@ pub const SHOWN: usize = 30;
 
 /// Play a genre's songs shuffled, as its button does.
 pub fn play(v: &mut View<'_>, genre: &str) {
-    let index = v.platform.genres.index(v.s);
+    let index = v
+        .platform
+        .genres
+        .index_with_audio(v.s, Some(&v.platform.audio_brain.store));
     let Some((_, ids)) = index.genres.iter().find(|(g, _)| g == genre) else {
         return;
     };
@@ -18,7 +21,10 @@ pub fn play(v: &mut View<'_>, genre: &str) {
 }
 
 pub fn show(ui: &mut Ui, v: &mut View<'_>) {
-    let index = v.platform.genres.index(v.s);
+    let index = v
+        .platform
+        .genres
+        .index_with_audio(v.s, Some(&v.platform.audio_brain.store));
     if index.genres.is_empty() {
         return;
     }

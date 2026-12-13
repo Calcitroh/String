@@ -62,7 +62,16 @@ fn library_ready(v: &mut View<'_>) -> bool {
                 .is_some()
         })
 }
+fn bookmarks(v: &mut View<'_>, saved: bool) {
+    lists::reset(v);
+    v.views.queue = false;
+    lists::playlist(v);
+    if let Route::Playlist(key) = &v.views.history.current {
+        v.platform.suggestions.demo_bookmarks(key, v.s, saved);
+    }
+}
 fn record(v: &mut View<'_>) {
+    v.platform.suggestions.saved_demo = None;
     lists::reset(v);
     let ids = v.s.models.songs.clone();
     v.s.play_ids(
@@ -89,6 +98,11 @@ const SCREENS: &[(&str, fn(&mut View<'_>))] = &[
     ("liked", |v| v.go(Route::Liked)),
     ("albums", |v| v.go(Route::Albums)),
     ("home", |v| v.go(Route::Home)),
+    ("stats", |v| {
+        v.s.set_field("statsKind", "all".into());
+        v.s.set_field("statsTable", false.into());
+        v.go(Route::Stats);
+    }),
     ("queue-recent", |v| {
         v.go(Route::Songs);
         crate::ui::queue_drawer::set_tab(true);
@@ -361,6 +375,16 @@ pub const CASES: &[Case] = &[
     },
     crate::screens::stats::smoke::SPOTIFY,
     crate::screens::stats::smoke::EXPANDED,
+    Case {
+        name: "discover-save",
+        prepare: |v| bookmarks(v, false),
+        ready: lists::playlist_ready,
+    },
+    Case {
+        name: "saved-for-later",
+        prepare: |v| bookmarks(v, true),
+        ready: lists::playlist_ready,
+    },
     Case {
         name: "02-now-playing",
         prepare: record,

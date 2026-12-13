@@ -10,7 +10,7 @@ publish.workspace = true
 # Discord's frames and the cover searches' answers; the covers file in its own order.
 serde = "1"
 serde_json = "1"
-# Apple's and Deezer's cover searches (blocking, on a thread of their own).
+# Apple's cover search (blocking, on a thread of their own).
 string-http = { path = "../string-http" }
 # The window handle, from whichever toolkit made the window.
 raw-window-handle = "0.6"

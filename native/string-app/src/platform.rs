@@ -108,8 +108,12 @@ pub struct Platform {
     transport: Transport,
     pub log: Arc<ErrorLog>,
     pub phone: Phone,
-    /// Genres from Last.fm for the genre shuffle.
+    /// Genre lookups for the library.
     pub genres: crate::integration::genre_lookup::Genres,
+    /// Local offline Essentia Discogs-EffNet audio analysis (genres + sound fingerprints).
+    pub audio_brain: crate::integration::audio_brain::AudioBrain,
+    /// Playlist suggestions (In Your Library + anti-slop Discover New) & taste memory.
+    pub suggestions: crate::integration::suggestions::Suggestions,
     pub(crate) picker: Option<crate::integration::files::LibraryPicker>,
     pub updates: Arc<Updates>,
     pub helpers: Helpers,
@@ -149,6 +153,8 @@ impl Platform {
                 &args.root,
                 smoke.then(|| crate::screens::lyrics::fixture_url("STRING_SMOKE_LASTFM_PORT")),
             ),
+            audio_brain: crate::integration::audio_brain::AudioBrain::new(&args.root, smoke),
+            suggestions: crate::integration::suggestions::Suggestions::new(&args.root, smoke),
             updates: Arc::new(Updates::new(&args.root, smoke || args.profile_pilot())),
             picker: None,
             helpers,

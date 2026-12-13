@@ -352,7 +352,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
     let cy = r.top() + 14.;
     caps(
         &p,
-        pos2(r.left() + 22., cy),
+        pos2(r.left() + 22., cy + 1.5),
         Align2::LEFT_CENTER,
         "Playlists",
         "HUD",
@@ -477,13 +477,14 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
                         let held_songs = demo.as_ref().filter(|d| d.0 == id).map(|d| d.1.clone());
                         let drop = res.dnd_hover_payload::<Ids>().is_some() || held_songs.is_some();
                         let hover = res.hovered() && held.is_none();
+                        let light = ui::feedback(&res, hover);
                         if drop {
                             p.rect(row, 0, hi.ink(0.14), (1., hi.ink(0.6)), StrokeKind::Inside);
                         } else if on {
                             fade_right(&p, row, hi.ink(0.12));
                             p.vline(row.left() + 1., row.y_range().shrink(9.), (2., hi.ink(1.)));
-                        } else if hover {
-                            p.rect_filled(row, 0, Color32::from_white_alpha(9));
+                        } else if light > 0. {
+                            p.rect_filled(row, 0, crate::theme::white(0.045 * light));
                         }
                         let mut p = p;
                         if lifted {
@@ -510,12 +511,12 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
                             &name,
                             "UI",
                             13.,
-                            if drop || hover {
+                            if drop {
                                 pal().text
                             } else if on {
                                 hi.ink(1.)
                             } else {
-                                pal().muted
+                                pal().muted.lerp_to_gamma(pal().text, light)
                             },
                         );
                         ui::label(

@@ -307,9 +307,13 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
     let time = ctx.time();
     let (mut recent, mut drag, position) = {
         let mut s = STATE.lock().unwrap();
+        if !ui::library_motion::Motion::current(&ctx).enabled() {
+            s.slide.open = v.views.queue;
+            s.slide.from = f32::from(v.views.queue);
+        }
         let position = s.slide.update(v.views.queue, time);
         if s.slide.moving() {
-            ctx.request_repaint();
+            ui::next_frame(&ctx);
         } else if !v.views.queue {
             s.drag = None;
             return;

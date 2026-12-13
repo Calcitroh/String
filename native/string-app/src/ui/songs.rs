@@ -336,12 +336,17 @@ pub fn show(
     }
     let today = (extra && columns != Columns::Popular).then(|| chrono::Local::now().date_naive());
     let reveal = selection.reveal.take();
+    // Keep one entrance per table. Scrolling and sorting don't restart individual rows.
+    let wave = library_motion::Motion::current(ui.ctx())
+        .wave(ui.ctx(), ui.scope_id().with("tracks entrance"));
     let mut paint_rows = |ui: &mut Ui, range: std::ops::Range<usize>| {
-        for i in range {
+        let opacity = ui.opacity();
+        for (visible, i) in range.enumerate() {
             let Some(song) = models.by_id.get(&ids[i]) else {
                 continue;
             };
             let (r, response) = ui.allocate_exact_size(vec2(w, ROW), Sense::click_and_drag());
+            ui.set_opacity(opacity * (0.55 + 0.45 * wave.at(visible, 12)));
             let p = ui.painter();
             let active = now == Some(song.id.as_str());
             let selected = selection.indices.contains(&i);
@@ -353,7 +358,9 @@ pub fn show(
                     format!("{} · {}", song.title, song.artist_name()),
                 )
             });
-            if selected || response.hovered() || active {
+            let over = ui.rect_contains_pointer(r);
+            let light = feedback(&response, over);
+            if selected || light > 0. || active {
                 p.rect_filled(
                     r,
                     0,
@@ -362,7 +369,7 @@ pub fn show(
                     } else if active {
                         0.06
                     } else {
-                        0.035
+                        0.045 * light
                     }),
                 );
             }
@@ -372,7 +379,6 @@ pub fn show(
             let line =
                 |a: usize, b: usize| area(r.left() + cols[a], r.top(), cols[b] - cols[a] - 6., ROW);
             let num = area(r.left() + 10., r.top(), 44., ROW);
-            let over = ui.rect_contains_pointer(r);
             if over {
                 let res = hit(ui, num, ("play row", i), "Play or pause song");
                 glyph::draw(
@@ -522,6 +528,7 @@ pub fn show(
                 action = Some(Action::Menu(i, at));
             }
         }
+        ui.set_opacity(opacity);
     };
     if columns == Columns::Added {
         let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);

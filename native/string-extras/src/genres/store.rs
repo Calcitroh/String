@@ -1,6 +1,8 @@
-//! `genres.json` in the data folder: what Last.fm said about each song and artist, so each is asked once. A song or
-//! artist it had nothing for is asked again after 30 days; a lookup that failed is never written here.
+//! `genres.json` in the data folder: cached online genres (MusicBrainz, Discogs, Last.fm)
+//! plus optional catalog IDs (MusicBrainz recording/artist MBIDs) so each
+//! song and artist is asked once. A song or artist nothing was found for is asked again after 30 days.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, fs, io, path::Path};
 
@@ -16,10 +18,20 @@ pub struct Entry {
     pub none: bool,
 }
 
+/// Optional external catalog IDs saved alongside genres so Discover New can reuse them without re-querying.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogIds {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mb_recording: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mb_artist: Option<String>,
+}
+
 #[derive(Default)]
 pub struct GenreStore {
     songs: HashMap<String, Entry>,
     artists: HashMap<String, Entry>,
+    ids: HashMap<String, CatalogIds>,
     revision: u64,
 }
 
@@ -30,7 +42,7 @@ fn song_key(artist: &str, title: &str) -> String {
     format!("{}\n{}", norm(artist), norm(title))
 }
 
-/// Whether to ask Last.fm (again): never asked, or asked, found nothing, and 30 days have passed.
+/// Whether to ask online sources (again): never asked, or asked, found nothing, and 30 days have passed.
 pub fn due(entry: Option<&Entry>, now_ms: i64) -> bool {
     entry.is_none_or(|e| e.none && now_ms - e.at > AGAIN_AFTER_MS)
 }
@@ -60,6 +72,11 @@ impl GenreStore {
         for (k, v) in json["artists"].as_object().into_iter().flatten() {
             out.artists.insert(k.clone(), read(v));
         }
+        for (k, v) in json["ids"].as_object().into_iter().flatten() {
+            if let Ok(cid) = serde_json::from_value::<CatalogIds>(v.clone()) {
+                out.ids.insert(k.clone(), cid);
+            }
+        }
         out
     }
 
@@ -69,6 +86,9 @@ impl GenreStore {
     pub fn artist(&self, artist: &str) -> Option<&Entry> {
         self.artists.get(&norm(artist))
     }
+    pub fn catalog_ids(&self, artist: &str, title: &str) -> Option<&CatalogIds> {
+        self.ids.get(&song_key(artist, title))
+    }
     pub fn set_song(&mut self, artist: &str, title: &str, e: Entry) {
         self.songs.insert(song_key(artist, title), e);
         self.revision += 1;
@@ -76,6 +96,19 @@ impl GenreStore {
     pub fn set_artist(&mut self, artist: &str, e: Entry) {
         self.artists.insert(norm(artist), e);
         self.revision += 1;
+    }
+    pub fn set_catalog_ids(&mut self, artist: &str, title: &str, cid: CatalogIds) {
+        if cid.mb_recording.is_some() || cid.mb_artist.is_some() {
+            let key = song_key(artist, title);
+            let slot = self.ids.entry(key).or_default();
+            if cid.mb_recording.is_some() {
+                slot.mb_recording = cid.mb_recording;
+            }
+            if cid.mb_artist.is_some() {
+                slot.mb_artist = cid.mb_artist;
+            }
+            self.revision += 1;
+        }
     }
     /// Goes up with every change, so what's built from the store knows when to build again.
     pub fn revision(&self) -> u64 {
@@ -96,8 +129,23 @@ impl GenreStore {
             }
             Value::Object(map)
         };
-        let text = json!({ "v": 1, "songs": write(&self.songs), "artists": write(&self.artists) })
-            .to_string();
+        let mut root = json!({
+            "v": 1,
+            "songs": write(&self.songs),
+            "artists": write(&self.artists),
+        });
+        if !self.ids.is_empty() {
+            let mut keys: Vec<_> = self.ids.keys().collect();
+            keys.sort();
+            let mut map = Map::new();
+            for k in keys {
+                if let Ok(v) = serde_json::to_value(&self.ids[k]) {
+                    map.insert(k.clone(), v);
+                }
+            }
+            root["ids"] = Value::Object(map);
+        }
+        let text = root.to_string();
         let tmp = data.join(format!("{FILE}.tmp"));
         fs::write(&tmp, text)?;
         fs::rename(&tmp, data.join(FILE))

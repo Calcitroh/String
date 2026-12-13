@@ -70,8 +70,6 @@ pub struct Options {
     pub pipe: Option<String>,
     /// Apple's iTunes search address.
     pub itunes: String,
-    /// Deezer's track search address.
-    pub deezer: String,
     /// At most one update this often: 4.2 s.
     pub min_interval: Duration,
     /// No Discord found: looked for again after 10 s.
@@ -87,7 +85,6 @@ impl Options {
             covers_file: data_dir.join("discord-covers.json"),
             pipe: None,
             itunes: "https://itunes.apple.com/search".into(),
-            deezer: "https://api.deezer.com/search/track".into(),
             min_interval: Duration::from_millis(4200),
             retry_after: Duration::from_secs(10),
             reconnect_after: Duration::from_secs(4),
@@ -96,7 +93,6 @@ impl Options {
             options.pipe = Some(private_pipe_name());
             // Even if a test profile requests online artwork, no external search can start.
             options.itunes = String::new();
-            options.deezer = String::new();
         }
         options
     }
@@ -301,7 +297,7 @@ struct Worker<F> {
 
 impl<F: FnMut(Event)> Worker<F> {
     fn new(o: Options, rx: Receiver<Msg>, wake: Sender<Msg>, on_event: F) -> Worker<F> {
-        let covers = Covers::load(&o.covers_file, &o.itunes, &o.deezer);
+        let covers = Covers::load(&o.covers_file, &o.itunes);
         Worker {
             o,
             rx,
@@ -540,7 +536,6 @@ mod tests {
         assert_eq!(o.covers_file, Path::new(r"C:\data\discord-covers.json"));
         assert_eq!(o.pipe, None);
         assert_eq!(o.itunes, "https://itunes.apple.com/search");
-        assert_eq!(o.deezer, "https://api.deezer.com/search/track");
         assert_eq!(
             (o.retry_after, o.reconnect_after),
             (Duration::from_secs(10), Duration::from_secs(4))

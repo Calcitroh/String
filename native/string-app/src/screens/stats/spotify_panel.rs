@@ -86,7 +86,7 @@ fn body(ui: &mut Ui, v: &mut View<'_>, summary: Option<SpotifySummary>, lit: boo
         if with_link(
             ui,
             "A newer export adds only its new plays: drop it on this page, or",
-            pal().faint,
+            pal().muted,
             " ",
             "choose it",
         ) {
@@ -106,7 +106,7 @@ fn body(ui: &mut Ui, v: &mut View<'_>, summary: Option<SpotifySummary>, lit: boo
     }
     ui.add_space(10.);
     if ui
-        .link(mono("Or choose the unzipped folder", 11.).color(pal().faint))
+        .link(mono("Or choose the unzipped folder", 11.).color(pal().muted))
         .clicked()
     {
         v.platform.picker = Some(LibraryPicker::SpotifyFolder);
@@ -139,8 +139,8 @@ fn with_link(ui: &mut Ui, text: &str, color: Color32, gap: &str, link: &str) -> 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.;
         ui.label(mono(text, 11.5).color(color));
-        ui.label(mono(gap, 11.5).color(pal().faint));
-        ui.link(mono(link, 11.5).color(pal().muted)).clicked()
+        ui.label(mono(gap, 11.5).color(pal().muted));
+        ui.link(mono(link, 11.5).color(pal().secondary)).clicked()
     })
     .inner
 }

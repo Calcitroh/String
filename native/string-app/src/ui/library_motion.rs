@@ -8,6 +8,7 @@ struct Page {
     route: Route,
     entered: Option<f64>,
     animate: bool,
+    checked: f64,
 }
 #[derive(Clone, Default)]
 struct Loaded {
@@ -55,7 +56,45 @@ impl<const N: usize> Hover<N> {
         })
     }
 }
+#[derive(Clone, Copy)]
+struct Marker {
+    start: f64,
+    from: egui::Vec2,
+    target: egui::Vec2,
+}
+impl Marker {
+    fn position(self, now: f64) -> egui::Vec2 {
+        let t = ((now - self.start) / 0.24).clamp(0., 1.) as f32;
+        self.from + (self.target - self.from) * glide(t)
+    }
+}
+
 impl Motion {
+    /// Coordinates relative to the control so scrolling never drags the indicator behind it.
+    pub fn marker(self, ctx: &Context, id: Id, target: egui::Vec2) -> egui::Vec2 {
+        if !self.enabled {
+            return target;
+        }
+        let marker = ctx.memory_mut(|m| {
+            let cache = m.caches.cache::<FramePublisher<Id, Marker>>();
+            let marker = match cache.get(&id).copied() {
+                Some(old) if old.target == target => old,
+                old => Marker {
+                    start: self.now,
+                    from: old.map_or(target, |m| m.position(self.now)),
+                    target,
+                },
+            };
+            cache.set(id, marker);
+            marker
+        });
+        if marker.from == target || self.now - marker.start >= 0.24 {
+            return target;
+        }
+        super::next_frame(ctx);
+        marker.position(self.now)
+    }
+
     pub fn for_page(ctx: &Context, route: &Route) -> Self {
         let now = ctx.time();
         ctx.data_mut(|d| {
@@ -63,11 +102,16 @@ impl Motion {
                 route: route.clone(),
                 entered: None,
                 animate: animations_enabled(),
+                checked: now,
             });
+            // Notice a change to the Windows preference even if this page stays open.
+            if &page.route != route || now - page.checked >= 1. {
+                page.animate = animations_enabled();
+                page.checked = now;
+            }
             if &page.route != route {
                 page.route = route.clone();
                 page.entered = Some(now);
-                page.animate = animations_enabled();
             }
             Self {
                 enabled: page.animate,
@@ -75,6 +119,33 @@ impl Motion {
                 entered: page.entered,
             }
         })
+    }
+
+    pub fn begin_frame(ctx: &Context, route: &Route) {
+        let motion = Self::for_page(ctx, route);
+        ctx.data_mut(|d| d.insert_temp(Id::unique("frame motion"), motion));
+    }
+
+    pub fn current(ctx: &Context) -> Self {
+        ctx.data(|d| d.get_temp(Id::unique("frame motion")))
+            .unwrap_or(Self {
+                enabled: false,
+                now: 0.,
+                entered: None,
+            })
+    }
+
+    pub fn enabled(self) -> bool {
+        self.enabled
+    }
+
+    /// One clock for a whole group. A long list never makes the last visible item wait longer.
+    pub fn wave(self, ctx: &Context, key: Id) -> Wave {
+        let age = self.age(ctx, key);
+        if age < Wave::END {
+            super::next_frame(ctx);
+        }
+        Wave(age as f32)
     }
 
     pub fn page_progress(self, ctx: &Context) -> f32 {
@@ -199,7 +270,7 @@ impl Motion {
             moving.then_some(state)
         });
         if let Some(state) = transition {
-            ctx.request_repaint();
+            super::next_frame(ctx);
             state.sample(self.now, timings)
         } else {
             settled
@@ -213,8 +284,31 @@ impl Motion {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(-elapsed));
             return 0.;
         }
-        ctx.request_repaint();
+        super::next_frame(ctx);
         curve((elapsed / duration) as f32)
+    }
+}
+
+/// A reversible wash of light, independent of the button's hit box and click state.
+pub fn feedback(response: &egui::Response, hot: bool) -> f32 {
+    let ctx = &response.ctx;
+    Motion::current(ctx).transition(ctx, response.id.with("light"), hot, false, &[(0.15, ease)])[0]
+}
+
+#[derive(Clone, Copy)]
+pub struct Wave(f32);
+impl Wave {
+    const END: f64 = 0.44;
+
+    /// Short left-to-right (or top-to-bottom) lead, followed by a gentle landing.
+    pub fn at(self, index: usize, count: usize) -> f32 {
+        if self.0 >= Self::END as f32 {
+            return 1.;
+        }
+        let last = count.saturating_sub(1).max(1);
+        let offset = 0.1 * index.min(last) as f32 / last as f32;
+        let t = ((self.0 - offset) / 0.34).clamp(0., 1.);
+        1. - (1. - t).powi(3) * (1. + 2. * t)
     }
 }
 
@@ -248,6 +342,97 @@ fn spring(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chart_staggers_but_never_extends_its_deadline() {
+        for count in [1, 4, 7, 24, 36, 500] {
+            let last = count - 1;
+            assert_eq!(Wave(0.).at(0, count), 0.);
+            if count > 1 {
+                assert!(Wave(0.15).at(0, count) > Wave(0.15).at(last, count));
+            }
+            let mut previous = 0.;
+            for ms in 0..=440 {
+                let current = Wave(ms as f32 / 1000.).at(last, count);
+                assert!((previous..=1.).contains(&current));
+                previous = current;
+            }
+            assert_eq!(previous, 1.);
+        }
+    }
+
+    #[test]
+    fn period_changes_restart_only_the_chart_and_leave_no_idle_frames() {
+        let ctx = Context::default();
+        let frame = |time, key, enabled| {
+            let mut values = [0.; 2];
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    let motion = Motion {
+                        now: time,
+                        enabled,
+                        entered: None,
+                    };
+                    values = [
+                        motion.wave(ui.ctx(), Id::unique("totals")).at(3, 4),
+                        motion.wave(ui.ctx(), Id::unique(("chart", key))).at(6, 7),
+                    ];
+                },
+            );
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            out.drop_without_applying_deltas();
+            (values, delay)
+        };
+        assert_eq!(frame(0., "day", true).0, [0., 0.]);
+        assert_eq!(frame(0.5, "day", true).0, [1., 1.]);
+        assert_eq!(frame(0.6, "week", true).0, [1., 0.]);
+        assert_eq!(frame(0.7, "day", true).0, [1., 0.]);
+        for time in [1.2, 1.3, 1.4] {
+            assert_eq!(frame(time, "day", true).0, [1., 1.]);
+        }
+        assert_eq!(frame(1.5, "day", true).1, std::time::Duration::MAX);
+        assert_eq!(
+            frame(1.6, "year", false),
+            ([1., 1.], std::time::Duration::MAX)
+        );
+    }
+
+    #[test]
+    fn marker_reverses_without_jumping_or_replaying_on_entry() {
+        let ctx = Context::default();
+        let frame = |now, x, enabled| {
+            let mut result = 0.;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(now),
+                    ..Default::default()
+                },
+                |ui| {
+                    let motion = Motion {
+                        now,
+                        enabled,
+                        entered: None,
+                    };
+                    result = motion
+                        .marker(ui.ctx(), Id::unique("test marker"), egui::vec2(x, 20.))
+                        .x;
+                },
+            );
+            out.drop_without_applying_deltas();
+            result
+        };
+        assert_eq!(frame(0., 30., true), 30.);
+        assert_eq!(frame(1., 100., true), 30.);
+        let halfway = frame(1.08, 100., true);
+        assert!((30.0..100.).contains(&halfway));
+        assert_eq!(frame(1.08, 10., true), halfway);
+        assert_eq!(frame(1.4, 10., true), 10.);
+        assert_eq!(frame(1.41, 60., false), 60.);
+    }
+
     #[test]
     fn stagger_and_late_texture_finish_without_an_idle_repaint() {
         let ctx = Context::default();

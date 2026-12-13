@@ -42,7 +42,7 @@ async function main() {
   const data = path.join(run, 'profile'), out = path.join(run, 'out');
   fs.mkdirSync(data);
   execFileSync(process.execPath, [path.join(__dirname, 'fake-navidrome.js'), path.join(data, 'navidrome.db'), media], {windowsHide: true});
-  fs.writeFileSync(path.join(data, 'state.json'), JSON.stringify({v: 1, files}));
+  fs.writeFileSync(path.join(data, 'state.json'), JSON.stringify({v: 1, files, playlists: [{id: "night", name: "Night drive", items: files.slice(1).map(f => ({id: f.toLowerCase(), at: Date.now()}))}]}));
   const lyrics = await fake('fake-lrclib.js');
   const ollama = await fake('fake-ollama.js');
   const app = spawn(exe, ['--smoke-test', '--data', data, '--out', out], {
@@ -71,7 +71,7 @@ async function main() {
     '[EN] Low tide line one', '[EN] Low tide line two', '[EN] Third line at five',
     '[EN] Fourth line at eight', '[EN] Last line at twelve'
   ]);
-  for (const name of ['15-lyrics-synced', '15b-lyrics-plain', '16-lyrics-ask', '17-lyrics-online', '17b-translation-models', '17c-translation-away', '18-lyrics-translated', '20-stats-today', '21-stats-week', '22-stats-table', '30-stats-phone']) {
+  for (const name of ['15-lyrics-synced', '15b-lyrics-plain', '16-lyrics-ask', '17-lyrics-online', '17b-translation-models', '17c-translation-away', '18-lyrics-translated', '20-stats-today', '21-stats-week', '22-stats-table', '30-stats-phone', 'discover-save', 'saved-for-later']) {
     assert(results.checks.includes(name), name);
     assert(fs.statSync(path.join(out, name + '.png')).size > 0, name);
   }

@@ -26,3 +26,10 @@ ureq = { version = "3", features = ["json"] }
 thiserror = "2"
 chrono = "0.4"
 tempfile = "3"
+symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "mp3", "flac", "aac", "alac", "isomp4", "mkv", "ogg", "vorbis", "pcm", "wav"] }
+symphonia-opus = "0.1.3"
+realfft = "3.5.1"
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "std", "api-22"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_System_Threading"] }

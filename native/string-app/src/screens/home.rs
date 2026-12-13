@@ -15,6 +15,11 @@ use serde_json::json;
 use std::cmp::Reverse;
 
 pub fn show(ui: &mut Ui, v: &mut View<'_>) {
+    if v.s.models.songs.is_empty() && !v.platform.suggestions.saved.items().is_empty() {
+        egui::ScrollArea::vertical().max_height(ui.available_height()*0.45).show(ui, |ui| {
+            super::saved::home(ui, v);
+        });
+    }
     if empty(ui, v) {
         return;
     }
@@ -58,6 +63,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             ),
         );
         ui.add_space(14.);
+        super::saved::home(ui, v);
         recap_card(ui, v);
         let shuffle = Card {
             target: Target::Shuffle,
