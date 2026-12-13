@@ -3,7 +3,10 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{BufWriter, Read, Write},
-    os::windows::process::CommandExt,
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -38,7 +41,71 @@ pub fn write_mix(path: &Path, controls: &Controls) -> Result<()> {
     tmp.persist(path)?;
     Ok(())
 }
+// Windows closes this exclusive marker even when the player is terminated.
+// The marker is created before any output, so a concurrent sweep cannot
+// mistake a starting job for an abandoned one.
+const JOB: &str = "string-job-";
+const MARKER: &str = ".string-4-work";
+struct Scratch {
+    // Fields drop in declaration order. Release the handle before the directory.
+    _owner: File,
+    dir: tempfile::TempDir,
+}
+impl Scratch {
+    fn new(parent: &Path) -> Result<Self> {
+        let dir = tempfile::Builder::new().prefix(JOB).tempdir_in(parent)?;
+        let owner = File::options()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(dir.path().join(MARKER))?;
+        Ok(Self { _owner: owner, dir })
+    }
+}
+
+fn sweep(parent: &Path) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(JOB) {
+            continue;
+        }
+        let dir = entry.path();
+        // Never follow a junction or symlink, or recursively delete a folder.
+        if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && m.file_attributes() & 0x400 == 0)
+        {
+            continue;
+        }
+        let marker = dir.join(MARKER);
+        if !fs::symlink_metadata(&marker)
+            .is_ok_and(|m| m.is_file() && m.len() == 0 && m.file_attributes() & 0x400 == 0)
+        {
+            continue;
+        }
+        let Ok(claim) = File::options().read(true).share_mode(0).open(&marker) else {
+            continue;
+        };
+        let mut done = true;
+        for part in ["split.tmp", "progress", "worker.log", "mix.tmp"] {
+            if let Err(e) = fs::remove_file(dir.join(part))
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                done = false;
+            }
+        }
+        drop(claim);
+        if done && fs::remove_file(marker).is_ok() {
+            let _ = fs::remove_dir(dir);
+        }
+    }
+}
+
+#[cfg(test)]
 fn read(path: &Path) -> Result<Arc<Audio>> {
+    read_audio(path, &Progress::default())
+}
+fn read_audio(path: &Path, progress: &Progress) -> Result<Arc<Audio>> {
     let mut f = File::open(path)?;
     let n = f.metadata()?.len();
     if n <= 40 || (n - 40) % FRAME != 0 || (n - 40) / FRAME > 12 * 60 * RATE as u64 {
@@ -51,10 +118,17 @@ fn read(path: &Path) -> Result<Arc<Audio>> {
     }
     let mut frames = vec![[0i16; 12]; ((n - 40) / FRAME) as usize];
     let bytes = bytemuck::cast_slice_mut(&mut frames);
-    f.read_exact(bytes)?;
+    let mut digest = Sha256::new();
+    for chunk in bytes.chunks_mut(1024 * 1024) {
+        if progress.cancel.load(Ordering::Relaxed) {
+            return Err("Separation canceled".into());
+        }
+        f.read_exact(chunk)?;
+        digest.update(&*chunk);
+    }
     let mut checksum = [0u8; 32];
     f.read_exact(&mut checksum)?;
-    if Sha256::digest(&*bytes)[..] != checksum {
+    if digest.finalize()[..] != checksum {
         return Err("Cached audio is damaged".into());
     }
     Ok(Arc::new(frames))
@@ -94,6 +168,8 @@ pub fn load(
     let fingerprint = key(source)?;
     let cache = folder.join("cache");
     fs::create_dir_all(&cache)?;
+    sweep(&cache);
+    sweep(&folder.join("Exports"));
     let target = cache.join(format!("{fingerprint}.s6"));
     let settings = folder.join(format!("{fingerprint}.json"));
     let controls = fs::metadata(&settings)
@@ -110,7 +186,7 @@ pub fn load(
             controls: controls.clone(),
         })
     };
-    if let Ok(frames) = read(&target) {
+    if let Ok(frames) = read_audio(&target, progress) {
         if cancelled() {
             return Ok(None);
         }
@@ -130,10 +206,8 @@ pub fn load(
     if !worker.is_file() {
         return Err("The local Isolator engine is missing.".into());
     }
-    let working = tempfile::Builder::new()
-        .prefix("building-")
-        .tempdir_in(&cache)?;
-    let work = working.path();
+    let working = Scratch::new(&cache)?;
+    let work = working.dir.path();
     let log = work.join("worker.log");
     let mut child = Command::new(worker)
         .arg(source)
@@ -186,7 +260,7 @@ pub fn load(
     if cancelled() {
         return Ok(None);
     }
-    let frames = read(&split)?;
+    let frames = read_audio(&split, progress)?;
     if cancelled() {
         return Ok(None);
     }
@@ -221,7 +295,12 @@ pub fn export(
         .filter(|c| !c.is_control() && !r#"<>:"/\|?*"#.contains(*c))
         .take(70)
         .collect();
-    let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
+    sweep(&dir);
+    let working = Scratch::new(&dir)?;
+    let mut temp = tempfile::Builder::new()
+        .prefix("mix.tmp")
+        .rand_bytes(0)
+        .tempfile_in(working.dir.path())?;
     let n = frames.len();
     let mut dsp = Processor::new(Binding {
         key: 0,
@@ -283,6 +362,40 @@ pub fn export(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interrupted_jobs_are_cleaned_without_touching_live_or_finished_files() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["Exports", "cache"] {
+            let parent = root.path().join(name);
+            fs::create_dir(&parent).unwrap();
+            let live = Scratch::new(&parent).unwrap();
+            let abandoned = Scratch::new(&parent).unwrap();
+            let old = abandoned.dir.keep();
+            let other = parent.join("string-job-unmarked");
+            fs::create_dir(&other).unwrap();
+            for dir in [live.dir.path(), &old, &other] {
+                for part in ["split.tmp", "mix.tmp", "progress", "worker.log"] {
+                    fs::write(dir.join(part), b"partial").unwrap();
+                }
+            }
+            let kept = parent.join("finished.wav");
+            fs::write(&kept, b"final").unwrap();
+            sweep(&parent);
+            assert!(old.join("mix.tmp").exists());
+            drop(abandoned._owner);
+            sweep(&parent);
+            assert!(!old.exists());
+            assert!(live.dir.path().join("split.tmp").is_file());
+            assert!(other.join("mix.tmp").is_file());
+            assert_eq!(fs::read(&kept).unwrap(), b"final");
+            let mixed = Scratch::new(&parent).unwrap();
+            let dir = mixed.dir.keep();
+            fs::write(dir.join("unrelated"), b"untouched").unwrap();
+            drop(mixed._owner);
+            sweep(&parent);
+            assert_eq!(fs::read(dir.join("unrelated")).unwrap(), b"untouched");
+        }
+    }
     #[test]
     fn audit42_cancelled_cache_hit_cannot_apply_audio() {
         let dir = tempfile::tempdir().unwrap();
