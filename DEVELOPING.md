@@ -318,7 +318,10 @@ at a time.
   leaves out catch-all words like "Music" or "People & Blogs", piles of more than four keywords, and merges spellings),
   then optional online lookups and local sound analysis. The genre worker in `integration/genre_lookup.rs` checks
   Discogs when a token is set, MusicBrainz when enabled, and Last.fm when enabled with a key. State backups
-  clear both `set.lfmKey` and `set.discogsToken`. Results live in the local profile.
+  clear both `set.lfmKey` and `set.discogsToken`. Results live in the local profile. Sound analysis downloads its
+  model, the model's labels and Microsoft's ONNX Runtime only when asked, each pinned by size and SHA-256
+  (`string-extras/src/audio_brain/model.rs`): a download that isn't exactly that file is thrown away before it
+  replaces anything, and a saved file that no longer matches is deleted instead of loaded.
 - **Playlist suggestions** use local files for playback. Discover New requires `discoverOnline`. A worker looks up
   recording IDs with MusicBrainz and related recordings with ListenBrainz. Last.fm can supplement those results
   if its genre setting and key are present. Genre and discovery lookups share the MusicBrainz rate limit.

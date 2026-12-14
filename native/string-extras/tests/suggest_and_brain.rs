@@ -339,11 +339,56 @@ fn musicbrainz_and_discogs_clients_parse_curated_genres() {
 #[ignore = "downloads 18 MB Essentia model + onnxruntime.dll to verify end-to-end ort inference"]
 fn live_verify_discogs_effnet_onnx_loads_and_runs_in_ort() {
     use std::sync::atomic::AtomicBool;
-    use string_extras::audio_brain::model::{AudioBrainModel, download};
+    use string_extras::audio_brain::model::download;
     let dir = tempfile::tempdir().unwrap();
     let cancel = AtomicBool::new(false);
     download(dir.path(), &cancel, |_| {}).expect("download effnet model");
-    let mut model = AudioBrainModel::load(dir.path()).expect("load effnet onnx in ort");
+    load_and_run_effnet(dir.path());
+}
+
+/// The same with the three pinned files from a server of your own, e.g. `python -m http.server` in a folder holding
+/// them, so the check costs no download: set `STRING_AUDIO_MODELS_URL` to its address (no trailing slash).
+#[test]
+#[ignore = "needs STRING_AUDIO_MODELS_URL: a local server holding the model, its JSON and the runtime zip"]
+fn pinned_models_from_a_local_server_load_and_run() {
+    use std::sync::atomic::AtomicBool;
+    use string_extras::audio_brain::model::download_from;
+    let base = std::env::var("STRING_AUDIO_MODELS_URL").expect("STRING_AUDIO_MODELS_URL");
+    let dir = tempfile::tempdir().unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut seen = 0u64;
+    download_from(
+        dir.path(),
+        &format!("{base}/discogs-effnet-bsdynamic-1.onnx"),
+        &format!("{base}/discogs-effnet-bsdynamic-1.json"),
+        &format!("{base}/onnxruntime-win-x64-1.22.0.zip"),
+        &cancel,
+        &mut |p| seen = seen.max(p.bytes_done),
+    )
+    .expect("download the pinned files");
+    assert!(seen > 0, "progress was told");
+    let models = dir.path().join("models");
+    let mut left: Vec<_> = std::fs::read_dir(&models)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            "discogs-effnet-bsdynamic-1.json",
+            "discogs-effnet-bsdynamic-1.onnx",
+            "onnxruntime.dll"
+        ],
+        "no zip or .part left behind"
+    );
+    load_and_run_effnet(dir.path());
+}
+
+fn load_and_run_effnet(data: &std::path::Path) {
+    use string_extras::audio_brain::model::AudioBrainModel;
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = AudioBrainModel::load(data).expect("load effnet onnx in ort");
     // Write a tiny valid 4-second WAV file (440 Hz tone) to verify end-to-end decode + mel + inference.
     let wav_path = dir.path().join("tone.wav");
     let sr: u32 = 16_000;

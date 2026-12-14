@@ -39,7 +39,7 @@ use string_audio::Player;
 /* ---------- hooks other parts fill in ---------- */
 
 /// Work the menus hand to other parts of the app. An entry whose hook is empty is left out,
-/// except Show in Explorer, which falls back to opening Explorer itself.
+/// except Show in Explorer, which falls back to asking Windows' shell directly.
 pub struct Hooks {
     /// Open the Edit info dialog for this song id.
     pub edit_info: Option<fn(&mut View<'_>, &str)>,
@@ -778,12 +778,8 @@ fn reveal(ctx: &Context, v: &View<'_>, path: PathBuf) {
         if let Some(show) = hook {
             return show(files, &path);
         }
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("explorer.exe")
-            .raw_arg(format!("/select,\"{}\"", path.display()))
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| std::io::Error::other(format!("Explorer did not open: {e}")))
+        // Windows' own way to open a folder with a file selected: no command line to quote.
+        string_platform::files::reveal(&path)
     });
 }
 

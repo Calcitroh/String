@@ -51,7 +51,7 @@ String works completely offline and never uploads your music files or full liste
 - **Discord covers** *(opt-in)*: looks up song + artist on iTunes, or uploads the current cover to your own cover server if configured.
 - **Genres** *(opt-in)* — MusicBrainz, Discogs (with your token), and Last.fm (with your key) can look up track and artist information.
 - **Discover New** *(opt-in)* — sends titles and artists to MusicBrainz, recording IDs to ListenBrainz, and titles and artists to Last.fm if Last.fm genres are enabled. Selecting a search in Links opens the artist and title on the chosen site.
-- **Sound analysis** *(optional)* — downloads the Essentia Discogs-EffNet model and Microsoft ONNX Runtime on request. Analysis runs on your PC.
+- **Sound analysis** *(optional)* — downloads the Essentia Discogs-EffNet model and Microsoft ONNX Runtime on request, each checked against a pinned size and SHA-256 before it's kept or loaded. Analysis runs on your PC.
 - **Online profiles** *(opt-in)*: if you create an account, syncs only your profile, approved avatar, and rounded summary stats (never your library or individual plays).
 
 Everything else stays on your PC in `%LOCALAPPDATA%\String`, with daily backups in `Documents\String Backup`.
