@@ -185,12 +185,20 @@ impl Uploaded {
     }
 }
 
-/// A copy left behind by a failed write would keep the upload key on disk after it was replaced or removed.
+/// A copy left behind by a failed write would keep the upload key on disk after it was replaced or removed, so the
+/// temporary file has one fixed name (the next save takes it over) and goes when a write fails. Its text reaches the
+/// disk before it takes the old file's place, so a power cut can't leave an empty file.
 fn write_atomic(data: &Path, name: &str, text: &str) -> io::Result<()> {
     let tmp = data.join(format!("{name}.tmp"));
-    let written = fs::write(&tmp, text).and_then(|()| fs::rename(&tmp, data.join(name)));
+    let written = write_synced(&tmp, text).and_then(|()| fs::rename(&tmp, data.join(name)));
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     written
+}
+
+fn write_synced(path: &Path, text: &str) -> io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    io::Write::write_all(&mut file, text.as_bytes())?;
+    file.sync_all()
 }
