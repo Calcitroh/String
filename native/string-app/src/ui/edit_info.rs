@@ -65,7 +65,7 @@ pub fn open(v: &View<'_>, id: &str) {
         id: id.into(),
         info: saved_info(&v.s.state, id),
         own,
-        folder: Path::new(&t.path)
+        folder: Path::new(&*t.path)
             .parent()
             .map(Path::to_owned)
             .unwrap_or_default(),
@@ -127,11 +127,17 @@ pub fn show(ctx: &Context, v: &mut View<'_>) {
         return;
     };
     let tint = v.tint;
-    let cover = Arc::new(CoverSource {
-        file: form.info.art.clone(),
-        ..(*song.cover).clone()
+    let preview = (song.cover.file() != form.info.art).then(|| {
+        Arc::new(CoverSource {
+            details: CoverSource::details(&form.info.art, song.cover.offset()),
+            ..(*song.cover).clone()
+        })
     });
-    let art = v.covers.get(&cover, Size::Small, v.mono.then_some(tint));
+    let art = v.covers.get(
+        preview.as_ref().unwrap_or(&song.cover),
+        Size::Small,
+        v.mono.then_some(tint),
+    );
     let pickers = services::get().pickers();
     let (mut save, mut close) = (false, false);
     // The key press that opened the dialog must not also save it.

@@ -2,6 +2,7 @@
 use crate::{model::norm, playback::Session};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
@@ -17,9 +18,28 @@ pub struct Bookmark {
     pub link: String,
 }
 
+fn punctuation(s: &str) -> Cow<'_, str> {
+    if s.is_ascii() || !s.contains(['‘', '’', '–', '—']) {
+        return Cow::Borrowed(s);
+    }
+    let mut text = String::with_capacity(s.len());
+    text.extend(s.chars().map(|c| match c {
+        '‘' | '’' => '\'',
+        '–' | '—' => '-',
+        c => c,
+    }));
+    Cow::Owned(text)
+}
+
 fn key(artist: &str, title: &str) -> (String, String) {
     // Keep the version credit (live, remix, acoustic, etc.) and the full artist credit.
-    let clean = |s: &str| norm(s).replace(['‘', '’'], "'").replace(['–', '—'], "-");
+    let clean = |s: &str| {
+        let normalized = norm(s);
+        match punctuation(&normalized) {
+            Cow::Borrowed(_) => normalized,
+            Cow::Owned(clean) => clean,
+        }
+    };
     (clean(artist), clean(title))
 }
 
@@ -123,31 +143,43 @@ impl Saved {
     }
 
     pub fn refresh(&mut self, s: &Session) {
-        if self.matched_at == Some(s.generation) || self.items.is_empty() {
+        // The first matching recording in Songs wins. Likes, playlists
+        // and the Albums sort do not change that order.
+        let revision = s.models.song_order_revision;
+        if self.matched_at == Some(revision) || self.items.is_empty() {
             return;
         }
         let mut wanted: HashMap<_, Vec<usize>> = HashMap::new();
-        for (i, b) in self.items.iter().enumerate() {
-            wanted.entry(key(&b.artist, &b.title)).or_default().push(i);
+        for (i, (artist, title)) in self.keys.iter().enumerate() {
+            wanted
+                .entry((artist.as_str(), title.as_str()))
+                .or_default()
+                .push(i);
         }
-        self.matches = vec![None; self.items.len()];
-        for id in s.models.songs.iter() {
-            let Some(track) = s.models.by_id.get(id) else {
-                continue;
-            };
+        self.matches.clear();
+        self.matches.resize(self.items.len(), None);
+        let mut remaining = self.items.len();
+        for track in s.models.ordered_songs() {
             if track.artist.trim().is_empty() || track.title.trim().is_empty() {
                 continue;
             }
-            let Some(indices) = wanted.get(&key(&track.artist, &track.title)) else {
+            let artist = punctuation(&track.artist_key);
+            let title = track.normalized_title();
+            let title = punctuation(&title);
+            let Some(indices) = wanted.get(&(artist.as_ref(), title.as_ref())) else {
                 continue;
             };
             for &i in indices {
                 if self.matches[i].is_none() && close(self.items[i].duration, track.duration) {
-                    self.matches[i] = Some(id.clone());
+                    self.matches[i] = Some(track.id.to_string());
+                    remaining -= 1;
                 }
             }
+            if remaining == 0 {
+                break;
+            }
         }
-        self.matched_at = Some(s.generation);
+        self.matched_at = Some(revision);
     }
 }
 
@@ -167,6 +199,72 @@ mod tests {
             reason: "example".into(),
         }
     }
+    #[test]
+    fn acquired_tracks_follow_sort_order_and_full_credit_normalization() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Saved::load(dir.path());
+        let names = [
+            ("Ｓignal", "Night’s End", 180),
+            ("Signal", "NIGHT'S END", 220),
+            ("Signal", "Night‘s End (Live)", 181),
+            ("ELÁN—Σ", "A – B", 98),
+            ("漢字", "語", 110),
+            ("ΣΣ", "ΟΔΟΣ", 160),
+            ("", "Unknown", 90),
+        ];
+        saved
+            .commit(
+                names
+                    .into_iter()
+                    .map(|(a, t, d)| Bookmark {
+                        artist: a.into(),
+                        title: t.into(),
+                        duration: d,
+                        album: String::new(),
+                        link: String::new(),
+                    })
+                    .collect(),
+            )
+            .unwrap();
+        let lib = serde_json::from_value(json!({"v":1,"tracks":[
+            {"path":"1.flac","artist":"Signal","title":"Night's End","duration":179},
+            {"path":"2.flac","artist":"Signal","title":"Night's End","duration":183},
+            {"path":"3.flac","artist":"Signal","title":"Night’s End","duration":220},
+            {"path":"4.flac","artist":"Signal","title":"Night’s End (Live)","duration":181},
+            {"path":"5.flac","artist":"Elan-Σ","title":"A - B","duration":98},
+            {"path":"6.flac","artist":"漢字","title":"語","duration":110},
+            {"path":"7.flac","artist":"ΣΣ","title":"ΟΔΟΣ","duration":160},
+            {"path":"8.flac","artist":" ","title":"Unknown","duration":90}
+        ]}))
+        .unwrap();
+        let mut s = Session::new(Default::default(), Default::default(), lib);
+        let clean = |x: &str| norm(x).replace(['‘', '’'], "'").replace(['–', '—'], "-");
+        for dir in [1, -1, 1] {
+            s.set_field("sort", json!({"key":"duration","dir":dir}));
+            s.models.sort_songs(&s.state);
+            saved.refresh(&s);
+            for (i, (artist, title, secs)) in names.into_iter().enumerate() {
+                let expected = s.models.songs.iter().find(|id| {
+                    let song = &s.models.by_id[*id];
+                    !song.artist.trim().is_empty()
+                        && !song.title.trim().is_empty()
+                        && clean(artist) == clean(&song.artist)
+                        && clean(title) == clean(&song.title)
+                        && close(secs, song.duration)
+                });
+                assert_eq!(saved.matched(i), expected.map(|id| id.as_str()));
+            }
+            assert_eq!(
+                saved.matched(0),
+                Some(if dir == 1 { "1.flac" } else { "2.flac" })
+            );
+            let matched = saved.matched_at;
+            s.toggle_like(&["1.flac"]);
+            saved.refresh(&s);
+            assert_eq!(saved.matched_at, matched);
+        }
+    }
+
     #[test]
     fn bookmarks_survive_restarts_without_audio_or_duplicates() {
         let dir = tempfile::tempdir().unwrap();

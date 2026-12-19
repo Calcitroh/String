@@ -117,7 +117,7 @@ impl Fixture {
             fs::write(&path, recording(b"Same", if i == 0 { 16000 } else { 8000 })).unwrap();
             let m = fs::metadata(&path).unwrap();
             let mut t = Track {
-                path: path.to_str().unwrap().to_owned(),
+                path: path.to_str().unwrap().into(),
                 size: m.len(),
                 mtime: m
                     .modified()
@@ -128,7 +128,7 @@ impl Fixture {
                 ..Track::default()
             };
             t.tags = string_core::tags::read(&path).unwrap().tags;
-            assert_eq!(t.tags.title, "Same");
+            assert_eq!(t.tags.title.as_ref(), "Same");
             library.tracks.push(t);
         }
         let ids: Vec<_> = library.tracks.iter().map(Track::id).collect();
@@ -138,7 +138,7 @@ impl Fixture {
         session.set_field("liked", json!({(ids[1].clone()):2}));
         session.set_field("loops", json!({(ids[1].clone()):{"a":2,"b":7}}));
         session.set_field("plays", json!({(ids[1].clone()):[3,100]}));
-        session.new_playlist("Mix", &ids[0..2]);
+        session.new_playlist("Mix", &[ids[0].as_str().into(), ids[1].as_str().into()]);
         session.listening.add(
             &stats::Track(ids[1].clone(), "Same".into(), "Artist".into()),
             17.,
@@ -172,7 +172,7 @@ impl Fixture {
         let wide = std::ffi::OsString::from_wide(&[0xd800, 46, 119, 97, 118]);
         let path = self._dir.path().join(wide);
         let track = &mut self.session.library.tracks[1];
-        fs::rename(&track.path, &path).unwrap();
+        fs::rename(&*track.path, &path).unwrap();
         let mut scanned = Library::default();
         scanned.scan(&[], std::slice::from_ref(&path));
         track.path = scanned.tracks.pop().unwrap().path;
@@ -258,7 +258,7 @@ fn audit_equal_hidden_counts_replace_the_group_member() {
 fn audit_file_changed_without_scan_cancels_whole_hide() {
     let mut f = Fixture::new();
     let history = f.history();
-    fs::write(&f.session.library.tracks[2].path, b"another recording").unwrap();
+    fs::write(&*f.session.library.tracks[2].path, b"another recording").unwrap();
     f.hide();
     assert_eq!(f.history(), history);
     assert!(!f.page.drop.contains(&f.ids[2]));
@@ -278,7 +278,7 @@ fn confirmation_rechecks_the_kept_file_and_cancels_all_moves() {
     let history = f.history();
     assert_eq!(f.act(Intent::Ask).unwrap().plan.len(), 2);
     // Replace the keeper with the same length and last-write time, as a restore tool can do.
-    let path = &f.session.library.tracks[0].path;
+    let path = &*f.session.library.tracks[0].path;
     let replacement = f._dir.path().join("replacement");
     fs::write(&replacement, recording(b"Else", 16000)).unwrap();
     let modified = fs::metadata(path).unwrap().modified().unwrap();
@@ -297,7 +297,7 @@ fn confirmation_rechecks_the_kept_file_and_cancels_all_moves() {
             .library
             .tracks
             .iter()
-            .all(|t| std::path::Path::new(&t.path).exists())
+            .all(|t| std::path::Path::new(&*t.path).exists())
     );
 }
 
@@ -355,10 +355,10 @@ fn pending_file_checks_discard_a_new_revision() {
 #[test]
 fn mixed_webm_batch_is_refused_before_confirmation_but_can_be_hidden() {
     let mut f = Fixture::new();
-    let old = &f.session.library.tracks[2].path;
+    let old = &*f.session.library.tracks[2].path;
     let path = std::path::Path::new(old).with_extension("WEBM");
     fs::rename(old, &path).unwrap();
-    f.session.library.tracks[2].path = path.to_str().unwrap().to_owned();
+    f.session.library.tracks[2].path = path.to_str().unwrap().into();
     f.session.rebuild();
     f.refresh();
     let history = f.history();
@@ -379,10 +379,10 @@ fn twelve_thousand_songs_reuse_the_completed_look_on_idle_frames() {
     let mut f = Fixture::new();
     for i in 0..11_996 {
         let mut t = Track {
-            path: format!("library/track{i}.mp3"),
+            path: format!("library/track{i}.mp3").into(),
             ..Track::default()
         };
-        t.tags.title = format!("Recording {i}");
+        t.tags.title = format!("Recording {i}").into();
         f.session.library.tracks.push(t);
     }
     f.session.rebuild();
@@ -400,7 +400,7 @@ fn confirmed_batch_moves_only_validated_files_and_guards_the_keeper() {
     let mut f = Fixture::new();
     assert!(f.act(Intent::Ask).is_some());
     let mut checked = f.act(Intent::Recycle).unwrap();
-    let keeper = std::path::Path::new(&f.session.library.tracks[0].path);
+    let keeper = std::path::Path::new(&*f.session.library.tracks[0].path);
     let bin = f._dir.path().join("bin");
     fs::create_dir(&bin).unwrap();
     for index in 0..checked.plan.len() {
@@ -424,7 +424,7 @@ fn confirmed_batch_moves_only_validated_files_and_guards_the_keeper() {
 fn replacement_with_cached_size_and_time_forces_its_tags_to_be_read_again() {
     let mut f = Fixture::new();
     let history = f.history();
-    let path = &f.session.library.tracks[2].path;
+    let path = &*f.session.library.tracks[2].path;
     let stamp = fs::metadata(path).unwrap().modified().unwrap();
     let other = f._dir.path().join("replacement");
     fs::write(&other, recording(b"Else", 8000)).unwrap();
@@ -465,7 +465,7 @@ fn replacement_with_cached_size_and_time_forces_its_tags_to_be_read_again() {
 fn review_replacement_before_look_cannot_inherit_cached_tags() {
     let mut f = Fixture::new();
     let history = f.history();
-    let path = f.session.library.tracks[1].path.clone();
+    let path = f.session.library.tracks[1].path.to_string();
     let modified = fs::metadata(&path).unwrap().modified().unwrap();
     let other = f._dir.path().join("restored.wav");
     fs::write(&other, recording(b"Else", 8000)).unwrap();
@@ -571,7 +571,7 @@ fn check_windows_restore(wide: bool) {
     let source = if wide {
         let original = f.preserved_filename();
         let track = &mut f.session.library.tracks[1];
-        track.path = track.path.to_uppercase();
+        track.path = track.path.to_uppercase().into();
         f.session.rebuild();
         f.page = State::default();
         f.refresh();
@@ -687,14 +687,14 @@ fn review_scan_observing_a_move_preserves_its_history() {
         .library
         .tracks
         .iter()
-        .map(|t| PathBuf::from(&t.path))
+        .map(|t| PathBuf::from(&*t.path))
         .collect();
     assert_eq!(f.session.library.scan(&[], &paths).removed, 2);
     f.session.rebuild();
     f.with_view(|page, v| {
         let mut progress = Progress::default();
         for copy in &checked.plan {
-            let original = originals.iter().find(|t| t.path == copy.path).unwrap();
+            let original = originals.iter().find(|t| *t.path == copy.path).unwrap();
             page.finish_move(copy, original, Ok(()), &mut progress, v);
         }
         assert_eq!(progress.moved, 2);
@@ -763,7 +763,7 @@ fn missing_recycled_row_cannot_authorize_a_changed_keeper() {
 #[test]
 fn scanner_waits_for_the_move_and_discards_its_pre_move_result() {
     let mut f = Fixture::new();
-    let copy = f.session.library.tracks[1].path.clone();
+    let copy = f.session.library.tracks[1].path.to_string();
     f.session.set_field("roots", json!([f._dir.path()]));
     let mut scan = crate::scan::Scanner::default();
     scan.requested = true;
@@ -790,13 +790,19 @@ fn review_drop_resolves_dragged_ids_after_a_scan() {
     let mut f = Fixture::new();
     let list = f.session.new_playlist("Destination", &[]);
     let mut selection = ui::songs::Selection::default();
-    selection.bind(&f.ids[..2].to_vec().into(), None);
+    selection.bind(
+        &f.ids[..2].iter().map(|id| id.as_str().into()).collect(),
+        None,
+    );
     selection.choose(0, false, false);
     selection.choose(1, true, false);
     let payload = selection.ids();
     f.session.library.tracks.remove(1);
     f.session.rebuild();
-    selection.bind(&f.ids[..1].to_vec().into(), None);
+    selection.bind(
+        &f.ids[..1].iter().map(|id| id.as_str().into()).collect(),
+        None,
+    );
     f.with_view(|_, v| {
         v.views.selection = selection;
         ui::side_playlists::drop_songs(v, &list, &payload);
@@ -856,7 +862,7 @@ fn final_drag_skips_song_that_left_its_artist_but_remains_in_library() {
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
     let mut f = Fixture::new();
     let list = f.session.new_playlist("Destination", &[]);
-    let ids = Ids::from(f.ids[..2].to_vec());
+    let ids: Ids = f.ids[..2].iter().map(|id| id.as_str().into()).collect();
     let ctx = f.ctx.clone();
     crate::theme::install(&ctx);
     f.with_view(|_, v| {
@@ -902,7 +908,10 @@ fn final_drag_skips_song_that_left_its_artist_but_remains_in_library() {
         frame(v, vec![button(target, false)], &remaining);
         frame(v, vec![], &remaining);
         let entries = v.s.playlist_entries(&list);
-        assert_eq!(entries.iter().map(|e| &e.1).collect::<Vec<_>>(), [&ids[0]]);
+        assert_eq!(
+            entries.iter().map(|e| &e.1).collect::<Vec<_>>(),
+            [ids[0].as_str()]
+        );
     });
 }
 
@@ -966,7 +975,7 @@ fn a_directory_junction_still_refuses_the_whole_hide() {
     let nested = root.join("actual").join("nested");
     fs::create_dir_all(&nested).unwrap();
     let track = &mut f.session.library.tracks[1];
-    fs::rename(&track.path, nested.join("b.wav")).unwrap();
+    fs::rename(&*track.path, nested.join("b.wav")).unwrap();
     assert!(
         std::process::Command::new("cmd.exe")
             .args(["/d", "/c", "mklink", "/j", "linked", "actual"])
@@ -998,7 +1007,7 @@ fn final_mixed_case_path_can_hide_checked_copies() {
     let mut f = Fixture::new();
     let dir = f._dir.path().to_str().unwrap().to_uppercase();
     for t in &mut f.session.library.tracks {
-        t.path = t.path.to_uppercase();
+        t.path = t.path.to_uppercase().into();
     }
     f.session.set_field("roots", json!([dir]));
     f.session.rebuild();
@@ -1049,7 +1058,7 @@ fn final_batch_rebuilds_models_once_and_transfers_history_per_move() {
             page.finish_move(copy, &original, Ok(()), &mut progress, v);
             assert!(v.s.field("plays")[&copy.drop_id].is_null());
             assert!(v.s.state_dirty && v.s.listening_dirty && v.s.library_dirty);
-            assert!(v.s.library.tracks.iter().all(|t| t.path != copy.path));
+            assert!(v.s.library.tracks.iter().all(|t| *t.path != copy.path));
             assert!(!v.s.models.catalog.tracks.contains_key(&copy.drop_id));
         }
         assert_eq!(progress.moved, 2);

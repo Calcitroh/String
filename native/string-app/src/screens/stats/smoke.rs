@@ -18,7 +18,11 @@ fn seed(v: &mut View<'_>) {
     let today = now.date();
     for (i, id) in v.s.models.songs.iter().take(4).enumerate() {
         let song = &v.s.models.by_id[id];
-        let track = Track(id.clone(), song.title.clone(), song.artist.clone());
+        let track = Track(
+            id.to_string(),
+            song.title.to_string(),
+            song.artist.to_string(),
+        );
         for back in 0..4 {
             let at = (today - chrono::Days::new(back))
                 .and_hms_opt(8 + i as u32, 0, 0)
@@ -255,7 +259,7 @@ fn plant(v: &View<'_>, out: Option<&Path>) -> Option<(PathBuf, Expect)> {
             .take(3)
             .map(|id| {
                 let song = &v.s.models.by_id[id];
-                (song.title.clone(), song.artist.clone())
+                (song.title.to_string(), song.artist.to_string())
             })
             .collect();
     let dir = out?.join("spotify-export");

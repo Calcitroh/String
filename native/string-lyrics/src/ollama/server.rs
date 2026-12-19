@@ -170,6 +170,21 @@ impl Server {
         for _ in 0..60 {
             thread::sleep(Duration::from_millis(250));
             check()?;
+            {
+                // A failed local launch cannot become ready. Release our
+                // job now so the next request can start a fresh server.
+                let mut owned = self.owned.lock().unwrap();
+                let Some(server) = owned.as_mut() else {
+                    // Another waiting request already observed the exit.
+                    return Err(io::Error::other("Ollama stopped during startup"));
+                };
+                if let Some(status) = server.child.try_wait()? {
+                    owned.take();
+                    return Err(io::Error::other(format!(
+                        "Ollama stopped during startup ({status})"
+                    )));
+                }
+            }
             if self.up(http) {
                 return Ok(());
             }
@@ -221,6 +236,31 @@ mod tests {
             .read_json()
             .unwrap();
         ("127.0.0.1", port)
+    }
+
+    #[test]
+    fn failed_start_releases_the_server_and_allows_retry() {
+        let mut owner = fake();
+        let normal = owner.launcher.take();
+        owner.launcher = Some(Box::new(|| {
+            let mut command = Command::new("node");
+            command.args(["-e", "process.exit(17)"]);
+            Ok(command)
+        }));
+        let http = local_http();
+        // Bound the regression without depending on the machine's clock.
+        let polls = std::cell::Cell::new(0);
+        let err = owner
+            .ensure(&http, || {
+                polls.set(polls.get() + 1);
+                polls.get() > 7
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("17"), "{err}");
+        assert!(owner.owned.lock().unwrap().is_none());
+        owner.launcher = normal;
+        owner.ensure(&http, || false).unwrap();
+        owner.close();
     }
 
     #[test]

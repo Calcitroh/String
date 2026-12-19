@@ -48,7 +48,7 @@ pub const SHELVES: Case = Case {
             .rows
             .iter()
             .flat_map(|r| r.keys.iter().take(8))
-            .filter_map(|k| m.catalog.albums.iter().find(|g| &g.key == k))
+            .filter_map(|k| m.catalog.albums.iter().find(|g| g.key.as_ref() == k))
             .filter_map(|g| g.ids.first())
             .map(|id| m.by_id[id].cover.clone())
             .collect();
@@ -101,7 +101,7 @@ pub const ARTIST: Case = Case {
         {
             v.go(Route::Artist(a.key.clone()));
         } else {
-            v.go(Route::Artist(String::new()));
+            v.go(Route::Artist(Default::default()));
         }
     },
     ready: hero_ready,
@@ -152,7 +152,7 @@ pub const SEARCH_GROUPS: Case = Case {
                 .iter()
                 .filter(|a| !a.key.is_empty())
                 .max_by_key(|a| a.ids.len())
-                .map(|a| a.name.clone())
+                .map(|a| a.name.to_string())
                 .unwrap_or_else(|| v.views.query.clone());
         v.go(Route::Search);
     },
@@ -165,12 +165,12 @@ pub const HOME_PLAYING: Case = Case {
         let records = &v.s.models.catalog.albums;
         let (ids, ctx) = if let Some(a) = records.iter().max_by_key(|a| a.ids.len()) {
             (
-                a.ids.clone(),
+                a.ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
                 json!({"kind":"album","key":a.key,"name":a.name}),
             )
         } else {
             (
-                v.s.models.songs.to_vec(),
+                v.s.models.songs.iter().map(ToString::to_string).collect(),
                 json!({"kind":"songs","key":"","name":"All songs"}),
             )
         };

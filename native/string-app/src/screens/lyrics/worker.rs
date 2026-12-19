@@ -98,7 +98,7 @@ impl Job {
 pub(super) struct Translator {
     pub(super) service: Arc<Ollama>,
     revision: Arc<AtomicU64>,
-    jobs: Sender<Job>,
+    jobs: Option<Sender<Job>>,
     events: Option<Receiver<Event>>,
     active: Option<(String, String, LanguageModel)>,
     retry_on_open: bool,
@@ -113,18 +113,10 @@ impl Translator {
     pub fn new(service: Ollama) -> Self {
         let service = Arc::new(service);
         let revision = Arc::new(AtomicU64::new(0));
-        let (jobs, rx) = unbounded::<Job>();
-        let (backend, current) = (service.clone(), revision.clone());
-        // Serialize translations so a late start can never cancel the newer song.
-        std::thread::spawn(move || {
-            for job in rx {
-                job.run(&backend, &current);
-            }
-        });
         Self {
             service,
             revision,
-            jobs,
+            jobs: None,
             events: None,
             active: None,
             retry_on_open: false,
@@ -162,12 +154,12 @@ impl Translator {
         options: LanguageModel,
     ) {
         if self.active.as_ref().is_none_or(|(id, text, current)| {
-            id != &song.id || text != &lyrics.text || current != &options
+            id != song.id.as_str() || text != &lyrics.text || current != &options
         }) {
             self.clear();
             let (tx, rx) = unbounded();
             self.events = Some(rx);
-            self.active = Some((song.id.clone(), lyrics.text.clone(), options.clone()));
+            self.active = Some((song.id.as_str().to_owned(), lyrics.text.clone(), options.clone()));
             self.rows.resize(lyrics.lines.len(), None);
             self.status = format!("Translating into {}…", options.lang);
             let job = Job {
@@ -178,7 +170,29 @@ impl Translator {
                 events: tx,
                 ctx: ctx.clone(),
             };
-            let _ = self.jobs.send(job);
+            // Start the serial queue only on the first translation.
+            if self.jobs.is_none() {
+                let (jobs, rx) = unbounded::<Job>();
+                let (backend, current) = (self.service.clone(), self.revision.clone());
+                let worker = std::thread::Builder::new()
+                    .name("string-translation".into())
+                    .spawn(move || {
+                        for job in rx {
+                            job.run(&backend, &current);
+                        }
+                    });
+                if worker.is_ok() {
+                    self.jobs = Some(jobs);
+                }
+            }
+            if let Some(jobs) = &self.jobs {
+                if let Err(err) = jobs.send(job) {
+                    self.jobs = None;
+                    err.0.post(Event::Failed("Translation worker stopped".into()));
+                }
+            } else {
+                job.post(Event::Failed("Couldn't start the translation worker".into()));
+            }
         }
         self.poll();
     }
@@ -295,7 +309,8 @@ mod tests {
         let lyrics = view.lyrics.get(&song.lyrics_song(), false, false);
         // Handle the submitted jobs here so a failure can arrive before or after leaving.
         let (tx, jobs) = unbounded();
-        view.translator.jobs = tx;
+        assert!(view.translator.jobs.is_none());
+        view.translator.jobs = Some(tx);
         let draw = |view: &mut super::super::LyricsView| {
             view.update(&ctx, &song, None, string_lyrics::Providers::none());
             view.translator

@@ -1,4 +1,4 @@
-use super::cards::{Art, Card, Target};
+use super::cards::{Art, Card};
 use crate::{
     model::{CoverSource, Ids, norm},
     playback::Session,
@@ -9,6 +9,7 @@ use crate::{
 };
 use egui::{Align, Align2, Color32, Id, Rect, Ui, vec2};
 use serde_json::{Value, json};
+use string_core::queue::SongId;
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
@@ -122,8 +123,8 @@ pub fn cached<T: Send + Sync + 'static>(
 
 pub struct Album {
     pub card: Card,
-    pub artist: String,
-    pub artist_key: String,
+    pub artist: Arc<str>,
+    pub artist_key: Arc<str>,
     pub year: u32,
     pub duration: f64,
     pub added: i64,
@@ -134,18 +135,19 @@ pub struct Artist {
     pub songs: usize,
 }
 pub struct Index {
-    pub albums: Vec<Album>,
-    pub album_order: Vec<usize>,
-    pub artists: Vec<Artist>,
-    pub playlists: Vec<Card>,
+    pub albums: Arc<Vec<Album>>,
+    pub album_order: Arc<Vec<usize>>,
+    pub singles: usize,
+    pub artists: Arc<Vec<Artist>>,
+    pub playlists: Arc<Vec<Card>>,
     pub recent_albums: Vec<usize>,
     pub most_artists: Vec<usize>,
 }
 
 pub(crate) fn has_image(c: &CoverSource) -> bool {
-    !c.file.is_empty() || !c.embedded.is_empty() || !c.fallback.is_empty()
+    c.has_image()
 }
-fn cover(s: &Session, ids: &[String]) -> Arc<CoverSource> {
+fn cover(s: &Session, ids: &[impl AsRef<str>]) -> Arc<CoverSource> {
     let mut it = ids.iter().map(|id| &s.models.by_id[id].cover);
     it.clone()
         .find(|c| has_image(c))
@@ -155,79 +157,44 @@ fn cover(s: &Session, ids: &[String]) -> Arc<CoverSource> {
 }
 impl Index {
     pub fn get(ui: &Ui, v: &View<'_>) -> Arc<Self> {
-        cached(
-            ui,
-            "library catalog cards",
-            Id::unique(v.s.generation),
-            || Self::build(v.s),
-        )
+        Self::for_session(ui, v.s)
     }
-    fn build(s: &Session) -> Self {
-        let m = &s.models;
-        // Other views use library insertion order even when the Albums page changes sort.
-        let mut groups: Vec<_> = m.catalog.albums.iter().collect();
-        groups.sort_unstable_by_key(|g| m.album_info[&g.key].first);
-        let mut album_idx = HashMap::new();
-        let albums: Vec<_> = groups
-            .into_iter()
-            .enumerate()
-            .map(|(i, g)| {
-                album_idx.insert(&g.key, i);
-                let info = &m.album_info[&g.key];
-                let artist = &info.artist;
-                let year = info.year;
-                let caption = if year == 0 {
-                    artist.to_owned()
+
+    pub(super) fn for_session(ui: &Ui, s: &Session) -> Arc<Self> {
+        let slot = Id::unique("library catalog cards");
+        let revision = (s.models.album_revision, s.models.playlist_content_revision);
+        let current = ui.data(|d| d.get_temp::<((u64, u64), Arc<Self>)>(slot));
+        let next = match current {
+            Some((old, cards)) if old == revision => return cards,
+            // Building a new library always changes both revisions. A
+            // change to just one leaves all album and artist cards valid.
+            Some((old, cards)) if old.0 == revision.0 || old.1 == revision.1 => Self {
+                albums: cards.albums.clone(),
+                album_order: if old.0 == revision.0 {
+                    cards.album_order.clone()
                 } else {
-                    format!("{artist} · {year}")
-                };
-                Album {
-                    card: Card::page(
-                        Route::Album(g.key.clone()),
-                        &g.name,
-                        caption,
-                        Art::Cover(cover(s, &g.ids)),
-                    ),
-                    artist: artist.clone(),
-                    artist_key: info.artist_key.clone(),
-                    year,
-                    added: info.added,
-                    duration: info.duration,
-                }
-            })
-            .collect();
-        let album_order = m.catalog.albums.iter().map(|g| album_idx[&g.key]).collect();
-        let artists: Vec<_> = m
-            .catalog
-            .artists
-            .iter()
-            .map(|g| {
-                let mut records: Vec<_> = g
-                    .ids
-                    .iter()
-                    .filter_map(|id| album_idx.get(&m.by_id[id].album_key).copied())
-                    .collect();
-                records.sort_unstable();
-                records.dedup();
-                let art = records.first().map_or_else(
-                    || Art::Cover(cover(s, &g.ids)),
-                    |&i| albums[i].card.art.clone(),
-                );
-                records.sort_by_key(|&i| Reverse(albums[i].year));
-                Artist {
-                    card: Card::page(
-                        Route::Artist(g.key.clone()),
-                        &g.name,
-                        count(g.ids.len(), "song"),
-                        art,
-                    ),
-                    albums: records,
-                    songs: g.ids.len(),
-                }
-            })
-            .collect();
-        let playlists = m
-            .playlists
+                    Arc::new(Self::album_order(s))
+                },
+                singles: cards.singles,
+                artists: cards.artists.clone(),
+                playlists: if old.1 == revision.1 {
+                    cards.playlists.clone()
+                } else {
+                    Arc::new(Self::playlist_cards(s))
+                },
+                recent_albums: cards.recent_albums.clone(),
+                most_artists: cards.most_artists.clone(),
+            },
+            _ => Self::build(s),
+        };
+        let cards = Arc::new(next);
+        ui.data_mut(|d| d.insert_temp(slot, (revision, cards.clone())));
+        cards
+    }
+
+    fn playlist_cards(s: &Session) -> Vec<Card> {
+        let m = &s.models;
+        m.playlists
             .iter()
             .map(|p| {
                 let mut seen = HashSet::new();
@@ -246,32 +213,122 @@ impl Index {
                 } else {
                     Art::Cover(picks.into_iter().next().unwrap_or_else(|| {
                         Arc::new(CoverSource {
-                            seed: format!("pl:{}", p.id),
+                            seed: format!("pl:{}", p.id).into(),
                             ..Default::default()
                         })
                     }))
                 };
                 Card::page(
                     Route::Playlist(p.id.clone()),
-                    &p.name,
+                    p.name.as_str(),
                     count(p.ids.len(), "song"),
                     art,
                 )
             })
+            .collect()
+    }
+
+    /// Cards stay in library order. The queue's sorted list supplies
+    /// their display positions, including after a change of sort.
+    fn album_order(s: &Session) -> Vec<usize> {
+        let m = &s.models;
+        let mut positions: Vec<_> = m
+            .catalog
+            .albums
+            .iter()
+            .enumerate()
+            .map(|(pos, g)| (m.album_info[&g.key].first, pos))
             .collect();
+        positions.sort_unstable_by_key(|&(first, _)| first);
+        let mut order = vec![0; positions.len()];
+        for (i, (_, pos)) in positions.into_iter().enumerate() {
+            order[pos] = i;
+        }
+        order
+    }
+
+    fn build(s: &Session) -> Self {
+        let m = &s.models;
+        // Other views use library insertion order even when the Albums page changes sort.
+        let mut groups: Vec<_> = m
+            .catalog
+            .albums
+            .iter()
+            .enumerate()
+            .map(|(pos, g)| (pos, g, &m.album_info[&g.key]))
+            .collect();
+        groups.sort_unstable_by_key(|(_, _, info)| info.first);
+        let mut album_order = vec![0; groups.len()];
+        let mut album_idx = HashMap::with_capacity(groups.len());
+        let albums: Vec<_> = groups
+            .into_iter()
+            .enumerate()
+            .map(|(i, (pos, g, info))| {
+                album_order[pos] = i;
+                album_idx.insert(g.key.as_ref(), i);
+                let artist = &info.artist;
+                let year = info.year;
+                let caption = if year == 0 {
+                    artist.to_string()
+                } else {
+                    format!("{artist} · {year}")
+                };
+                Album {
+                    card: Card::page(
+                        Route::Album(g.key.clone()),
+                        g.name.clone(),
+                        caption,
+                        Art::Cover(cover(s, &g.ids)),
+                    ),
+                    artist: artist.clone(),
+                    artist_key: info.artist_key.clone(),
+                    year,
+                    added: info.added,
+                    duration: info.duration,
+                }
+            })
+            .collect();
+        // Artist cards refer to the same stable album numbers.
+        let artists: Vec<_> = m
+            .catalog
+            .artists
+            .iter()
+            .map(|g| {
+                let mut records: Vec<_> = g
+                    .ids
+                    .iter()
+                    .filter_map(|id| album_idx.get(m.by_id[id].album_key.as_ref()).copied())
+                    .collect();
+                records.sort_unstable();
+                records.dedup();
+                let art = records.first().map_or_else(
+                    || Art::Cover(cover(s, &g.ids)),
+                    |&i| albums[i].card.art.clone(),
+                );
+                records.sort_by_key(|&i| Reverse(albums[i].year));
+                Artist {
+                    card: Card::page(
+                        Route::Artist(g.key.clone()),
+                        g.name.clone(),
+                        count(g.ids.len(), "song"),
+                        art,
+                    ),
+                    albums: records,
+                    songs: g.ids.len(),
+                }
+            })
+            .collect();
+        let playlists = Self::playlist_cards(s);
         // Newest first; albums added at the same moment keep the order their first song has in the library, as in
         // the web version.
-        let mut recent_albums: Vec<_> = (0..albums.len()).collect();
-        recent_albums.sort_by_key(|&i| Reverse(albums[i].added));
-        recent_albums.truncate(14);
-        let mut most_artists:Vec<_>=(0..artists.len()).filter(|&i| matches!(&artists[i].card.target, Target::Page(Route::Artist(k)) if !k.is_empty())).collect();
-        most_artists.sort_by_key(|&i| Reverse(artists[i].songs));
-        most_artists.truncate(14);
+        let recent_albums = first_fourteen(albums.len(), |i| Reverse(albums[i].added));
+        let most_artists = first_fourteen(m.named_artists(), |i| Reverse(artists[i].songs));
         Self {
-            albums,
-            album_order,
-            artists,
-            playlists,
+            singles: m.catalog.albums.iter().filter(|g| g.ids.len() == 1).count(),
+            albums: Arc::new(albums),
+            album_order: Arc::new(album_order),
+            artists: Arc::new(artists),
+            playlists: Arc::new(playlists),
             recent_albums,
             most_artists,
         }
@@ -286,15 +343,169 @@ impl Index {
     }
 }
 
-pub fn page_context(route: &Route, name: &str) -> Value {
-    let (kind, key) = match route {
-        Route::Album(k) => ("album", k.as_str()),
-        Route::Artist(k) => ("artist", k.as_str()),
+/// A small, stable prefix of a sorted list. Later ties go after earlier
+/// entries, so once full we can skip anything equal to the last key.
+pub(super) struct First<K, V> {
+    limit: usize,
+    entries: Vec<(K, V)>,
+}
+
+impl<K: Ord, V> First<K, V> {
+    pub(super) fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            entries: Vec::with_capacity(limit),
+        }
+    }
+
+    pub(super) fn accepts(&self, key: &K) -> bool {
+        self.entries.len() < self.limit || self.entries.last().is_some_and(|(k, _)| key < k)
+    }
+
+    pub(super) fn offer(&mut self, key: K, value: V) {
+        if !self.accepts(&key) {
+            return;
+        }
+        let i = self.entries.partition_point(|(k, _)| k <= &key);
+        if self.entries.len() == self.limit {
+            self.entries.pop();
+        }
+        self.entries.insert(i, (key, value));
+    }
+
+    pub(super) fn values(self) -> impl ExactSizeIterator<Item = V> {
+        self.entries.into_iter().map(|(_, value)| value)
+    }
+}
+
+pub(super) fn first_fourteen<K: Ord>(len: usize, key: impl Fn(usize) -> K) -> Vec<usize> {
+    let mut first = First::new(len.min(14));
+    for i in 0..len {
+        first.offer(key(i), i);
+    }
+    first.values().collect()
+}
+fn page_keys(route: &Route) -> (&'static str, &str) {
+    match route {
+        Route::Album(k) => ("album", k.as_ref()),
+        Route::Artist(k) => ("artist", k.as_ref()),
         Route::Playlist(k) => ("pl", k.as_str()),
         Route::Liked => ("liked", ""),
         _ => ("songs", ""),
-    };
+    }
+}
+#[test]
+fn sorting_reuses_cards_and_follows_queue_order_for_repeated_names_and_paths() {
+    use super::cards::Target;
+    let first =
+        json!({"path":"a/one.mp3","artist":"Alpha","album":"Live","title":"One","year":2009});
+    let lib = serde_json::from_value(json!({"v":1,"tracks":[
+        first.clone(),
+        {"path":"b/two.mp3","artist":"Beta","album":"Live","title":"Two","year":1995},
+        {"path":"c/three.mp3","artist":"Gamma","album":"Other","title":"Three","year":2024},
+        first,
+        {"path":"d/four.mp3","artist":"Alpha","title":"Loose"}
+    ]}))
+    .unwrap();
+    let mut s = Session::new(Default::default(), Default::default(), lib);
+    let ctx = egui::Context::default();
+    let _ = ctx.run_ui(Default::default(), |ui| {
+        let first = Index::for_session(ui, &s);
+        assert!(first.albums.len() >= 2);
+        for mode in ["recent", "year", "artist", "name", "recent"] {
+            s.set_field("albumSort", mode.into());
+            s.models.sort_albums(&s.state);
+            let index = Index::for_session(ui, &s);
+            assert!(Arc::ptr_eq(&first.albums, &index.albums));
+            assert_eq!(index.album_order.len(), s.models.catalog.albums.len());
+            for (&pos, group) in index.album_order.iter().zip(&s.models.catalog.albums) {
+                let card = &index.albums[pos].card;
+                assert!(Arc::ptr_eq(&card.title, &group.name));
+                assert!(matches!(&card.target, Target::Page(Route::Album(k)) if Arc::ptr_eq(k, &group.key)));
+            }
+            for (artist, group) in index.artists.iter().zip(&s.models.catalog.artists) {
+                assert!(Arc::ptr_eq(&artist.card.title, &group.name));
+                assert!(matches!(&artist.card.target, Target::Page(Route::Artist(k)) if Arc::ptr_eq(k, &group.key)));
+            }
+        }
+    });
+}
+
+#[test]
+fn cards_follow_album_and_playlist_edits_without_rebuilding_for_likes() {
+    let lib = serde_json::from_value(json!({"v":1,"tracks":[
+        {"path":"1.mp3","title":"A","artist":"Z","album":"First"},
+        {"path":"2.mp3","title":"B","artist":"A","album":"Second"}
+    ]}))
+    .unwrap();
+    let mut s = Session::new(Default::default(), Default::default(), lib);
+    let list = s.new_playlist("Before", &["1.mp3".into()]);
+    let ctx = egui::Context::default();
+    let _ = ctx.run_ui(Default::default(), |ui| {
+        let original = Index::for_session(ui, &s);
+        assert_eq!(original.playlists[0].title.as_ref(), "Before");
+        s.toggle_like(&["1.mp3"]);
+        assert!(Arc::ptr_eq(&original, &Index::for_session(ui, &s)));
+        s.playlist_rename(&list, "After");
+        let renamed = Index::for_session(ui, &s);
+        assert!(Arc::ptr_eq(&original.albums, &renamed.albums));
+        assert!(Arc::ptr_eq(&original.artists, &renamed.artists));
+        assert_eq!(renamed.playlists[0].title.as_ref(), "After");
+        assert_eq!(original.playlists[0].title.as_ref(), "Before");
+        s.set_field("albumSort", "name".into());
+        s.models.sort_albums(&s.state);
+        let sorted = Index::for_session(ui, &s);
+        assert!(Arc::ptr_eq(&renamed.albums, &sorted.albums));
+        assert!(Arc::ptr_eq(&renamed.artists, &sorted.artists));
+        assert!(Arc::ptr_eq(&renamed.playlists, &sorted.playlists));
+        assert_eq!(
+            sorted.albums[sorted.album_order[0]].card.title.as_ref(),
+            "First"
+        );
+        assert_ne!(original.album_order, sorted.album_order);
+        s.set_field("edits", json!({"1.mp3":{"album":"Changed"}}));
+        s.rebuild();
+        let fresh = Index::for_session(ui, &s);
+        assert_eq!(
+            fresh.albums[fresh.album_order[0]].card.title.as_ref(),
+            "Changed"
+        );
+    });
+}
+
+#[test]
+fn short_lists_keep_the_first_fourteen_of_the_stable_sort_including_ties() {
+    for n in [0, 1, 13, 14, 15, 28, 201, 12_000] {
+        for distinct in [1, 5, 23, 23_869] {
+            let key = |i| Reverse(i * 7919 % distinct);
+            let mut expected: Vec<usize> = (0..n).collect();
+            expected.sort_by_key(|&i| key(i));
+            expected.truncate(14);
+            assert_eq!(first_fourteen(n, key), expected);
+            for limit in [0, 1, 5] {
+                let mut short = First::new(limit);
+                for i in 0..n {
+                    short.offer(key(i), i);
+                }
+                assert_eq!(
+                    short.values().collect::<Vec<_>>(),
+                    &expected[..limit.min(n)]
+                );
+            }
+        }
+    }
+}
+pub fn page_context(route: &Route, name: &str) -> Value {
+    let (kind, key) = page_keys(route);
     json!({"kind":kind,"key":key,"name":name})
+}
+/// Painting a card only needs a comparison. Build its JSON context on click.
+pub fn page_is_now(v: &View<'_>, route: &Route) -> bool {
+    let (kind, key) = page_keys(route);
+    let current = v.s.state.queue.context(None);
+    current["kind"] == kind
+        && current["key"].as_str().unwrap_or("") == key
+        && v.s.current().is_some()
 }
 pub fn is_now(v: &View<'_>, ctx: &Value) -> bool {
     let current = v.s.state.queue.context(None);
@@ -302,7 +513,13 @@ pub fn is_now(v: &View<'_>, ctx: &Value) -> bool {
         && current["kind"] == ctx["kind"]
         && current["key"].as_str().unwrap_or("") == ctx["key"].as_str().unwrap_or("")
 }
-pub fn play(v: &mut View<'_>, ids: &[String], ctx: Value, shuffle: bool, filtered: bool) {
+pub fn play(
+    v: &mut View<'_>,
+    ids: &[SongId],
+    ctx: Value,
+    shuffle: bool,
+    filtered: bool,
+) {
     if ids.is_empty() {
         v.views.toast.set("Nothing to play there yet");
         return;
@@ -325,17 +542,11 @@ pub fn filtered(ui: &Ui, v: &mut View<'_>, ids: &Ids) -> Ids {
     if v.views.filter.trim().is_empty() {
         return ids.clone();
     }
-    let key = Id::unique((
-        v.s.generation,
-        v.views.history.current.path(),
-        &v.views.filter,
-    ));
+    let key = Id::unique((v.s.generation, &v.views.history.current, &v.views.filter));
     cached(ui, "filtered library tracks", key, || {
         let q = norm(&v.views.filter);
-        ids.iter()
-            .filter(|id| v.s.models.by_id[*id].matches(&q))
-            .cloned()
-            .collect::<Ids>()
+        let terms: Vec<_> = q.split_whitespace().collect();
+        v.s.models.filtered(ids, &terms)
     })
     .as_ref()
     .clone()

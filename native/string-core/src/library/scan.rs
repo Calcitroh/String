@@ -2,14 +2,14 @@
 
 #[cfg(windows)]
 use super::native_path;
-use super::{Issue, Library, ScanReport, Track, track_id};
+use super::{Art, Issue, Library, ScanReport, Track, track_id};
 use crate::tags;
 use rayon::prelude::*;
-use serde_json::json;
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
     fs, io,
+    ops::DerefMut,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -172,7 +172,7 @@ struct Listing {
     /// Subfolders to list next: the path, the links crossed on the way, and the real folder a link leads to.
     dirs: Vec<(PathBuf, Vec<PathBuf>, Option<PathBuf>)>,
     files: Vec<Found>,
-    cover: String,
+    cover: std::sync::Arc<str>,
     issues: Vec<Issue>,
     unread: Vec<String>,
 }
@@ -239,7 +239,7 @@ impl Listing {
                     .iter()
                     .any(|s| name.starts_with(s))
             {
-                self.cover = path_string(path)?.into_owned();
+                self.cover = path_string(path)?.as_ref().into();
             }
         } else if audio(name) {
             self.file(path, &m)?;
@@ -308,13 +308,41 @@ impl Library {
     /// A desktop rescan runs on its own background thread. Let its parallel
     /// workers and their thread-local buffers exit once the batch is done.
     pub fn scan_once(&mut self, roots: &[PathBuf], loose: &[PathBuf]) -> ScanReport {
+        let report = Self::scan_candidate_once(&mut &mut *self, roots, loose);
+        self.accept_scan();
+        report
+    }
+
+    /// The desktop keeps a shared snapshot until a change actually requires a
+    /// private copy. An unchanged result can still be discarded as stale.
+    /// Call accept_scan on installation, including a relink-only installation.
+    pub fn scan_candidate_once(
+        cache: &mut (impl DerefMut<Target = Self> + Send),
+        roots: &[PathBuf],
+        loose: &[PathBuf],
+    ) -> ScanReport {
         match rayon::ThreadPoolBuilder::new().build() {
-            Ok(pool) => pool.install(|| self.scan(roots, loose)),
-            Err(_) => self.scan(roots, loose),
+            Ok(pool) => pool.install(|| Self::scan_candidate(cache, roots, loose)),
+            Err(_) => Self::scan_candidate(cache, roots, loose),
         }
     }
 
+    /// Even an empty first scan counts when choosing dates for later additions.
+    pub fn accept_scan(&mut self) {
+        self.scanned = true;
+    }
+
     pub fn scan(&mut self, roots: &[PathBuf], loose: &[PathBuf]) -> ScanReport {
+        let report = Self::scan_candidate(&mut &mut *self, roots, loose);
+        self.accept_scan();
+        report
+    }
+
+    fn scan_candidate(
+        cache: &mut impl DerefMut<Target = Self>,
+        roots: &[PathBuf],
+        loose: &[PathBuf],
+    ) -> ScanReport {
         let mut report = ScanReport::default();
         let mut found = HashMap::new();
         let mut covers = HashMap::new();
@@ -373,41 +401,57 @@ impl Library {
             }
         }
         let now = millis(SystemTime::now());
-        let first = !self.scanned && self.tracks.is_empty();
-        self.scanned = true;
+        let first = !cache.scanned && cache.tracks.is_empty();
         let mut todo = vec![];
-        let mut retained = Vec::with_capacity(self.tracks.len().max(found.len()));
-        for mut t in std::mem::take(&mut self.tracks) {
+        let mut removed = vec![];
+        for i in 0..cache.tracks.len() {
+            let t = &cache.tracks[i];
             let id = t.id();
             if let Some(f) = found.remove(&id) {
-                let cover = covers.get(dir(&id)).cloned().unwrap_or_default();
+                let cover = covers.get(dir(&id));
                 if t.read_error == 0 && t.size == f.size && t.mtime == f.mtime {
                     report.reused += 1;
+                    let cover_changed = &*t.cover != cover.map_or("", AsRef::as_ref);
                     if !super::song_files::cached_at(&t.file_key, f.created) {
                         let key = fs::File::open(super::native_path(&f.path)).ok()
                             .and_then(|file| super::song_files::file_key(&file))
                             .unwrap_or_default();
                         if key != t.file_key {
-                            t.file_key = key;
+                            cache.tracks[i].file_key = key;
                             report.identities_changed = true;
                         }
                     }
-                    if t.cover != cover {
-                        t.cover = cover;
+                    if cover_changed {
+                        cache.tracks[i].cover = cover.cloned().unwrap_or_default();
                         report.covers_changed += 1;
                     }
                 } else {
-                    todo.push((f, cover, t.added, Some(retained.len())));
+                    // Replacements use the slot after earlier removals are compacted.
+                    todo.push((
+                        f,
+                        cover.cloned().unwrap_or_default(),
+                        t.added,
+                        Some(i - removed.len()),
+                    ));
                 }
             } else if !keep.contains(&id)
                 && !unread.iter().any(|r| id == *r || below(&id, r))
                 && !t.selected_wide_path_exists(roots, loose)
             {
-                report.removed += 1;
-                continue;
+                removed.push(i);
             }
-            retained.push(t);
         }
+        report.removed = removed.len();
+        if !removed.is_empty() {
+            let mut removed = removed.into_iter().peekable();
+            let mut index = 0;
+            cache.tracks.retain(|_| {
+                let keep = removed.next_if_eq(&index).is_none();
+                index += 1;
+                keep
+            });
+        }
+        let additions = found.len();
         for (id, f) in found {
             let added = Some(if first { f.mtime } else { now }).filter(|&v| v != 0);
             todo.push((
@@ -423,7 +467,7 @@ impl Library {
             .into_par_iter()
             .map(|(f, cover, added, slot)| {
                 let mut t = Track {
-                    path: f.path,
+                    path: f.path.into(),
                     size: f.size,
                     mtime: f.mtime,
                     added,
@@ -431,7 +475,7 @@ impl Library {
                     ..Default::default()
                 };
                 let mut issue = None;
-                let path = scan_input(Path::new(&t.path));
+                let path = scan_input(Path::new(&*t.path));
                 let metadata = fs::File::open(&path).and_then(|file| {
                     t.file_key = super::song_files::file_key(&file).unwrap_or_default();
                     tags::read_file(file)
@@ -440,7 +484,7 @@ impl Library {
                     Ok(meta) => {
                         t.tags = meta.tags;
                         if meta.cover_mime.is_some() {
-                            t.art = json!({"p":1});
+                            t.art = Art::Present;
                         }
                     }
                     Err(error) => {
@@ -454,16 +498,20 @@ impl Library {
                 (slot, t, issue)
             })
             .collect();
+        if additions != 0 {
+            cache.tracks.reserve_exact(additions);
+        }
+        let mut labels = super::labels::Labels::default();
         for (slot, mut t, issue) in rows {
+            labels.share(&mut t.tags);
             if let Some(i) = slot {
-                t.extra = std::mem::take(&mut retained[i].extra);
-                retained[i] = t;
+                t.extra = std::mem::take(&mut cache.tracks[i].extra);
+                cache.tracks[i] = t;
             } else {
-                retained.push(t);
+                cache.tracks.push(t);
             }
             report.issues.extend(issue);
         }
-        self.tracks = retained;
         report.complete_folders = covers.into_keys().collect();
         for path in &unread {
             for parent in Path::new(path).ancestors() {
@@ -473,10 +521,42 @@ impl Library {
             }
         }
         if report.changed() {
-            self.saved = Some(now);
+            cache.saved = Some(now);
         }
         report
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn folder_picture_is_shared_and_rotates_when_the_file_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    for song in ["a.webm", "b.webm", "c.webm"] {
+        fs::write(root.join(song), [0x1a, 0x45, 0xdf, 0xa3]).unwrap();
+    }
+    fs::write(root.join("cover.png"), []).unwrap();
+    let mut lib = Library::default();
+    let folders = std::slice::from_ref(&root);
+    let cold = lib.scan(folders, &[]);
+    assert_eq!((cold.read, cold.issues.len()), (3, 0));
+    let first = lib.tracks[0].cover.clone();
+    assert!(
+        lib.tracks
+            .iter()
+            .all(|t| std::sync::Arc::ptr_eq(&t.cover, &first))
+    );
+    fs::rename(root.join("cover.png"), root.join("front.jpg")).unwrap();
+    let warm = lib.scan(folders, &[]);
+    assert_eq!((warm.reused, warm.covers_changed), (3, 3));
+    let next = &lib.tracks[0].cover;
+    assert_eq!(native_path(&first), root.join("cover.png"));
+    assert_eq!(native_path(next), root.join("front.jpg"));
+    assert!(
+        lib.tracks
+            .iter()
+            .all(|t| std::sync::Arc::ptr_eq(&t.cover, next))
+    );
 }
 
 #[cfg(all(test, windows))]

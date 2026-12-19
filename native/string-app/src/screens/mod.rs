@@ -197,19 +197,19 @@ pub fn library_table(ui: &mut Ui, v: &mut View<'_>) {
         ui.label(RichText::new("No songs here yet.").color(pal().muted));
         return;
     }
-    track_rows(ui, v, &ids, context, ui::songs::Columns::Added);
+    track_rows(ui, v, &ids, Some(&context), ui::songs::Columns::Added);
 }
 
 fn track_rows(
     ui: &mut Ui,
     v: &mut View<'_>,
     ids: &crate::model::Ids,
-    context: serde_json::Value,
+    custom_context: Option<&serde_json::Value>,
     columns: ui::songs::Columns,
 ) {
     let route = v.views.history.current.clone();
     let can_sort = matches!(route, Route::Songs);
-    let sort = v.s.field("sort").clone();
+    let sort = v.s.field("sort");
     let table = Table {
         ids,
         columns,
@@ -230,7 +230,7 @@ fn track_rows(
             .min_rect()
             .with_min_y(table_top)
             .intersect(ui.clip_rect());
-        let active = egui::Id::unique(("artist focused list", route.path()));
+        let active = egui::Id::unique(("artist focused list", &route));
         let popular = columns == ui::songs::Columns::Popular;
         if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) {
             ui.data_mut(|d| d.insert_temp(active, popular));
@@ -252,6 +252,8 @@ fn track_rows(
         });
     }
     let selected = || v.views.selection.ids();
+    // Only a menu or a play request needs the queue label and key.
+    let context = || custom_context.cloned().unwrap_or_else(|| v.context());
     match action {
         Some(Action::Menu(i, at)) => {
             // Play from the menu starts the list at the first selected row.
@@ -259,11 +261,12 @@ fn track_rows(
             ui::menus::track_menu(
                 selected(),
                 at,
-                ui::menus::Origin::list(ids.clone(), row, context),
+                ui::menus::Origin::list(ids.clone(), row, context()),
             );
         }
         Some(Action::Play(i)) => {
-            v.s.play_ids(v.player, ids, i as isize, context);
+            let ctx = context();
+            v.s.play_ids(v.player, ids, i as isize, ctx);
         }
         Some(Action::LikeOne(i)) => v.s.toggle_like(&ids[i..=i]),
         Some(Action::Toggle) => v.s.toggle(v.player),
@@ -282,7 +285,7 @@ fn track_rows(
             };
             v.s.set_field("sort", json!({"key":k,"dir":dir}));
             v.s.models.sort_songs(&v.s.state);
-            v.s.models.refresh_lists(&v.s.state);
+            v.s.models.refresh_likes(&v.s.state);
             v.s.generation += 1;
             v.s.queue_changed(v.player);
             v.views.cache = None;

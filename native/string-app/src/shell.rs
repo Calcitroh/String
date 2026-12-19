@@ -136,6 +136,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     // the theme's own logo and picture, under the person's look
     look::set_theme(themes::current());
     ui::set_tint(ui.ctx(), v.tint);
+    let _labels = ui::labels::begin(ui.ctx());
+    let _images = ui::images::begin();
     screens::dupes::settle(v);
     ui::library_motion::Motion::begin_frame(ui.ctx(), &v.views.history.current);
     let r = ui.max_rect();
@@ -231,7 +233,7 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
             10.,
             t.ink(0.16),
         );
-        ui::logo_disc::paint(ui.ctx(), &p, c, radius, v.viz.spin(), t.ink(0.35));
+        v.viz.logo.paint(&p, c, radius, v.viz.spin(), t.ink(0.35));
         if v.viz.turning() {
             ui::next_frame(ui.ctx());
         }
@@ -256,31 +258,15 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
             .days()
             .get(&chrono::Local::now().date_naive())
             .map_or(0., |d| d.s);
-    let artists = v.s.models.catalog.artists.iter();
-    let nav = [
-        (Route::Home, "home", String::new()),
-        (Route::Songs, "music", v.s.models.songs.len().to_string()),
-        (
-            Route::Albums,
-            "grid",
-            v.s.models.catalog.albums.len().to_string(),
-        ),
-        (
-            Route::Artists,
-            "user",
-            artists.filter(|g| !g.key.is_empty()).count().to_string(),
-        ),
-        (Route::Liked, "heart", v.s.models.liked.len().to_string()),
-        (Route::Stats, "chart", short_time(today)),
-        (Route::Isolator, "sliders", v.views.isolator.badge().into()),
-    ];
+    let nav = navigation(ui, &v.s.models, today, v.views.isolator.badge());
     // rows 38 px tall, 1 px apart; in String's own theme the one open is lit by a tint fading to the right and a
     // glowing edge; a theme with boxed buttons draws a box in each row, 5 px apart, the open one lighter
     let boxed = matches!(theme.nav, themes::Nav::Boxed { .. });
-    for (idx, (route, icon, count)) in nav.into_iter().enumerate() {
+    for (idx, item) in nav.rows.iter().enumerate() {
+        let route = &item.route;
         let row = area(r.left() + 10., top + idx as f32 * 39., r.width() - 21., 38.);
-        let res = ui::hit(ui, row, route.path(), route.title());
-        let on = v.views.history.current == route;
+        let res = ui::hit(ui, row, item.path.as_str(), route.title());
+        let on = &v.views.history.current == route;
         let light = ui::feedback(&res, res.hovered() || res.has_focus());
         match theme.nav {
             themes::Nav::Glow => {
@@ -328,14 +314,14 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
         ui::glyph::draw(
             &p,
             area(row.left() + 12., row.center().y - 8., 16., 16.),
-            icon,
+            item.icon,
             color,
         );
         // The HUD capitals sit two points above the centre of their line box.
         ui::spaced(
             &p,
             area(row.left() + 40., row.top() + 2., 120., 38.),
-            &route.title().to_uppercase(),
+            &item.title,
             "HUD",
             11.5,
             1.84,
@@ -345,7 +331,7 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
         ui::spaced(
             &p,
             area(row.right() - 72., row.top(), 60., 38.),
-            &count,
+            &item.count,
             "Mono",
             10.5,
             0.,
@@ -359,7 +345,7 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
             egui::Align2::RIGHT_CENTER,
         );
         if res.clicked() {
-            v.go(route);
+            v.go(route.clone());
         }
     }
     ui::side_playlists::show(
@@ -374,19 +360,76 @@ fn sidebar(ui: &mut Ui, v: &mut View<'_>) {
     ui::label(
         &p,
         area(x, r.bottom() - 32., r.width() - 40., 18.),
-        &format!(
-            "{} · {}",
-            screens::library::count(v.s.models.songs.len(), "song"),
-            screens::library::duration(v.s.models.duration)
-        ),
+        &nav.library,
         "Mono",
         10.5,
         pal().faint,
     );
 }
+
+struct NavItem {
+    route: Route,
+    icon: &'static str,
+    count: String,
+    title: String,
+    path: String,
+}
+
+struct Navigation {
+    rows: [NavItem; 7],
+    library: String,
+}
+
+// Names and counts are steady while a song plays. Check the local date and
+// current badge on every pass, but format the labels only when they change.
+fn navigation(
+    ui: &Ui,
+    models: &crate::model::Models,
+    today: f64,
+    badge: &'static str,
+) -> std::sync::Arc<Navigation> {
+    let songs = models.songs.len();
+    let albums = models.catalog.albums.len();
+    let artists = models.named_artists();
+    let liked = models.liked.len();
+    let seconds = today.round() as u64;
+    let revision = egui::Id::unique((
+        songs,
+        albums,
+        artists,
+        liked,
+        models.duration.to_bits(),
+        seconds > 0,
+        seconds / 60,
+        badge,
+    ));
+    screens::library::cached(ui, "navigation labels", revision, || Navigation {
+        rows: [
+            (Route::Home, "home", String::new()),
+            (Route::Songs, "music", songs.to_string()),
+            (Route::Albums, "grid", albums.to_string()),
+            (Route::Artists, "user", artists.to_string()),
+            (Route::Liked, "heart", liked.to_string()),
+            (Route::Stats, "chart", short_time(seconds)),
+            (Route::Isolator, "sliders", badge.into()),
+        ]
+        .map(|(route, icon, count)| NavItem {
+            path: route.path(),
+            title: route.title().to_uppercase(),
+            route,
+            icon,
+            count,
+        }),
+        library: format!(
+            "{} · {}",
+            screens::library::count(songs, "song"),
+            screens::library::duration(models.duration)
+        ),
+    })
+}
+
 /// Today's listening for the sidebar, as the web version writes it: "1H 30M", "45M", "<1M".
-fn short_time(s: f64) -> String {
-    let s = s.round() as u64;
+fn short_time(s: u64) -> String {
     let (h, m) = (s / 3600, s % 3600 / 60);
     match (s, h, m) {
         (0, ..) => String::new(),
@@ -427,7 +470,6 @@ fn topbar(ui: &mut Ui, v: &mut View<'_>) {
         }
     }
     let gear = area(r.right() - 54., y - 16., 32., 32.);
-    // Show the version of this executable, including when there is no update feed.
     let version = ui.painter().text(
         gear.left_center() - vec2(6., 0.),
         egui::Align2::RIGHT_CENTER,
@@ -538,4 +580,43 @@ fn topbar(ui: &mut Ui, v: &mut View<'_>) {
                 }
             }
         });
+}
+
+#[test]
+fn navigation_tracks_rounding_badges_counts_duration_and_midnight() {
+    use std::sync::Arc;
+    let ctx = egui::Context::default();
+    let out = ctx.run_ui(Default::default(), |ui| {
+        let mut m = crate::model::Models::default();
+        let empty = navigation(ui, &m, 0., "");
+        assert_eq!(empty.rows[5].count, "");
+        assert!(Arc::ptr_eq(&empty, &navigation(ui, &m, 0.49, "")));
+        let first = navigation(ui, &m, 0.5, "");
+        assert_eq!(first.rows[5].count, "<1M");
+        assert!(Arc::ptr_eq(&first, &navigation(ui, &m, 59.49, "")));
+        assert_eq!(navigation(ui, &m, 59.5, "").rows[5].count, "1M");
+        assert_eq!(navigation(ui, &m, 3599.5, "").rows[5].count, "1H");
+        assert_eq!(navigation(ui, &m, 3660., "").rows[5].count, "1H 1M");
+        assert_eq!(navigation(ui, &m, 3660., "ON").rows[6].count, "ON");
+        m.songs = Arc::from(["song".into()]);
+        assert_eq!(navigation(ui, &m, 3660., "ON").rows[1].count, "1");
+        m.liked = m.songs.clone();
+        assert_eq!(navigation(ui, &m, 3660., "ON").rows[4].count, "1");
+        m.duration = 120.;
+        assert_eq!(
+            navigation(ui, &m, 3660., "ON").library,
+            "1 song · 2 min 0 sec"
+        );
+        let next = navigation(ui, &m, 0., "ON");
+        assert_eq!(next.rows[5].count, "");
+        for item in &next.rows {
+            let scope = ui.scope_id();
+            assert_eq!(
+                scope.with(item.route.path()),
+                scope.with(item.path.as_str())
+            );
+            assert_eq!(item.title, item.route.title().to_uppercase());
+        }
+    });
+    out.drop_without_applying_deltas();
 }

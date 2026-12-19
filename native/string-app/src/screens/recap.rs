@@ -309,7 +309,7 @@ fn artist_cover(v: &View<'_>, r: &Recap) -> Option<Arc<CoverSource>> {
                 .iter()
                 .filter(|id| !v.s.state.hidden(id))
                 .filter_map(|id| v.s.models.by_id.get(id))
-                .find(|s| s.artist == name)
+                .find(|s| s.artist.as_ref() == name)
                 .map(|s| s.cover.clone())
         })
 }
@@ -1458,10 +1458,16 @@ pub mod smoke {
     pub fn seed(v: &mut View<'_>) {
         crate::ui::edit_info::close();
         let monday = last_full_week(Local::now().date_naive());
-        let ids: Vec<String> = v.s.models.songs.iter().take(4).cloned().collect();
+        let ids: Vec<String> =
+            v.s.models
+                .songs
+                .iter()
+                .take(4)
+                .map(ToString::to_string)
+                .collect();
         for (i, id) in ids.iter().enumerate() {
             let song = &v.s.models.by_id[id];
-            let track = Track(id.clone(), song.title.clone(), song.artist.clone());
+            let track = Track(id.clone(), song.title.to_string(), song.artist.to_string());
             for day in 0..7u64 {
                 let at = (monday + chrono::Days::new(day))
                     .and_hms_opt(((8 + i * 5 + day as usize * 3) % 24) as u32, 0, 0)

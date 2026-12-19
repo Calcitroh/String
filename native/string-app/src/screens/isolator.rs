@@ -207,8 +207,8 @@ impl Studio {
             return;
         }
         self.task = Some(Task {
-            id: song.id.clone(),
-            title: song.title.clone(),
+            id: song.id.as_str().to_owned(),
+            title: song.title.to_string(),
             rx,
             progress,
             create,
@@ -460,7 +460,7 @@ mod tests {
         );
         let mut session = Session::new(Default::default(), Default::default(), lib);
         assert!(session.state.queue.play_ids(
-            &["a.wav".into()],
+            &["a.wav"],
             0,
             serde_json::json!({}),
             &session.models.catalog

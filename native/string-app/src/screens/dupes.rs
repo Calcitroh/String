@@ -260,7 +260,7 @@ impl State {
                         };
                         Some(Copy {
                             id: id.clone(),
-                            path: t.path.clone(),
+                            path: t.path.to_string(),
                             name: path.file_name()?.to_string_lossy().into_owned(),
                             dir: path.parent()?.to_string_lossy().into_owned(),
                             sound: format!(
@@ -507,8 +507,8 @@ impl State {
                 .library
                 .tracks
                 .iter()
-                .find(|t| t.path == row.path)
-                .or_else(|| removed.filter(|t| t.path == row.path))?;
+                .find(|t| *t.path == row.path)
+                .or_else(|| removed.filter(|t| *t.path == row.path))?;
             let names = display_names(&s.state, t);
             (t.size == row.size
                 && t.tags.duration == row.duration
@@ -673,7 +673,7 @@ impl State {
         // song (the full catalog rebuild still waits for the batch).
         v.s.generation += 1;
         v.s.models.catalog.tracks.remove(&copy.drop_id);
-        v.s.library.tracks.retain(|t| t.path != copy.path);
+        v.s.library.tracks.retain(|t| *t.path != copy.path);
         v.s.library_dirty = true;
         v.s.listening_dirty = true;
         v.s.queue_changed(v.player);

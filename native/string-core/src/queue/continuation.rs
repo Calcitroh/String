@@ -1,6 +1,6 @@
 //! Choose the next song without publishing a speculative list to the queue or disk.
 
-use super::{Boundary, Catalog, Group, Item, Queue, Repeat};
+use super::{Boundary, Catalog, Group, Item, Queue, Repeat, SongId};
 use rand::{RngExt, SeedableRng, rngs::SmallRng, seq::SliceRandom};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -28,8 +28,8 @@ pub enum NextAction {
 
 #[derive(Debug)]
 struct List {
-    ids: Vec<String>,
-    orig: Vec<String>,
+    ids: Vec<SongId>,
+    orig: Vec<SongId>,
     ctx: Value,
 }
 
@@ -68,7 +68,7 @@ impl Catalog {
         }
         if let Some((_, dir)) = key.rsplit_once('\u{1}')
             && matches!(dir.as_bytes(), [drive, b':', b'\\' | b'/'] if drive.is_ascii_alphabetic())
-            && !self.albums.iter().any(|g| g.key == key)
+            && !self.albums.iter().any(|g| g.key.as_ref() == key)
         {
             return alias(&key[..key.len() - 1]);
         }
@@ -101,37 +101,51 @@ impl Queue {
         let ordered = groups[at.map_or(0, |i| i + 1)..]
             .iter()
             .chain(&groups[..at.unwrap_or(0)]);
-        let mut candidates = ordered.filter_map(|g| {
-            let ids: Vec<_> = g
-                .ids
-                .iter()
-                .filter(|id| lib.playable(id))
-                .cloned()
-                .collect();
-            (!ids.is_empty()).then_some((g, ids))
-        });
-        let (g, orig) = if self.shuffled() {
+        // During shuffled preload the choice is between groups, not songs.
+        // Keep the same candidate order and single random draw, but only
+        // materialize the selected album or artist's songs.
+        let g = if self.shuffled() {
             let recent: HashSet<_> = self.items[..self.ahead()]
                 .iter()
                 .rev()
                 .take(31)
                 .map(|x| &x.id)
                 .collect();
-            let mut pool: Vec<_> = candidates.collect();
-            if pool
-                .iter()
-                .any(|(_, ids)| ids.iter().any(|id| !recent.contains(id)))
-            {
-                pool.retain(|(_, ids)| ids.iter().any(|id| !recent.contains(id)));
+            let mut pool = Vec::new();
+            let mut prefer_new = false;
+            for group in ordered {
+                let mut playable = false;
+                let fresh = group.ids.iter().any(|id| {
+                    if !lib.playable(id) {
+                        return false;
+                    }
+                    playable = true;
+                    !recent.contains(id)
+                });
+                if fresh && !prefer_new {
+                    pool.clear();
+                    prefer_new = true;
+                }
+                if fresh || (playable && !prefer_new) {
+                    pool.push(group);
+                }
             }
             if pool.is_empty() {
                 return None;
             }
             let i = rng.random_range(0..pool.len());
-            pool.swap_remove(i)
+            pool[i]
         } else {
-            candidates.next()?
+            ordered
+                .into_iter()
+                .find(|g| g.ids.iter().any(|id| lib.playable(id)))?
         };
+        let orig: Vec<_> = g
+            .ids
+            .iter()
+            .filter(|id| lib.playable(id))
+            .cloned()
+            .collect();
         let mut ids = orig.clone();
         if self.shuffled() {
             ids.shuffle(rng);
@@ -166,13 +180,13 @@ impl Queue {
         let all: Vec<_> = lib
             .songs
             .iter()
-            .filter(|id| lib.playable(id))
+            .filter_map(|id| lib.playable_id(id))
             .cloned()
             .collect();
         if !all.iter().any(|id| id != cur) {
             return None;
         }
-        let wrap = |orig: Vec<String>, ctx, rng: &mut SmallRng| {
+        let wrap = |orig: Vec<SongId>, ctx, rng: &mut SmallRng| {
             let mut ids = orig.clone();
             if self.shuffled() {
                 ids.retain(|id| id != cur);
@@ -186,21 +200,24 @@ impl Queue {
         if kind == "songs" {
             return Some(wrap(all, songs(), &mut rng));
         }
-        let excludes = matches!(kind, "liked" | "pl" | "search" | "genre" | "album" | "artist");
+        let excludes = matches!(
+            kind,
+            "liked" | "pl" | "search" | "genre" | "album" | "artist"
+        );
         let mut in_list = HashSet::from([cur]);
         if excludes {
-            in_list.extend(self.orig.iter().map(String::as_str));
+            in_list.extend(self.orig.iter().map(|id| id.as_str()));
         }
         let artist = lib
             .tracks
             .get(cur)
-            .map(|s| s.artist_key.as_str())
+            .map(|s| s.artist_key.as_ref())
             .unwrap_or("");
         let (mut same, mut others): (Vec<_>, Vec<_>) = all
             .iter()
             .filter(|id| !in_list.contains(id.as_str()))
             .cloned()
-            .partition(|id| !artist.is_empty() && lib.tracks[id].artist_key == artist);
+            .partition(|id| !artist.is_empty() && lib.tracks[id].artist_key.as_ref() == artist);
         if !same.is_empty() || !others.is_empty() {
             if self.shuffled() {
                 same.shuffle(&mut rng);
@@ -255,7 +272,7 @@ impl Queue {
         }
         if let Some(i) = self.next_index(lib) {
             p.action = NextAction::Start;
-            p.id = Some(self.items[i].id.clone());
+            p.id = Some(self.items[i].id.to_string());
             p.index = Some(i);
         } else if options.autoplay
             && self.repeat() != Repeat::All
@@ -264,7 +281,7 @@ impl Queue {
         {
             if let Some(list) = self.pick_continuation(lib) {
                 p.action = NextAction::Start;
-                p.id = list.ids.first().cloned();
+                p.id = list.ids.first().map(|id| id.to_string());
                 p.list = Some(list);
             } else if user_skip && self.current().is_some_and(|id| lib.playable(id)) {
                 p.action = NextAction::Restart;
@@ -304,7 +321,7 @@ impl Queue {
             self.items.drain(..keep);
             self.position.list_start = self.items.len();
             self.items.extend(list.ids.into_iter().map(Item::song));
-            self.orig = list.orig;
+            self.orig = list.orig.into();
             self.position.ctx = list.ctx;
             self.start(self.position.list_start);
         } else if let Some(i) = p.index {

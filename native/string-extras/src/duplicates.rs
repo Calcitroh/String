@@ -1,7 +1,6 @@
 //! Find copies in the visible library, then merge a selection the person confirmed.
 use crate::{
     edit::display_names,
-    object,
     text::{collate, norm, titles},
     truthy,
 };
@@ -158,10 +157,10 @@ fn pair_key(a: &str, b: &str) -> String {
     }
 }
 pub fn forget_not_same(state: &mut State) {
-    object(&mut state.fields, "notDupes").clear();
+    state.fields.object("notDupes").clear();
 }
 pub fn unhide_all(state: &mut State) {
-    object(&mut state.fields, "hidden").clear();
+    state.fields.object("hidden").clear();
 }
 fn title_parts(title: &str) -> (String, String) {
     let (plain, core) = titles(title);
@@ -318,7 +317,7 @@ pub fn duplicates(lib: &Library, state: &State) -> Vec<DuplicateGroup> {
     out.into_iter().map(|(_, g)| g).collect()
 }
 pub fn mark_not_same(state: &mut State, group: &DuplicateGroup, now_ms: i64) {
-    let pairs = object(&mut state.fields, "notDupes");
+    let pairs = state.fields.object("notDupes");
     for (i, (a, sa)) in group.ids.iter().zip(&group.sets).enumerate() {
         for (b, sb) in group.ids.iter().zip(&group.sets).skip(i + 1) {
             if sa != sb {
@@ -341,7 +340,7 @@ impl CopyToMerge {
         (keep_id != drop_id).then(|| Self {
             keep_id,
             drop_id,
-            path: drop.path.clone(),
+            path: drop.path.to_string(),
         })
     }
 }
@@ -374,7 +373,7 @@ pub fn merge_copy<'a>(
             }
         }
     }
-    let plays = object(&mut state.fields, "plays");
+    let plays = state.fields.object("plays");
     if plays.get(drop).is_some_and(truthy) {
         let old = plays.remove(drop).unwrap();
         let a = plays.get(keep).unwrap_or(&Value::Null);
@@ -420,7 +419,7 @@ pub fn merge_copy<'a>(
     let switch = recycled && state.queue.current() == Some(drop);
     state.queue.replace_track_id(drop, keep, recycled);
     listening.merge(drop, keep);
-    let hidden = object(&mut state.fields, "hidden");
+    let hidden = state.fields.object("hidden");
     if recycled {
         hidden.remove(drop);
     } else {

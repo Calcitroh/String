@@ -1,6 +1,5 @@
 use super::{
-    cards::{self, Card, Target},
-    home,
+    cards, home,
     library::{self, Index, count},
     shelves::{self, Row},
 };
@@ -12,7 +11,6 @@ use crate::{
 };
 use egui::{Rect, Ui};
 use serde_json::Value;
-use std::collections::HashMap;
 
 pub(super) fn set_sort(v: &mut View<'_>, mode: Value) {
     v.s.set_field("albumSort", mode);
@@ -101,13 +99,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     let order = &index.album_order;
     egui::ScrollArea::vertical().show(ui, |ui| {
         let detail = if shelves_on {
-            let singles =
-                v.s.models
-                    .catalog
-                    .albums
-                    .iter()
-                    .filter(|g| g.ids.len() == 1)
-                    .count();
+            let singles = index.singles;
             format!(
                 "{} · {}",
                 count(order.len() - singles, "album"),
@@ -163,35 +155,21 @@ pub fn show_shelf(ui: &mut Ui, v: &mut View<'_>) {
     let index = Index::get(ui, v);
     let rows = shelves::rows(ui, v, &index);
     let shelf = rows.iter().find(|r| r.row == row);
-    let by_route: HashMap<&Route, &Card> = shelf
-        .into_iter()
-        .flat_map(|s| &s.cards)
-        .filter_map(|c| match &c.target {
-            Target::Page(r) => Some((r, c)),
-            _ => None,
-        })
-        .collect();
-    let cards: Vec<&Card> = index
-        .album_order
-        .iter()
-        .filter_map(|&i| match &index.albums[i].card.target {
-            Target::Page(r) => by_route.get(r).copied(),
-            _ => None,
-        })
-        .collect();
+    let cards = shelf.map(|s| s.ordered(&index));
     egui::ScrollArea::vertical().show(ui, |ui| {
         let r = library::title_bar(
             ui,
             30.,
             row.title(),
-            &count(cards.len(), "album"),
+            &count(cards.as_ref().map_or(0, |c| c.len()), "album"),
             SORT_W + 9.,
         );
         sort_bar(ui, v, r.right(), r.top());
         ui.add_space(15.);
-        if cards.is_empty() {
+        if let Some(cards) = cards.filter(|c| c.len() != 0) {
+            cards::grid(ui, v, cards, false);
+        } else {
             library::note(ui, "Nothing on this shelf right now");
         }
-        cards::grid(ui, v, cards, false);
     });
 }

@@ -29,6 +29,7 @@ use egui::{
     vec2,
 };
 use serde_json::{Value, json};
+use string_core::queue::SongId;
 use std::{
     cmp::Reverse,
     path::{Path, PathBuf},
@@ -212,8 +213,8 @@ pub fn is_open() -> bool {
     s.menu.is_some() || s.dialog.is_some()
 }
 /// Ask for a name, then make the playlist with these songs; `open` also goes to its page.
-pub fn new_playlist(v: &View<'_>, ids: Vec<String>, open: bool) {
-    prompt_playlist(v, Kind::Picker { ids: ids.into() }, open, None);
+pub fn new_playlist(v: &View<'_>, ids: Ids, open: bool) {
+    prompt_playlist(v, Kind::Picker { ids }, open, None);
 }
 /// Ask for a name, then make an empty playlist in this category and go to it.
 pub fn new_playlist_in(v: &View<'_>, cat: &str) {
@@ -352,22 +353,7 @@ pub fn long(seconds: f64) -> String {
         format!("{s} sec")
     }
 }
-/// "Today", "Yesterday", "3 days ago", then the date.
-pub fn when(ms: i64) -> String {
-    use chrono::Datelike;
-    let Some(t) = chrono::DateTime::from_timestamp_millis(ms).filter(|_| ms > 0) else {
-        return String::new();
-    };
-    let day = t.with_timezone(&chrono::Local).date_naive();
-    let today = chrono::Local::now().date_naive();
-    match (today - day).num_days() {
-        i64::MIN..1 => "Today".into(),
-        1 => "Yesterday".into(),
-        d @ 2..7 => format!("{d} days ago"),
-        _ if day.year() == today.year() => day.format("%b %-d").to_string(),
-        _ => day.format("%b %-d, %Y").to_string(),
-    }
-}
+
 pub fn is_liked(s: &Session, id: &str) -> bool {
     match &s.field("liked")[id] {
         Value::Null | Value::Bool(false) => false,
@@ -376,9 +362,12 @@ pub fn is_liked(s: &Session, id: &str) -> bool {
     }
 }
 pub fn same_ctx(a: &Value, b: &Value) -> bool {
-    a["kind"].is_string()
-        && a["kind"] == b["kind"]
-        && a["key"].as_str().unwrap_or("") == b["key"].as_str().unwrap_or("")
+    b["kind"]
+        .as_str()
+        .is_some_and(|kind| is_ctx(a, kind, b["key"].as_str().unwrap_or("")))
+}
+pub fn is_ctx(value: &Value, kind: &str, key: &str) -> bool {
+    value["kind"].as_str() == Some(kind) && value["key"].as_str().unwrap_or("") == key
 }
 /// The list's name as it is now (a renamed playlist shows its new name).
 pub fn ctx_name(m: &Models, c: &Value) -> String {
@@ -387,7 +376,7 @@ pub fn ctx_name(m: &Models, c: &Value) -> String {
     let group = |groups: &[string_core::queue::Group]| {
         groups
             .iter()
-            .find(|g| g.key == key)
+            .find(|g| g.key.as_ref() == key)
             .map_or(stored, |g| &g.name)
             .to_owned()
     };
@@ -408,11 +397,11 @@ pub fn ctx_name(m: &Models, c: &Value) -> String {
 }
 /// The page a list lives on, when it has one.
 pub fn ctx_route(c: &Value) -> Option<Route> {
-    let key = || c["key"].as_str().unwrap_or("").to_owned();
+    let key = || c["key"].as_str().unwrap_or("");
     match c["kind"].as_str()? {
-        "album" => Some(Route::Album(key())),
-        "artist" => Some(Route::Artist(key())),
-        "pl" => Some(Route::Playlist(key())),
+        "album" => Some(Route::Album(key().into())),
+        "artist" => Some(Route::Artist(key().into())),
+        "pl" => Some(Route::Playlist(key().into())),
         "liked" => Some(Route::Liked),
         "songs" => Some(Route::Songs),
         _ => None,
@@ -422,14 +411,17 @@ fn named(m: &Models, c: &Value) -> Value {
     json!({"kind": c["kind"], "key": c["key"].as_str().unwrap_or(""), "name": ctx_name(m, c)})
 }
 fn title_of(m: &Models, id: &str) -> String {
-    m.by_id.get(id).map(|s| s.title.clone()).unwrap_or_default()
+    m.by_id
+        .get(id)
+        .map(|s| s.title.to_string())
+        .unwrap_or_default()
 }
 
 /* ---------- playlists and the queue in the session ---------- */
 
 impl Session {
     /// Queue songs by hand, next or after the others queued by hand. Returns the ones taken.
-    pub fn enqueue(&mut self, p: &Player, ids: &[String], later: bool) -> Vec<String> {
+    pub fn enqueue(&mut self, p: &Player, ids: &[impl AsRef<str>], later: bool) -> Vec<String> {
         let added = self.state.queue.insert(ids, later, &self.models.catalog);
         if !added.is_empty() {
             self.queue_changed(p);
@@ -449,8 +441,8 @@ impl Session {
         }
         Some(pl)
     }
-    fn lists_changed(&mut self) {
-        self.models.refresh_lists(&self.state);
+    fn playlists_changed(&mut self) {
+        self.models.refresh_playlists(&self.state);
         self.generation += 1;
         self.state_dirty = true;
     }
@@ -465,7 +457,7 @@ impl Session {
     pub fn playlist_set_pic(&mut self, key: &str, pic: Option<&str>) {
         let old = playlist_tree::set_pic(&mut self.state.fields, key, pic);
         if old.as_deref() != pic {
-            self.lists_changed();
+            self.playlists_changed();
             self.forget_pic(old);
         }
     }
@@ -473,42 +465,51 @@ impl Session {
     pub fn playlist_place(&mut self, key: &str, to: &playlist_tree::Spot) -> bool {
         let moved = playlist_tree::move_playlist(&mut self.state.fields, key, to);
         if moved {
-            self.lists_changed();
+            self.playlists_changed();
         }
         moved
     }
     pub fn category_new(&mut self, name: &str) -> String {
         let id = playlist_tree::new_cat(&mut self.state.fields, name);
-        self.lists_changed();
+        self.playlists_changed();
         id
     }
     pub fn category_rename(&mut self, id: &str, name: &str) {
         if playlist_tree::rename_cat(&mut self.state.fields, id, name) {
-            self.lists_changed();
+            self.playlists_changed();
         }
     }
     /// Fold a category shut or open it. Nothing else changes, so lists built from the playlists stay.
     pub fn category_toggle(&mut self, id: &str) {
-        if playlist_tree::toggle_cat(&mut self.state.fields, id).is_some() {
-            self.models.refresh_lists(&self.state);
+        if let Some(closed) = playlist_tree::toggle_cat(&mut self.state.fields, id) {
+            if let Some(cat) = self.models.playlist_cats.iter_mut().find(|c| c.id == id) {
+                cat.closed = closed;
+                self.models.playlists_changed();
+            } else {
+                self.models.refresh_playlists(&self.state);
+            }
             self.state_dirty = true;
         }
     }
     /// Returns the deleted category's name.
     pub fn category_delete(&mut self, id: &str) -> Option<String> {
         let name = playlist_tree::delete_cat(&mut self.state.fields, id)?;
-        self.lists_changed();
+        self.playlists_changed();
         Some(name)
     }
     pub fn category_move(&mut self, id: &str, before: Option<&str>) -> bool {
         let moved = playlist_tree::move_cat(&mut self.state.fields, id, before);
         if moved {
-            self.lists_changed();
+            self.playlists_changed();
         }
         moved
     }
-    /// Each playlist entry in order: its place in the items and its song id and added time.
-    pub fn playlist_entries(&self, key: &str) -> Vec<(usize, String, i64)> {
+    /// Raw item positions survive hidden, missing and malformed entries. Borrow
+    /// each path directly from the playlist while building a page or a menu.
+    pub fn playlist_rows<'a>(
+        &'a self,
+        key: &str,
+    ) -> impl Iterator<Item = (usize, &'a str, i64)> + use<'a> {
         self.field("playlists")
             .as_array()
             .into_iter()
@@ -519,20 +520,23 @@ impl Session {
             .flatten()
             .enumerate()
             .filter_map(|(i, v)| {
-                let id = v.as_str().or(v["id"].as_str())?;
+                let id = v.as_str().or_else(|| v["id"].as_str())?;
                 let at = v["at"].as_f64().unwrap_or(0.) as i64;
-                Some((i, id.to_owned(), at))
+                Some((i, id, at))
             })
+    }
+    pub fn playlist_entries(&self, key: &str) -> Vec<(usize, String, i64)> {
+        self.playlist_rows(key)
+            .map(|(i, id, at)| (i, id.to_owned(), at))
             .collect()
     }
-    pub fn new_playlist(&mut self, name: &str, ids: &[String]) -> String {
+    pub fn new_playlist(&mut self, name: &str, ids: &[SongId]) -> String {
         let now = chrono::Local::now().timestamp_millis();
         let id = format!("{:x}", rand::random::<u64>());
         let lists = self
             .state
             .fields
-            .entry("playlists")
-            .or_insert_with(|| json!([]));
+            .get_or_insert_with("playlists", || json!([]));
         if !lists.is_array() {
             *lists = json!([]);
         }
@@ -543,11 +547,11 @@ impl Session {
             .push(json!({"id": id, "name": name, "items": items, "created": now, "updated": now}));
         // Outside any category: last of those, before the categories, as the sidebar shows it.
         playlist_tree::regroup(&mut self.state.fields);
-        self.lists_changed();
+        self.playlists_changed();
         id
     }
     /// Add the songs the playlist doesn't have yet. Returns those.
-    pub fn playlist_add(&mut self, key: &str, ids: &[String]) -> Vec<String> {
+    pub fn playlist_add(&mut self, key: &str, ids: &[impl AsRef<str>]) -> Vec<String> {
         let now = chrono::Local::now().timestamp_millis();
         let Some(pl) = self.playlist_items(key) else {
             return vec![];
@@ -555,13 +559,13 @@ impl Session {
         let items = pl["items"].as_array_mut().unwrap();
         let mut seen: std::collections::HashSet<&str> = items.iter()
             .filter_map(|v| v.as_str().or_else(|| v["id"].as_str())).collect();
-        let fresh: Vec<_> = ids.iter().filter(|id| seen.insert(id.as_str())).cloned().collect();
+        let fresh: Vec<_> = ids.iter().map(AsRef::as_ref).filter(|id| seen.insert(*id)).map(str::to_owned).collect();
         if fresh.is_empty() {
             return fresh;
         }
         items.extend(fresh.iter().map(|id| json!({"id": id, "at": now})));
         pl["updated"] = now.into();
-        self.lists_changed();
+        self.playlists_changed();
         fresh
     }
     pub fn playlist_rename(&mut self, key: &str, name: &str) {
@@ -574,7 +578,7 @@ impl Session {
         {
             pl["name"] = name.into();
             pl["updated"] = chrono::Local::now().timestamp_millis().into();
-            self.lists_changed();
+            self.playlists_changed();
         }
     }
     /// Returns the deleted playlist's name.
@@ -582,7 +586,7 @@ impl Session {
         let lists = self.state.fields.get_mut("playlists")?.as_array_mut()?;
         let i = lists.iter().position(|p| p["id"] == key)?;
         let gone = lists.remove(i);
-        self.lists_changed();
+        self.playlists_changed();
         self.forget_pic(gone["pic"].as_str().map(str::to_owned));
         Some(gone["name"].as_str().unwrap_or("").to_owned())
     }
@@ -602,7 +606,7 @@ impl Session {
         });
         if items.len() != before {
             pl["updated"] = now.into();
-            self.lists_changed();
+            self.playlists_changed();
         }
     }
     /// Move the entries at these places so they sit before the entry now at `before`.
@@ -631,7 +635,7 @@ impl Session {
         let at = at.min(items.len());
         items.splice(at..at, moving);
         pl["updated"] = now.into();
-        self.lists_changed();
+        self.playlists_changed();
     }
     /// The title becomes the artist and the artist the title. Returns the new pair.
     pub fn swap_names(&mut self, p: &Player, id: &str) -> Option<(String, String)> {
@@ -639,15 +643,14 @@ impl Session {
             return None;
         }
         let song = self.models.by_id.get(id)?;
-        let (title, artist) = (song.artist.clone(), song.title.clone());
+        let (title, artist) = (song.artist.to_string(), song.title.to_string());
         if title.is_empty() {
             return None;
         }
         let edits = self
             .state
             .fields
-            .entry("edits")
-            .or_insert_with(|| json!({}));
+            .get_or_insert_with("edits", || json!({}));
         if !edits.is_object() {
             *edits = json!({});
         }
@@ -666,7 +669,7 @@ impl Session {
 
 /* ---------- actions, each with the line it says ---------- */
 
-pub fn play_next(v: &mut View<'_>, ids: &[String]) {
+pub fn play_next(v: &mut View<'_>, ids: &[SongId]) {
     v.s.enqueue(v.player, ids, false);
     v.views.toast.set(if let [id] = ids {
         format!("{} plays next", title_of(&v.s.models, id))
@@ -675,7 +678,7 @@ pub fn play_next(v: &mut View<'_>, ids: &[String]) {
     });
 }
 /// Add to the queue and say what was really added.
-pub fn queue_tracks(v: &mut View<'_>, ids: &[String]) {
+pub fn queue_tracks(v: &mut View<'_>, ids: &[SongId]) {
     let added = v.s.enqueue(v.player, ids, true);
     let name = match &added[..] {
         [] => return,
@@ -711,7 +714,7 @@ pub fn move_to_category(v: &mut View<'_>, key: &str, cat: Option<String>) {
         v.views.toast.set(format!("Moved {name} {into}"));
     }
 }
-pub fn add_to_playlist(v: &mut View<'_>, key: &str, ids: &[String]) {
+pub fn add_to_playlist(v: &mut View<'_>, key: &str, ids: &[SongId]) {
     let Some(name) =
         v.s.models
             .playlists
@@ -728,7 +731,7 @@ pub fn add_to_playlist(v: &mut View<'_>, key: &str, ids: &[String]) {
         _ => format!("{} added to {name}", plural(fresh.len(), "song")),
     });
 }
-pub fn toggle_like(v: &mut View<'_>, ids: &[String]) {
+pub fn toggle_like(v: &mut View<'_>, ids: &[SongId]) {
     let on = !ids.iter().all(|id| is_liked(v.s, id));
     v.s.toggle_like(ids);
     v.views.toast.set(if on {
@@ -923,9 +926,10 @@ fn entries(v: &View<'_>, m: &Menu) -> Vec<Entry> {
         Kind::Track { ids, origin } => {
             let one = ids.len() == 1;
             let song = v.s.models.by_id.get(&ids[0]).filter(|_| one);
-            out.push(Entry::Head(
-                song.map_or_else(|| plural(ids.len(), "song"), |s| s.title.clone()),
-            ));
+            out.push(Entry::Head(song.map_or_else(
+                || plural(ids.len(), "song"),
+                |s| s.title.to_string(),
+            )));
             out.push(item("Play", "playf", Cmd::Play));
             out.push(item("Play next", "playnext", Cmd::PlayNext));
             out.push(item("Add to queue", "queue", Cmd::Queue));
@@ -966,19 +970,19 @@ fn entries(v: &View<'_>, m: &Menu) -> Vec<Entry> {
                     ));
                 }
                 if hooks().edit_info.is_some() {
-                    out.push(item("Edit info", "pencil", Cmd::EditInfo(s.id.clone())));
+                    out.push(item("Edit info", "pencil", Cmd::EditInfo(s.id.as_str().to_owned())));
                 }
                 if !s.artist.is_empty() {
                     out.push(item(
                         "Swap title and artist",
                         "swap",
-                        Cmd::Swap(s.id.clone()),
+                        Cmd::Swap(s.id.as_str().to_owned()),
                     ));
                 }
                 out.push(item(
                     "Show in Explorer",
                     "folder",
-                    Cmd::Reveal(s.path.clone().into()),
+                    Cmd::Reveal(s.path.as_ref().into()),
                 ));
             }
         }
@@ -1015,7 +1019,7 @@ fn entries(v: &View<'_>, m: &Menu) -> Vec<Entry> {
                 && let Some(dir) = list_ids(v, ctx, visible)
                     .first()
                     .and_then(|id| v.s.models.by_id.get(id))
-                    .and_then(|s| Path::new(&s.path).parent())
+                    .and_then(|s| Path::new(&*s.path).parent())
             {
                 out.push(Entry::Sep);
                 out.push(item("Show in Explorer", "folder", Cmd::Reveal(dir.into())));
@@ -1170,8 +1174,11 @@ fn show_menu(ctx: &Context, v: &mut View<'_>) {
     menu.fresh = false;
     let list = entries(v, &menu);
     let measure = ctx.layer_painter(egui::LayerId::background());
-    let text_w =
-        |t: &str, f: egui::FontId| measure.layout_no_wrap(t.into(), f, pal().text).size().x;
+    let text_w = |t: &str, f: egui::FontId| {
+        super::labels::unwrapped(&measure, t, f, pal().text)
+            .size()
+            .x
+    };
     let wide = list
         .iter()
         .map(|e| match e {
@@ -1707,7 +1714,7 @@ pub fn ghost(ctx: &Context, at: Pos2, text: String, hi: Tint) {
     p.rect(r, 0, Color32::BLACK, (1., hi.ink(0.6)), StrokeKind::Inside);
     p.galley(r.min + vec2(12., 8.), galley, Color32::WHITE);
 }
-pub fn drag_text(m: &Models, ids: &[String]) -> String {
+pub fn drag_text(m: &Models, ids: &[SongId]) -> String {
     match ids {
         [id] => title_of(m, id),
         _ => plural(ids.len(), "song"),
@@ -1731,7 +1738,7 @@ pub fn overlay(ui: &mut Ui, v: &mut View<'_>) {
                 .queue
                 .current()
                 .filter(|_| v.views.overlay.is_some())
-                .map(str::to_owned)
+                .map(SongId::from)
                 .into_iter()
                 .collect();
         new_playlist(v, ids, false);
@@ -1895,9 +1902,9 @@ pub mod smoke {
                     .is_some_and(|s| s.title.to_lowercase().contains(&word))
             })
             .collect();
-        let ids: Ids = shown.iter().map(|e| e.1.clone()).collect();
+        let ids: Ids = shown.iter().map(|e| e.1.as_str().into()).collect();
         let mut selection = crate::ui::songs::Selection::default();
-        selection.bind(&ids, Some(&shown.iter().map(|e| e.2).collect::<Vec<_>>()));
+        selection.bind(&ids, Some(&shown.iter().map(|e| e.2).collect()));
         selection.indices.extend(0..ids.len());
         track_menu(
             ids.clone(),
@@ -1921,7 +1928,7 @@ pub mod smoke {
             let songs = v.s.models.songs.clone();
             for (name, skip) in [("Long drive", 0), ("Slow ones", 3)] {
                 if v.s.models.playlists.len() < 3 {
-                    let some: Vec<String> = songs.iter().skip(skip).take(4).cloned().collect();
+                    let some: Vec<_> = songs.iter().skip(skip).take(4).cloned().collect();
                     v.s.new_playlist(name, &some);
                 }
             }
@@ -1986,7 +1993,7 @@ pub mod smoke {
         playlist_ready(v)
             && pic.is_some_and(|c| {
                 v.covers.get(&c, Size::Medium, tint).is_some()
-                    && v.covers.get(&c, Size::Large, tint).is_some()
+                    && v.covers.playlist_light(&c, tint, false).is_some()
                     && v.covers.get(&c, v.covers.row_size(32.), tint).is_some()
             })
     }
@@ -2042,7 +2049,7 @@ pub mod smoke {
         ready(v)
             && lead.is_none_or(|c| {
                 v.covers.get(&c, Size::Medium, tint).is_some()
-                    && v.covers.get(&c, Size::Large, tint).is_some()
+                    && v.covers.playlist_light(&c, tint, false).is_some()
             })
     }
     pub fn dialog_ready(v: &mut View<'_>) -> bool {
@@ -2171,7 +2178,7 @@ mod tests {
             v.views.filter = "One".into();
             let filtered = click_detail_more(ctx, v);
             run(ctx, v, album.clone(), Cmd::NewPlaylist);
-            v.s.library.tracks.retain(|t| t.path != "b.wav");
+            v.s.library.tracks.retain(|t| &*t.path != "b.wav");
             v.s.rebuild();
             state().dialog.as_mut().unwrap().answer = Some(true);
             let _ = ctx.run_ui(Default::default(), |_| show_dialog(ctx, v));
@@ -2182,7 +2189,7 @@ mod tests {
                 contents.push(order(v.s, &key));
             }
             assert_eq!(contents, ["a.wav", "a.wav", "a.wav"]);
-            assert_eq!(playing, ids[1], "Play resumes the current song");
+            assert_eq!(playing, ids[1].as_str(), "Play resumes the current song");
             assert!(
                 matches!(filtered, Kind::List { visible: Some(ids), .. } if ids.as_ref() == ["a.wav"])
             );
@@ -2423,7 +2430,7 @@ mod tests {
             let name = crate::playlist_art::import(&dir, &key, &from).unwrap();
             crate::playlist_art::apply(v, &key, &name);
             let pic = v.s.models.playlists[0].pic.clone().expect("a picture");
-            assert_eq!(std::path::Path::new(&pic.file), dir.join(&name));
+            assert_eq!(std::path::Path::new(pic.file()), dir.join(&name));
             // A new picture replaces the old one: its file goes once that is saved (`storage.rs`).
             let second = crate::playlist_art::import(&dir, &key, &from).unwrap();
             crate::playlist_art::apply(v, &key, &second);
@@ -2492,9 +2499,12 @@ mod tests {
                 ctx.memory(|m| m.area_rect(layer.id)).unwrap().height()
             };
             // The picker with no playlists yet: a short menu.
-            playlist_picker(vec!["a.wav".to_owned()], pos2(100., 100.));
+            playlist_picker(
+                vec![SongId::from("a.wav")],
+                pos2(100., 100.),
+            );
             let short = frames(v);
-            let one = vec!["a.wav".to_owned()];
+            let one = vec![SongId::from("a.wav")];
             track_menu(
                 one.clone(),
                 pos2(100., 100.),
@@ -2521,12 +2531,9 @@ mod tests {
     #[test]
     fn playlists_add_once_move_remove_rename_and_delete() {
         let mut s = Session::new(State::default(), Listening::default(), Library::default());
-        let ids: Vec<String> = "abcde".chars().map(String::from).collect();
+        let ids: Ids = "abcde".chars().map(String::from).map(Into::into).collect();
         let key = s.new_playlist("Mix", &ids);
-        assert_eq!(
-            s.playlist_add(&key, &["c".into(), "f".into(), "f".into()]),
-            ["f"]
-        );
+        assert_eq!(s.playlist_add(&key, &["c", "f", "f"]), ["f"]);
         assert_eq!(order(&s, &key), "abcdef");
         // b and d go before f; then a goes to the end; then e to the front.
         s.playlist_move(&key, &[1, 3], 5);
@@ -2550,7 +2557,7 @@ mod tests {
             "playlists",
             json!([{"id":"p","name":"Old","items":["a",{"id":"b","at":5}]}]),
         );
-        assert_eq!(s.playlist_add("p", &["a".into(), "c".into()]), ["c"]);
+        assert_eq!(s.playlist_add("p", &["a", "c"]), ["c"]);
         assert_eq!(order(&s, "p"), "abc");
         assert_eq!(s.playlist_entries("p")[1].2, 5);
     }
@@ -2561,8 +2568,12 @@ mod tests {
         assert_eq!(long(22.4), "22 sec");
         assert_eq!(long(107.), "1 min 47 sec");
         assert_eq!(long(7500.), "2 hr 5 min");
-        assert_eq!(when(0), "");
-        assert_eq!(when(chrono::Local::now().timestamp_millis()), "Today");
+        use crate::ui::row_dates::Detail;
+        assert_eq!(&*Detail::Playlist(0).text(0), "");
+        assert_eq!(
+            &*Detail::Playlist(chrono::Local::now().timestamp_millis()).text(0),
+            "Today"
+        );
         let c = json!({"kind":"search","key":"sun"});
         assert_eq!(ctx_name(&Models::default(), &c), "“sun”");
         assert!(ctx_route(&c).is_none());

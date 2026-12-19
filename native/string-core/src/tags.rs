@@ -20,6 +20,7 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom},
     path::Path,
+    sync::Arc,
 };
 
 pub(crate) fn zero<T: Default + PartialEq>(v: &T) -> bool {
@@ -29,31 +30,31 @@ pub(crate) fn zero<T: Default + PartialEq>(v: &T) -> bool {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Tags {
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub format: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub title: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub artist: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub album: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub album_artist: String,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub format: Arc<str>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub title: Arc<str>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub artist: Arc<str>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub album: Arc<str>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub album_artist: Arc<str>,
     #[serde(skip_serializing_if = "zero", deserialize_with = "lenient_u32")]
     pub track: u32,
     #[serde(skip_serializing_if = "zero", deserialize_with = "lenient_u32")]
     pub disc: u32,
     #[serde(skip_serializing_if = "zero", deserialize_with = "lenient_u32")]
     pub year: u32,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub genre: String,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub genre: Arc<str>,
     #[serde(skip_serializing_if = "zero", deserialize_with = "lenient_f64")]
     pub duration: f64,
 }
 // String 1.x reads these numbers from the songs' own tags with no upper limit (a WAV can say track 4294967296), and
 // one value that doesn't fit would otherwise stop the whole library cache from opening. Too big becomes the largest
 // that fits; anything that isn't a number becomes 0.
-fn lenient_u32<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+pub(crate) fn lenient_u32<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     Ok(match serde_json::Value::deserialize(d)? {
         serde_json::Value::Number(n) => n
             .as_u64()
@@ -64,7 +65,7 @@ fn lenient_u32<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> 
         _ => 0,
     })
 }
-fn lenient_f64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+pub(crate) fn lenient_f64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
     Ok(match serde_json::Value::deserialize(d)? {
         serde_json::Value::Number(n) => n.as_f64().filter(|v| v.is_finite() && *v >= 0.).unwrap_or(0.),
         serde_json::Value::String(s) => s.trim().parse().ok().filter(|v: &f64| v.is_finite() && *v >= 0.).unwrap_or(0.),
@@ -643,13 +644,13 @@ impl Id3 {
                 .to_owned()
         };
         if t.title.is_empty() {
-            t.title = field(&tail[3..33]);
+            t.title = field(&tail[3..33]).into();
         }
         if t.artist.is_empty() {
-            t.artist = field(&tail[33..63]);
+            t.artist = field(&tail[33..63]).into();
         }
         if t.album.is_empty() {
-            t.album = field(&tail[63..93]);
+            t.album = field(&tail[63..93]).into();
         }
         if t.year == 0 {
             t.year = year(&field(&tail[93..97]));
@@ -956,15 +957,15 @@ mod tests {
         id3.text(b"TIT2", b"\x07AB");
         id3.text(b"TPE1", b"\0Neighbor");
         id3.text(b"TIT2", b"\x03Title");
-        assert_eq!(id3.meta.tags.title, "Title");
-        assert_eq!(id3.meta.tags.artist, "Neighbor");
+        assert_eq!(id3.meta.tags.title.as_ref(), "Title");
+        assert_eq!(id3.meta.tags.artist.as_ref(), "Neighbor");
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("song.mp3");
         let mut tail = [0; 128];
         tail[..11].copy_from_slice(b"TAGFallback");
         fs::write(&path, cbr_mp3(Some((b"TIT2", b"\x07AB")), &tail)).unwrap();
-        assert_eq!(read(&path).unwrap().tags.title, "Fallback");
+        assert_eq!(read(&path).unwrap().tags.title.as_ref(), "Fallback");
     }
 
     #[test]
@@ -1009,8 +1010,8 @@ mod tests {
         ] {
             fs::write(&path, cbr_mp3(frame, &tail)).unwrap();
             let meta = read(&path).unwrap();
-            assert_eq!(meta.tags.title, title);
-            assert_eq!(meta.tags.artist, "APE artist");
+            assert_eq!(meta.tags.title.as_ref(), title);
+            assert_eq!(meta.tags.artist.as_ref(), "APE artist");
             assert_eq!(meta.tags.track, 4);
             assert_eq!(meta.lyrics.as_deref(), Some("First line"));
             assert_eq!(meta.cover_mime.as_deref(), Some("image/gif"));
@@ -1031,8 +1032,8 @@ mod tests {
         tail.extend(v1);
         fs::write(&path, cbr_mp3(None, &tail)).unwrap();
         let meta = read(&path).unwrap();
-        assert_eq!(meta.tags.title, "Legacy");
-        assert_eq!(meta.tags.artist, "APE artist");
+        assert_eq!(meta.tags.title.as_ref(), "Legacy");
+        assert_eq!(meta.tags.artist.as_ref(), "APE artist");
         assert_eq!(picture(&path).unwrap().as_deref(), Some(gif.as_slice()));
     }
 }

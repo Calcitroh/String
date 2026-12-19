@@ -6,7 +6,7 @@
 //! 3. Discover New refuses mediocre matches rather than padding with charts or random genres.
 
 use crate::{
-    audio_brain::{AudioBrainStore, cosine_similarity},
+    audio_brain::{AudioBrainStore, store::Fingerprint},
     genres::{
         clean::canonical, lastfm::LastFm, listenbrainz::ListenBrainz, musicbrainz::MusicBrainz,
     },
@@ -118,14 +118,21 @@ impl FeedbackStore {
     }
 
     pub fn artist_dismissals(&self, playlist_id: &str, artist: &str) -> u32 {
-        let a = norm(artist);
+        self.dismissals_for_key(playlist_id, &norm(artist))
+    }
+
+    fn dismissals_for_key(&self, playlist_id: &str, artist_key: &str) -> u32 {
         let pl_n = self
             .playlists
             .get(playlist_id)
-            .and_then(|p| p.dismissed_artists.get(&a))
+            .and_then(|p| p.dismissed_artists.get(artist_key))
             .copied()
             .unwrap_or(0);
-        let gl_n = self.global_dismissed_artists.get(&a).copied().unwrap_or(0);
+        let gl_n = self
+            .global_dismissed_artists
+            .get(artist_key)
+            .copied()
+            .unwrap_or(0);
         pl_n.max(gl_n)
     }
 
@@ -150,11 +157,11 @@ impl FeedbackStore {
 
 /// Lightweight snapshot of a library track used for offline suggestion scoring.
 #[derive(Debug, Clone)]
-pub struct LibrarySong {
-    pub id: String,
-    pub title: String,
-    pub artist: String,
-    pub genres: Vec<String>,
+pub struct LibrarySong<S = String, G = Vec<String>> {
+    pub id: S,
+    pub title: S,
+    pub artist: S,
+    pub genres: G,
     /// Seconds heard in total (String + imported Spotify history).
     pub heard_secs: f64,
     /// Days since last play (`None` if never played).
@@ -185,31 +192,105 @@ pub fn rank_library(
     skip_ids: &HashSet<String>,
 ) -> Vec<LibrarySuggestion> {
     let in_playlist: HashSet<&str> = playlist_song_ids.iter().map(String::as_str).collect();
+    rank_library_rows(
+        playlist_id,
+        &in_playlist,
+        all_songs,
+        audio,
+        feedback,
+        limit,
+        skip_ids,
+    )
+}
+
+/// Adapter for callers with an ordinary slice. Repeated IDs use the last record.
+pub fn rank_library_rows<S: AsRef<str>>(
+    playlist_id: &str,
+    in_playlist: &HashSet<&str>,
+    all_songs: &[LibrarySong<S>],
+    audio: &AudioBrainStore,
+    feedback: &FeedbackStore,
+    limit: usize,
+    skip_ids: &HashSet<String>,
+) -> Vec<LibrarySuggestion> {
     if in_playlist.is_empty() {
         return Vec::new();
     }
 
-    let by_id: HashMap<&str, &LibrarySong> = all_songs.iter().map(|s| (s.id.as_str(), s)).collect();
+    let by_id: HashMap<&str, &LibrarySong<S>> =
+        all_songs.iter().map(|s| (s.id.as_ref(), s)).collect();
+
+    rank_library_from(
+        playlist_id,
+        in_playlist,
+        LibrarySource {
+            rows: all_songs.iter().map(LibrarySong::borrowed),
+            lookup: |id: &str| by_id.get(id).map(|s| s.borrowed()),
+        },
+        audio,
+        feedback,
+        limit,
+        skip_ids,
+    )
+}
+
+impl<S: AsRef<str>> LibrarySong<S> {
+    fn borrowed(&self) -> LibrarySong<&str, &[String]> {
+        LibrarySong {
+            id: self.id.as_ref(),
+            artist: self.artist.as_ref(),
+            title: self.title.as_ref(),
+            genres: &self.genres,
+            heard_secs: self.heard_secs,
+            days_since_played: self.days_since_played,
+            session_affinity: self.session_affinity,
+            playlist_affinity: self.playlist_affinity,
+        }
+    }
+}
+
+/// Rows in display order and a lookup into the same visible snapshot.
+/// This lets the player reuse its catalog index and describe one track at a time.
+pub struct LibrarySource<Rows, Lookup> {
+    pub rows: Rows,
+    pub lookup: Lookup,
+}
+
+pub fn rank_library_from<'a, G: AsRef<[String]>>(
+    playlist_id: &str,
+    in_playlist: &HashSet<&str>,
+    source: LibrarySource<
+        impl Iterator<Item = LibrarySong<&'a str, G>>,
+        impl Fn(&str) -> Option<LibrarySong<&'a str, G>>,
+    >,
+    audio: &AudioBrainStore,
+    feedback: &FeedbackStore,
+    limit: usize,
+    skip_ids: &HashSet<String>,
+) -> Vec<LibrarySuggestion> {
+    if in_playlist.is_empty() {
+        return Vec::new();
+    }
+    let LibrarySource {
+        rows: all_songs,
+        lookup,
+    } = source;
 
     // Seed songs: current playlist songs + previously accepted suggestions (taste reinforcement).
-    let mut seed_embs: Vec<(String, String, &[i8])> = Vec::new();
+    let mut seed_embs = Vec::new();
     let mut seed_genres: HashMap<String, f32> = HashMap::new();
     let mut seed_artists: HashSet<String> = HashSet::new();
 
-    for &id in &in_playlist {
-        if let Some(song) = by_id.get(id) {
-            seed_artists.insert(norm(&song.artist));
-            for g in &song.genres {
+    for &id in in_playlist {
+        if let Some(song) = lookup(id) {
+            seed_artists.insert(norm(song.artist));
+            for g in song.genres.as_ref() {
                 *seed_genres.entry(canonical(g)).or_default() += 1.0;
             }
             if let Some(prof) = audio.get(id)
                 && !prof.embedding.is_empty()
             {
-                seed_embs.push((
-                    song.id.clone(),
-                    song.title.clone(),
-                    prof.embedding.as_slice(),
-                ));
+                seed_embs.push((song.title, Fingerprint::new(&prof.embedding)));
             }
         }
     }
@@ -217,64 +298,112 @@ pub fn rank_library(
         if let Some(prof) = audio.get(acc)
             && !prof.embedding.is_empty()
             && !in_playlist.contains(acc.as_str())
-            && let Some(song) = by_id.get(acc.as_str())
+            && let Some(song) = lookup(acc.as_str())
         {
-            seed_embs.push((
-                song.id.clone(),
-                song.title.clone(),
-                prof.embedding.as_slice(),
-            ));
+            seed_embs.push((song.title, Fingerprint::new(&prof.embedding)));
         }
     }
 
     // Dismissed sonic directions: push away from tracks the user rejected on this playlist.
-    let dismissed_embs: Vec<&[i8]> = feedback
+    let dismissed_embs: Vec<_> = feedback
         .dismissed_ids_for(playlist_id)
         .iter()
         .filter_map(|id| audio.get(id))
         .filter(|p| !p.embedding.is_empty())
-        .map(|p| p.embedding.as_slice())
+        .map(|p| Fingerprint::new(&p.embedding))
         .take(24)
         .collect();
 
     let total_genre_weight: f32 = seed_genres.values().sum::<f32>().max(1.0);
     let has_audio_seeds = !seed_embs.is_empty();
 
-    let mut scored: Vec<LibrarySuggestion> = Vec::new();
+    // An entry outside the best batch can never be promoted by appending
+    // candidates: either two better songs by that artist or a whole better
+    // batch already precede it. Keep ties in the original display order.
+    let limit = limit.max(1);
+    let trim_at = limit.saturating_mul(2).max(64);
+    let trim = |scored: &mut Vec<LibrarySuggestion>| {
+        scored.sort_by(|a, b| b.score.total_cmp(&a.score));
+        let mut per_artist: HashMap<String, usize> = HashMap::new();
+        let mut room = limit;
+        scored.retain(|item| {
+            if room == 0 {
+                return false;
+            }
+            let key = lookup(item.id.as_str())
+                .map(|s| norm(s.artist))
+                .unwrap_or_default();
+            let count = per_artist.entry(key).or_default();
+            if *count >= 2 {
+                return false;
+            }
+            *count += 1;
+            room -= 1;
+            true
+        });
+    };
 
+    let mut scored = Vec::new();
+    let mut cutoff: Option<f32> = None;
+    let mut artists = HashMap::new();
+    let mut weights = HashMap::new();
     for song in all_songs {
-        if in_playlist.contains(song.id.as_str())
-            || skip_ids.contains(&song.id)
-            || feedback.is_track_blocked(playlist_id, &song.id)
-            || feedback.is_artist_blocked(playlist_id, &song.artist)
+        if in_playlist.contains(song.id)
+            || skip_ids.contains(song.id)
+            || feedback.is_track_blocked(playlist_id, song.id)
         {
             continue;
         }
-
+        let artist = song.artist;
+        let (artist_d, same_artist) = if let Some(&cached) = artists.get(artist) {
+            cached
+        } else {
+            let key = norm(artist);
+            let info = (
+                feedback.dismissals_for_key(playlist_id, &key),
+                !key.is_empty() && seed_artists.contains(&key),
+            );
+            if artists.len() < 512 {
+                artists.insert(artist, info);
+            }
+            info
+        };
+        if artist_d >= ARTIST_DISMISS_LIMIT {
+            continue;
+        }
         // 1. Audio similarity (top-2 nearest seeds so multi-vibe playlists stay sharp).
         let mut best_audio = 0.0_f32;
-        let mut closest_seed_title = String::new();
+        let mut closest_seed_title = "";
         let mut has_audio_score = false;
         if has_audio_seeds
-            && let Some(prof) = audio.get(&song.id)
+            && let Some(prof) = audio.get(song.id)
             && !prof.embedding.is_empty()
         {
-            let mut sims: Vec<(f32, &str)> = seed_embs
+            let fingerprint = Fingerprint::new(&prof.embedding);
+            // Retain the two highest scores in seed order, including equal scores.
+            let mut sims = seed_embs
                 .iter()
-                .map(|(_, title, emb)| (cosine_similarity(&prof.embedding, emb), title.as_str()))
-                .collect();
-            sims.sort_by(|a, b| b.0.total_cmp(&a.0));
-            if let Some(&(top1, t1)) = sims.first() {
-                let top2 = sims.get(1).map(|(s, _)| *s).unwrap_or(top1);
+                .map(|&(title, emb)| (fingerprint.similarity(emb), title));
+            if let Some((mut top1, mut t1)) = sims.next() {
+                let mut second: Option<f32> = None;
+                for (score, title) in sims {
+                    if score.total_cmp(&top1).is_gt() {
+                        second = Some(top1);
+                        (top1, t1) = (score, title);
+                    } else if second.is_none_or(|v| score.total_cmp(&v).is_gt()) {
+                        second = Some(score);
+                    }
+                }
+                let top2 = second.unwrap_or(top1);
                 best_audio = (top1 * 0.65 + top2 * 0.35).clamp(0.0, 1.0);
-                closest_seed_title = t1.to_string();
+                closest_seed_title = t1;
                 has_audio_score = true;
             }
             // Push away from repeatedly dismissed sonic neighborhoods.
             if !dismissed_embs.is_empty() {
                 let max_bad = dismissed_embs
                     .iter()
-                    .map(|e| cosine_similarity(&prof.embedding, e))
+                    .map(|&e| fingerprint.similarity(e))
                     .fold(0.0_f32, f32::max);
                 if max_bad > 0.80 {
                     best_audio = (best_audio - (max_bad - 0.80) * 1.2).max(0.0);
@@ -284,15 +413,19 @@ pub fn rank_library(
 
         // 2. Soft genre overlap (never vetoes a strong audio match).
         let mut genre_score = 0.0_f32;
-        for g in &song.genres {
-            if let Some(&w) = seed_genres.get(&canonical(g)) {
-                genre_score += w / total_genre_weight;
+        for g in song.genres.as_ref() {
+            if let Some(&weight) = weights.get(g.as_str()) {
+                genre_score += weight;
+            } else {
+                let weight = seed_genres.get(&canonical(g)).copied().unwrap_or_default()
+                    / total_genre_weight;
+                if weights.len() < 256 {
+                    weights.insert(g.clone(), weight);
+                }
+                genre_score += weight;
             }
         }
         genre_score = (genre_score * 1.6).min(1.0);
-        let same_artist =
-            !song.artist.trim().is_empty() && seed_artists.contains(&norm(&song.artist));
-
         // 3. Listening & playlist co-occurrence + Gathering dust rediscovery boost.
         let session = song.session_affinity.clamp(0.0, 1.0);
         let pl_co = song.playlist_affinity.clamp(0.0, 1.0);
@@ -317,14 +450,13 @@ pub fn rank_library(
         }
 
         // Apply artist dismissal penalty (1 or 2 dismissals before hard block at 3).
-        let artist_d = feedback.artist_dismissals(playlist_id, &song.artist);
         if artist_d == 1 {
             score -= 0.08;
         } else if artist_d == 2 {
             score -= 0.20;
         }
 
-        if score < MIN_LIBRARY_SCORE {
+        if score < MIN_LIBRARY_SCORE || cutoff.is_some_and(|min| !score.total_cmp(&min).is_gt()) {
             continue;
         }
 
@@ -347,33 +479,21 @@ pub fn rank_library(
         };
 
         scored.push(LibrarySuggestion {
-            id: song.id.clone(),
+            id: song.id.to_owned(),
             score,
             reason,
         });
-    }
-
-    scored.sort_by(|a, b| b.score.total_cmp(&a.score));
-
-    // Gentle artist diversity cap (at most 2 tracks per artist in one batch) so one artist doesn't flood the strip.
-    let mut per_artist: HashMap<String, usize> = HashMap::new();
-    let mut out = Vec::with_capacity(limit);
-    for item in scored {
-        let a = by_id
-            .get(item.id.as_str())
-            .map(|s| norm(&s.artist))
-            .unwrap_or_default();
-        let count = per_artist.entry(a).or_default();
-        if *count >= 2 {
-            continue;
-        }
-        *count += 1;
-        out.push(item);
-        if out.len() >= limit {
-            break;
+        if scored.len() == trim_at {
+            trim(&mut scored);
+            if scored.len() == limit {
+                cutoff = scored.last().map(|song| song.score);
+            }
         }
     }
-    out
+
+    trim(&mut scored);
+    scored.shrink_to_fit();
+    scored
 }
 
 /// Seed song info passed into Discover New.
@@ -666,5 +786,42 @@ fn genre_world(g: &str) -> Option<&'static str> {
         Some("pop")
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn later_matches_displace_earlier_batches_preserving_ties_and_artist_limits() {
+        let songs: Vec<_> = (0..400)
+            .map(|i| LibrarySong {
+                id: i.to_string(),
+                title: String::new(),
+                artist: match i {
+                    0 => "Seed".into(),
+                    300 => " Final ".into(),
+                    301..=308 => "FINAL".into(),
+                    _ => format!("Band {}", i % 11),
+                },
+                genres: vec!["pop".into()],
+                heard_secs: 0.0,
+                days_since_played: None,
+                session_affinity: (i / 100) as f32 / 3.0,
+                playlist_affinity: 0.0,
+            })
+            .collect();
+        let matches = rank_library(
+            "P",
+            &["0".into()],
+            &songs,
+            &AudioBrainStore::default(),
+            &FeedbackStore::default(),
+            6,
+            &HashSet::from(["310".into()]),
+        );
+        let ids: Vec<_> = matches.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["300", "301", "309", "311", "312", "313"]);
     }
 }

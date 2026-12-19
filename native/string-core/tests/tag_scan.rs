@@ -55,7 +55,7 @@ fn malformed_mp3_fields_preserve_tags_and_length() {
             &[],
         );
         let t = tags::read(&path).unwrap().tags;
-        assert_eq!((t.title.as_str(), t.artist.as_str()), ("Before", "After"));
+        assert_eq!((t.title.as_ref(), t.artist.as_ref()), ("Before", "After"));
         assert_eq!(t.duration, 4170. * 8. / 128000.);
     }
 }
@@ -75,13 +75,13 @@ fn id3_decodes_old_text_and_joins_within_one_frame() {
     );
     let t = tags::read(&path).unwrap().tags;
     assert_eq!(
-        (t.title.as_str(), t.artist.as_str(), t.album.as_str()),
+        (t.title.as_ref(), t.artist.as_ref(), t.album.as_ref()),
         ("Don’t…", "First; Second", "LE")
     );
     let mut tail = [0; 128];
     tail[..7].copy_from_slice(b"TAG\x80One");
     mp3(&path, &[], &tail);
-    assert_eq!(tags::read(&path).unwrap().tags.title, "€One");
+    assert_eq!(tags::read(&path).unwrap().tags.title.as_ref(), "€One");
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn dates_numbers_and_genres_follow_the_written_text() {
         );
         let t = tags::read(&path).unwrap().tags;
         assert_eq!(
-            (t.year, t.track, t.disc, t.genre.as_str()),
+            (t.year, t.track, t.disc, t.genre.as_ref()),
             (year, 1, 2, "Rock"),
             "{value}"
         );
@@ -125,7 +125,7 @@ fn dates_numbers_and_genres_follow_the_written_text() {
         let t = tags::read(&fixture(ext)).unwrap().tags;
         assert_eq!(t.year, year, "{ext}");
         if ext != "m4a" {
-            assert_eq!((t.track, t.disc, t.genre.as_str()), (1, 2, "Rock"), "{ext}");
+            assert_eq!((t.track, t.disc, t.genre.as_ref()), (1, 2, "Rock"), "{ext}");
         }
     }
 }
@@ -152,7 +152,7 @@ fn mp4_binary_genre_remains_one_based() {
     bytes[at + 12..at + 16].fill(0);
     bytes[at + 20..at + 24].copy_from_slice(&[0, 18, 0, 0]);
     fs::write(&file, bytes).unwrap();
-    assert_eq!(tags::read(&file).unwrap().tags.genre, "Rock");
+    assert_eq!(tags::read(&file).unwrap().tags.genre.as_ref(), "Rock");
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn scan_gets_adts_and_web_audio_lengths() {
     assert!(report.issues.is_empty());
     assert_eq!(library.tracks.len(), 3);
     for t in library.tracks {
-        let expected = if t.tags.format == "aac" {
+        let expected = if t.tags.format.as_ref() == "aac" {
             13. * 1024. / 48000.
         } else {
             0.258

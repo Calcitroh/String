@@ -59,17 +59,17 @@ pub fn display_names(state: &State, track: &Track) -> Info {
         info.title = if track.tags.title.is_empty() {
             file_title(&track.path)
         } else {
-            track.tags.title.clone()
+            track.tags.title.to_string()
         };
     }
     if info.artist.is_empty() {
-        info.artist.clone_from(&track.tags.artist);
+        info.artist.push_str(&track.tags.artist);
     }
     if info.album.is_empty() {
-        info.album.clone_from(&track.tags.album);
+        info.album.push_str(&track.tags.album);
     }
     if info.genre.is_empty() {
-        info.genre.clone_from(&track.tags.genre);
+        info.genre.push_str(&track.tags.genre);
     }
     info
 }
@@ -90,7 +90,7 @@ pub fn edit_info(state: &mut State, id: &str, info: &Info) {
     if !info.art.is_empty() {
         out.insert("art".into(), info.art.clone().into());
     }
-    let edits = object(&mut state.fields, "edits");
+    let edits = state.fields.object("edits");
     if out.is_empty() {
         edits.remove(id);
     } else {
@@ -99,7 +99,7 @@ pub fn edit_info(state: &mut State, id: &str, info: &Info) {
 }
 pub fn swap_names(state: &mut State, track: &Track) {
     let names = display_names(state, track);
-    let edit = object(object(&mut state.fields, "edits"), &track.id());
+    let edit = object(state.fields.object("edits"), &track.id());
     edit.insert("title".into(), names.artist.into());
     edit.insert("artist".into(), names.title.into());
     edit.remove("auto");

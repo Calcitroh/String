@@ -9,17 +9,15 @@ use crate::{
     theme::*,
     ui::{
         self, area,
-        covers::Size,
+        covers::{CoverCache, Size},
         menus::{self, caps},
     },
     view::View,
 };
 use egui::{Align2, Color32, Painter, Rangef, Rect, Sense, StrokeKind, Ui, Vec2, pos2, vec2};
 use serde_json::json;
-use std::{
-    collections::HashSet,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex, OnceLock};
+use string_core::queue::SongId;
 
 /// Smoke runs only: draw this playlist as if these songs were held over it.
 static DEMO: Mutex<Option<(String, Ids)>> = Mutex::new(None);
@@ -28,20 +26,21 @@ pub fn demo_drop(target: Option<(String, Ids)>) {
 }
 
 /// Up to four different covers among these songs; songs without a picture don't count.
-pub fn cover_picks(m: &Models, ids: &[String]) -> Vec<Arc<CoverSource>> {
-    let mut seen = HashSet::new();
+pub fn cover_picks(m: &Models, ids: &[SongId]) -> Vec<Arc<CoverSource>> {
+    let mut seen = [""; 4];
     let mut out = vec![];
     for song in ids.iter().filter_map(|id| m.by_id.get(id)) {
         let c = &song.cover;
-        if c.file.is_empty() && c.embedded.is_empty() && c.fallback.is_empty() {
+        if !c.has_image() {
             continue;
         }
-        let key = if song.album_key.is_empty() {
+        let key: &str = if song.album_key.is_empty() {
             &song.id
         } else {
             &song.album_key
         };
-        if seen.insert(key) {
+        if !seen[..out.len()].contains(&key) {
+            seen[out.len()] = key;
             out.push(c.clone());
             if out.len() == 4 {
                 break;
@@ -52,82 +51,89 @@ pub fn cover_picks(m: &Models, ids: &[String]) -> Vec<Arc<CoverSource>> {
 }
 /// A playlist's cover: its own picture when it has one, else four covers in a square, one when it has fewer, a
 /// drawn one when it has none.
-pub fn mosaic(
-    p: &Painter,
-    r: Rect,
-    v: &mut View<'_>,
-    ids: &[String],
-    pic: Option<Arc<CoverSource>>,
-    seed: &str,
-    size: Size,
-) {
-    let tint = v.mono.then_some(v.tint);
-    if let Some(pic) = pic {
-        ui::sleeve(p, r, v.covers.get(&pic, size, tint));
-        return;
-    }
-    let picks = cover_picks(&v.s.models, ids);
-    if picks.len() < 4 {
-        let source = picks.into_iter().next().unwrap_or_else(|| {
-            Arc::new(CoverSource {
-                seed: seed.into(),
-                ..Default::default()
-            })
-        });
-        ui::sleeve(p, r, v.covers.get(&source, size, tint));
-        return;
-    }
-    p.rect_filled(r, 1, pal().panel2);
-    let half = r.size() / 2.;
-    let tile_size = if half.x <= 48. {
-        v.covers.row_size(half.x)
-    } else {
-        Size::Small
-    };
-    for (i, source) in picks.iter().enumerate() {
-        let cell = Rect::from_min_size(
-            r.min + vec2((i % 2) as f32 * half.x, (i / 2) as f32 * half.y),
-            half,
-        );
-        if let Some(art) = v.covers.get(source, tile_size, tint) {
-            ui::image(p, cell, &art.cover);
+pub enum Mosaic {
+    Picture(Arc<CoverSource>),
+    Drawn(Arc<CoverSource>),
+    Four([Arc<CoverSource>; 4]),
+}
+impl Mosaic {
+    /// Store just the source choices. The cover cache still handles loading,
+    /// scale changes, tint, replacement and texture eviction every frame.
+    pub fn new(m: &Models, ids: &[SongId], pic: Option<Arc<CoverSource>>, key: &str) -> Self {
+        if let Some(pic) = pic {
+            return Self::Picture(pic);
+        }
+        let picks = cover_picks(m, ids);
+        match picks.try_into() {
+            Ok(four) => Self::Four(four),
+            Err(fewer) => match fewer.into_iter().next() {
+                Some(first) => Self::Picture(first),
+                None => Self::Drawn(Arc::new(CoverSource {
+                    seed: format!("pl:{key}").into(),
+                    ..Default::default()
+                })),
+            },
         }
     }
-    p.rect_stroke(r, 1, (1., pal().hair), StrokeKind::Inside);
+    pub fn lead(&self) -> Option<&Arc<CoverSource>> {
+        match self {
+            Self::Picture(pic) => Some(pic),
+            Self::Drawn(_) => None,
+            Self::Four(picks) => Some(&picks[0]),
+        }
+    }
+    pub fn paint(
+        &self,
+        p: &Painter,
+        r: Rect,
+        covers: &mut CoverCache,
+        size: Size,
+        tint: Option<Tint>,
+    ) {
+        let picks = match self {
+            Self::Four(picks) => picks,
+            Self::Picture(source) | Self::Drawn(source) => {
+                ui::sleeve(p, r, covers.get(source, size, tint));
+                return;
+            }
+        };
+        p.rect_filled(r, 1, pal().panel2);
+        let half = r.size() / 2.;
+        let tile_size = if half.x <= 48. {
+            covers.row_size(half.x)
+        } else {
+            Size::Small
+        };
+        for (i, source) in picks.iter().enumerate() {
+            let cell = Rect::from_min_size(
+                r.min + vec2((i % 2) as f32 * half.x, (i / 2) as f32 * half.y),
+                half,
+            );
+            if let Some(art) = covers.get(source, tile_size, tint) {
+                ui::image(p, cell, &art.cover);
+            }
+        }
+        p.rect_stroke(r, 1, (1., pal().hair), StrokeKind::Inside);
+    }
 }
 fn fade_right(p: &Painter, r: Rect, color: Color32) {
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(r.left_top(), color);
-    mesh.colored_vertex(r.right_top(), Color32::TRANSPARENT);
-    mesh.colored_vertex(r.right_bottom(), Color32::TRANSPARENT);
-    mesh.colored_vertex(r.left_bottom(), color);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    p.add(mesh);
+    ui::gradient(p, r, color, Color32::TRANSPARENT, true);
 }
 /// The helper programs' small round buttons, left of the new category and `+` buttons: as many as fit before the
 /// heading, the rest in a menu under "more". A helper String started that still runs shows lit.
 fn helper_buttons(ui: &mut Ui, v: &mut View<'_>, r: Rect, cy: f32, hi: Tint) {
     v.platform.helpers_focus(ui.input(|i| i.focused));
-    let h = &v.platform.helpers;
-    let helpers: Vec<(String, String, String, String, bool)> = h
-        .list()
-        .iter()
-        .map(|x| {
-            let open = h.is_open(&x.id);
-            (
-                x.id.clone(),
-                x.name.clone(),
-                x.title.clone(),
-                x.glyph.clone(),
-                open,
-            )
-        })
-        .collect();
-    v.platform.helpers.drawn.clear();
-    if helpers.is_empty() {
+    let h = &mut v.platform.helpers;
+    if let Some(ids) = &mut h.drawn {
+        ids.clear();
+    }
+    if h.list().is_empty() {
         return;
     }
+    // Only a self-test records the button order. Borrow live names, icons
+    // and tooltips and defer any launch until after drawing the menu.
+    let mut drawn = h.drawn.take();
+    let helpers = h.list();
     const STEP: f32 = 28.;
     let plus = r.right() - 76.;
     let slots = (((plus - (r.left() + 100.)) / STEP).floor() as usize).max(1);
@@ -138,17 +144,28 @@ fn helper_buttons(ui: &mut Ui, v: &mut View<'_>, r: Rect, cy: f32, hi: Tint) {
     };
     let count = shown + usize::from(more);
     let mut clicked = None;
-    for (i, (id, _, title, glyph, open)) in helpers.iter().take(shown).enumerate() {
+    for (i, helper) in helpers.iter().take(shown).enumerate() {
+        let id = &helper.id;
         let at = area(plus - STEP * (count - i) as f32, cy - 13., 26., 26.);
         // a faint ring at rest, so it reads as a button of its own and not as the heading's
         ui.painter()
             .circle_stroke(at.center(), at.width() / 2. - 0.5, (1., pal().hair2));
         let res = ui
             .push_id(("helper", id), |ui| {
-                ui::round_btn(ui, at, glyph, title, *open, false, hi)
+                ui::round_btn(
+                    ui,
+                    at,
+                    &helper.glyph,
+                    &helper.title,
+                    h.is_open(id),
+                    false,
+                    hi,
+                )
             })
             .inner;
-        v.platform.helpers.drawn.push(id.clone());
+        if let Some(ids) = &mut drawn {
+            ids.push(id.clone());
+        }
         if res.clicked() {
             clicked = Some(id.clone());
         }
@@ -159,20 +176,22 @@ fn helper_buttons(ui: &mut Ui, v: &mut View<'_>, r: Rect, cy: f32, hi: Tint) {
             .circle_stroke(at.center(), at.width() / 2. - 0.5, (1., pal().hair2));
         let res = ui::round_btn(ui, at, "more", "More helpers", false, false, hi);
         egui::Popup::menu(&res).show(|ui| {
-            for (id, name, title, _, open) in &helpers[shown..] {
-                let label = if *open {
-                    format!("{name} (open)")
+            for helper in &helpers[shown..] {
+                let label = if h.is_open(&helper.id) {
+                    format!("{} (open)", helper.name)
                 } else {
-                    name.clone()
+                    helper.name.clone()
                 };
-                if ui.button(label).on_hover_text(title).clicked() {
-                    clicked = Some(id.clone());
+                if ui.button(label).on_hover_text(&helper.title).clicked() {
+                    clicked = Some(helper.id.clone());
                 }
             }
         });
-        let rest = helpers[shown..].iter().map(|x| x.0.clone());
-        v.platform.helpers.drawn.extend(rest);
+        if let Some(ids) = &mut drawn {
+            ids.extend(helpers[shown..].iter().map(|x| x.id.clone()));
+        }
     }
+    h.drawn = drawn;
     if let Some(id) = clicked {
         start_helper(v, &id);
     }
@@ -314,6 +333,47 @@ fn land(
 }
 pub(crate) const PLAYLIST_H: f32 = 46.;
 pub(crate) const CAT_H: f32 = 30.;
+
+fn line_size(line: &Line) -> (f32, f32) {
+    match line {
+        Line::Playlist(_) => (PLAYLIST_H, 1.),
+        Line::Cat(_) | Line::Empty(_) => (CAT_H, 0.),
+    }
+}
+
+// After a clipped row, advance over adjacent clipped rows as one. Categories,
+// empty groups and playlist gaps still take exactly their usual space.
+fn skip_clipped(ui: &mut Ui, row: Rect, next: &[Line]) -> usize {
+    let clip = ui.clip_rect().expand(1.);
+    let below = row.top() > clip.bottom();
+    if !below && row.bottom() >= clip.top() {
+        return 0;
+    }
+    let mut last = row;
+    let mut y = ui.cursor().top();
+    let mut gap = 0.;
+    let mut count = 0;
+    for line in next {
+        let (h, after) = line_size(line);
+        // In this range each integer step preserves the UI's 1/32 point grid.
+        if y.abs() + h + after >= 524_288. || (!below && y + h >= clip.top()) {
+            break;
+        }
+        last.min.y = y;
+        last.max.y = y + h;
+        y = last.max.y + after;
+        gap = after;
+        count += 1;
+    }
+    if count != 0 {
+        ui.advance_cursor_after_rect(last);
+        ui.skip_ahead_auto_ids(count - 1);
+        if gap > 0. {
+            ui.add_space(gap);
+        }
+    }
+    count
+}
 /// A category's fold mark: pointing down while open, right while folded.
 fn chevron(p: &Painter, c: egui::Pos2, open: bool, color: Color32) {
     let (a, b, d) = if open {
@@ -324,6 +384,52 @@ fn chevron(p: &Painter, c: egui::Pos2, open: bool, color: Color32) {
     let stroke = (1.4, color);
     p.line_segment([c + a, c + d], stroke);
     p.line_segment([c + d, c + b], stroke);
+}
+struct Tile {
+    label: String,
+    mosaic: Mosaic,
+}
+struct Sidebar {
+    lines: Vec<Line>,
+    counts: Vec<usize>,
+    tiles: Vec<OnceLock<Box<Tile>>>,
+}
+impl Sidebar {
+    // A folded group still displays its open and playing lists. Refresh
+    // these choices on a route or queue change, and all tiles on edits.
+    fn cached(ui: &Ui, models: &Models, open: Option<&str>, playing: Option<&str>) -> Arc<Self> {
+        crate::screens::library::cached(
+            ui,
+            "sidebar playlists",
+            egui::Id::unique((models.playlist_revision, open, playing)),
+            || Self::new(models, open, playing),
+        )
+    }
+    fn new(models: &Models, open: Option<&str>, playing: Option<&str>) -> Self {
+        let keep: Vec<_> = [open, playing].into_iter().flatten().collect();
+        let mut counts = vec![0; models.playlist_cats.len()];
+        for pl in &models.playlists {
+            if let Some(c) = pl.cat {
+                counts[c] += 1;
+            }
+        }
+        Self {
+            lines: playlist_tree::lines(&models.playlists, &models.playlist_cats, &keep),
+            counts,
+            tiles: (0..models.playlists.len())
+                .map(|_| OnceLock::new())
+                .collect(),
+        }
+    }
+    fn tile(&self, i: usize, models: &Models) -> &Tile {
+        self.tiles[i].get_or_init(|| {
+            let pl = &models.playlists[i];
+            Box::new(Tile {
+                label: menus::plural(pl.entries, "song"),
+                mosaic: Mosaic::new(models, &pl.ids, pl.pic.clone(), &pl.id),
+            })
+        })
+    }
 }
 /// `r` runs from the "Playlists" heading down to the sidebar's foot.
 pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
@@ -383,7 +489,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
     )
     .clicked()
     {
-        menus::new_playlist(v, vec![], true);
+        menus::new_playlist(v, Ids::default(), true);
     }
     let body = Rect::from_min_max(
         pos2(r.left() + 10., r.top() + 34.),
@@ -401,33 +507,14 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
         );
         return;
     }
-    // How many entries each playlist really holds, songs no longer in the library included.
-    let counts: Vec<usize> =
-        v.s.models
-            .playlists
-            .iter()
-            .map(|pl| {
-                v.s.field("playlists")
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|p| p["id"] == pl.id.as_str())
-                    .and_then(|p| p["items"].as_array())
-                    .map_or(pl.ids.len(), Vec::len)
-            })
-            .collect();
     let from = v.s.state.queue.context(None);
     let playing = (v.s.current().is_some() && from["kind"] == "pl")
-        .then(|| from["key"].as_str().unwrap_or("").to_owned());
+        .then(|| from["key"].as_str().unwrap_or(""));
     let open = match &v.views.history.current {
-        Route::Playlist(k) => Some(k.clone()),
+        Route::Playlist(k) => Some(k.as_str()),
         _ => None,
     };
-    let keep: Vec<&str> = [open.as_deref(), playing.as_deref()]
-        .into_iter()
-        .flatten()
-        .collect();
-    let lines = playlist_tree::lines(&v.s.models.playlists, &v.s.models.playlist_cats, &keep);
+    let sidebar = Sidebar::cached(ui, &v.s.models, open, playing);
     let demo = DEMO.lock().unwrap().clone();
     let ctx = ui.ctx().clone();
     let held = egui::DragAndDrop::payload::<Held>(&ctx).map(|h| (*h).clone());
@@ -444,37 +531,47 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
         .auto_shrink([false, false])
         .show(&mut list, |ui| {
             let w = ui.available_width();
-            let mut placed: Vec<(Rangef, Line)> = Vec::with_capacity(lines.len());
-            let mut rows: Vec<Rect> = Vec::with_capacity(lines.len());
-            for line in &lines {
-                let h = match line {
-                    Line::Playlist(_) => PLAYLIST_H,
-                    Line::Cat(_) | Line::Empty(_) => CAT_H,
-                };
+            let needed = if held.is_some() {
+                sidebar.lines.len()
+            } else {
+                0
+            };
+            let mut placed: Vec<(Rangef, Line)> = Vec::with_capacity(needed);
+            let mut rows: Vec<Rect> = Vec::with_capacity(needed);
+            let can_skip = sidebar.lines.len() >= 24 && held.is_none() && super::can_skip_rows(ui);
+            let mut index = 0;
+            while let Some(line) = sidebar.lines.get(index) {
+                index += 1;
+                let (h, gap) = line_size(line);
                 let sense = match line {
                     Line::Empty(_) => Sense::hover(),
                     _ => Sense::click_and_drag(),
                 };
                 let (row, res) = ui.allocate_exact_size(vec2(w, h), sense);
-                if matches!(line, Line::Playlist(_)) {
-                    ui.add_space(1.);
+                if gap > 0. {
+                    ui.add_space(gap);
                 }
-                placed.push((row.y_range(), line.clone()));
-                rows.push(row);
+                if held.is_some() {
+                    placed.push((row.y_range(), line.clone()));
+                    rows.push(row);
+                }
                 if !ui.is_rect_visible(row) {
+                    if can_skip {
+                        index += skip_clipped(ui, res.rect, &sidebar.lines[index..]);
+                    }
                     continue;
                 }
                 let p = ui.painter().clone();
                 match *line {
                     Line::Playlist(i) => {
                         let pl = &v.s.models.playlists[i];
-                        let (id, name) = (pl.id.clone(), pl.name.clone());
+                        let (id, name) = (&pl.id, &pl.name);
                         res.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::Role::Button, true, name.as_str())
                         });
-                        let on = open.as_deref() == Some(id.as_str());
-                        let lifted = held.as_ref() == Some(&Held::Playlist(id.clone()));
-                        let held_songs = demo.as_ref().filter(|d| d.0 == id).map(|d| d.1.clone());
+                        let on = open == Some(id.as_str());
+                        let lifted = matches!(&held, Some(Held::Playlist(k)) if k == id);
+                        let held_songs = demo.as_ref().filter(|d| d.0 == *id).map(|d| d.1.clone());
                         let drop = res.dnd_hover_payload::<Ids>().is_some() || held_songs.is_some();
                         let hover = res.hovered() && held.is_none();
                         let light = ui::feedback(&res, hover);
@@ -490,25 +587,18 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
                         if lifted {
                             p.multiply_opacity(0.35);
                         }
-                        let ids = pl.ids.clone();
-                        let pic = pl.pic.clone();
+                        let tile = sidebar.tile(i, &v.s.models);
                         let cover = area(row.left() + 12., row.center().y - 16., 32., 32.);
-                        mosaic(
-                            &p,
-                            cover,
-                            v,
-                            &ids,
-                            pic,
-                            &format!("pl:{id}"),
-                            v.covers.row_size(cover.width()),
-                        );
+                        let size = v.covers.row_size(cover.width());
+                        tile.mosaic
+                            .paint(&p, cover, v.covers, size, v.mono.then_some(v.tint));
                         let x = row.left() + 54.;
-                        let live = playing.as_deref() == Some(id.as_str());
+                        let live = playing == Some(id.as_str());
                         let end = row.right() - if live { 34. } else { 8. };
                         ui::label(
                             &p,
                             area(x, row.top() + 7., end - x, 18.),
-                            &name,
+                            name,
                             "UI",
                             13.,
                             if drop {
@@ -522,7 +612,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
                         ui::label(
                             &p,
                             area(x, row.top() + 25., end - x, 14.),
-                            &menus::plural(counts[i], "song"),
+                            &tile.label,
                             "Mono",
                             10.5,
                             pal().faint,
@@ -580,12 +670,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
                             !closed,
                             ink,
                         );
-                        let mine =
-                            v.s.models
-                                .playlists
-                                .iter()
-                                .filter(|q| q.cat == Some(c))
-                                .count();
+                        let mine = sidebar.counts[c];
                         let right = row.right() - if hover { 36. } else { 10. };
                         let label = caps(
                             &p.with_clip_rect(Rect::from_min_max(
@@ -796,11 +881,74 @@ pub(crate) fn drop_songs(v: &mut View<'_>, playlist: &str, ids: &Ids) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn clipping_mixed_groups_keeps_hit_boxes_widget_ids_and_scroll_range() {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(Default::default(), |root| {
+            for count in [24, 400, 12_500] {
+                let lines: Vec<_> = (0..count)
+                    .map(|i| match i % 13 {
+                        0 | 2 => Line::Cat(i),
+                        1 => Line::Empty(i),
+                        _ => Line::Playlist(i),
+                    })
+                    .collect();
+                let total: f32 = lines.iter().map(line_size).map(|(h, gap)| h + gap).sum();
+                for fraction in [0., 0.023, 0.49, 0.99, 1.] {
+                    for edge in [-0.03125, 0., 0.03125] {
+                        let top = 95.125 - total * fraction + edge;
+                        let run = |skip| {
+                            let mut ui = Ui::new(
+                                root.ctx().clone(),
+                                egui::Id::unique("sidebar row test"),
+                                egui::UiBuilder::new()
+                                    .max_rect(area(21.1, top, 237.7, 5000.))
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                            );
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            ui.set_clip_rect(area(21., 95.125, 350., 480.));
+                            assert!(ui::can_skip_rows(&ui));
+                            let mut drawn = vec![];
+                            let mut n = 0;
+                            let mut skipped = 0;
+                            while let Some(line) = lines.get(n) {
+                                let (h, gap) = line_size(line);
+                                let (row, res) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), h),
+                                    Sense::click_and_drag(),
+                                );
+                                if gap > 0. {
+                                    ui.add_space(gap);
+                                }
+                                n += 1;
+                                if ui.is_rect_visible(row) {
+                                    drawn.push((n, row, res.rect, res.id));
+                                } else if skip {
+                                    let off = skip_clipped(&mut ui, res.rect, &lines[n..]);
+                                    n += off;
+                                    skipped += off;
+                                }
+                            }
+                            if skip && count == 400 {
+                                assert!(skipped > 375);
+                            }
+                            ui.add_space(14.);
+                            (drawn, ui.min_rect(), ui.cursor(), ui.next_auto_id())
+                        };
+                        assert_eq!(run(true), run(false), "count={count} top={top}");
+                    }
+                }
+            }
+        });
+        output.drop_without_applying_deltas();
+    }
+
     fn pl(id: &str, cat: Option<usize>) -> Playlist {
         Playlist {
             id: id.into(),
             name: id.to_uppercase(),
             ids: Ids::default(),
+            entries: 0,
             cat,
             pic: None,
         }
@@ -848,6 +996,85 @@ mod tests {
             cat: cat.map(Into::into),
             before: before.map(Into::into),
         })
+    }
+
+    #[test]
+    fn sidebar_reuses_visible_tiles_and_tracks_missing_entries_edits_folds_and_playing() {
+        use string_core::library::{Library, Track};
+        let mut lib = Library::default();
+        for i in 0..6 {
+            let mut t = Track {
+                path: format!("{i}.wav").into(),
+                cover: if i == 5 {
+                    Arc::default()
+                } else {
+                    format!("cover{i}").into()
+                },
+                ..Default::default()
+            };
+            t.tags.album = format!("Record {}", i.max(1)).into();
+            t.tags.artist = "Band".into();
+            lib.tracks.push(t);
+        }
+        let mut s = crate::playback::Session::new(Default::default(), Default::default(), lib);
+        s.set_field(
+            "playlistCats",
+            json!([{"id":"g","name":"Mixes","closed":false}]),
+        );
+        s.set_field("playlists", json!([
+            {"id":"a","cat":"g","name":"A","items":["0.wav","missing","1.wav",{"id":"2.wav"},"3.wav","4.wav"]},
+            {"id":"b","cat":"g","name":"B","items":["5.wav"]},
+            {"id":"c","cat":"g","name":"C","items":["0.wav","1.wav","2.wav"]}
+        ]));
+        s.rebuild();
+        egui::__run_test_ui(|ui| {
+            let first = Sidebar::cached(ui, &s.models, None, None);
+            assert!(first.tiles.iter().all(|t| t.get().is_none()));
+            assert_eq!(first.counts, [3]);
+            let a = first.tile(0, &s.models);
+            assert_eq!(a.label, "6 songs");
+            assert_eq!(s.models.playlists[0].ids.len(), 5);
+            let Mosaic::Four(ref pictures) = a.mosaic else {
+                panic!("distinct albums")
+            };
+            assert_eq!(
+                pictures.each_ref().map(|c| c.fallback.as_ref()),
+                ["cover0", "cover2", "cover3", "cover4"]
+            );
+            assert!(first.tiles[1].get().is_none());
+            let current = Sidebar::cached(ui, &s.models, None, None);
+            assert!(std::ptr::eq(a, current.tile(0, &s.models)));
+            let b = first.tile(1, &s.models);
+            assert_eq!(b.label, "1 song");
+            let Mosaic::Drawn(ref empty) = b.mosaic else {
+                panic!("expected generated cover")
+            };
+            assert_eq!(&*empty.seed, "pl:b");
+            assert!(b.mosaic.lead().is_none());
+            let c = first.tile(2, &s.models);
+            assert!(matches!(&c.mosaic, Mosaic::Picture(pic) if &*pic.fallback == "cover0"));
+            let generation = s.generation;
+            s.category_toggle("g");
+            assert_eq!(generation, s.generation);
+            let closed = Sidebar::cached(ui, &s.models, None, None);
+            assert_eq!(closed.lines, [Line::Cat(0)]);
+            let active = Sidebar::cached(ui, &s.models, Some("c"), Some("a"));
+            assert_eq!(
+                active.lines,
+                [Line::Cat(0), Line::Playlist(0), Line::Playlist(2)]
+            );
+            s.playlist_remove("a", &[5]);
+            let changed = Sidebar::cached(ui, &s.models, Some("c"), Some("a"));
+            let edited = changed.tile(0, &s.models);
+            assert_eq!(edited.label, "5 songs");
+            assert!(matches!(edited.mosaic, Mosaic::Picture(_)));
+            assert_eq!(a.label, "6 songs");
+            s.category_toggle("g");
+            assert_eq!(
+                Sidebar::cached(ui, &s.models, None, None).lines,
+                first.lines
+            );
+        });
     }
 
     #[test]

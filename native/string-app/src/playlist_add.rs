@@ -70,7 +70,7 @@ pub(crate) fn reserve(s: &mut Session, name: &str, paths: &[Location]) {
         return;
     }
     if let Some(key) = key {
-        s.add_to_playlist(&key, ids.into());
+        s.playlist_add(&key, &ids);
     } else {
         s.add_playlist(name.trim().to_owned(), &ids);
     }
@@ -130,7 +130,7 @@ pub(crate) fn resolve_folders(s: &mut Session, complete_folders: &HashSet<String
         }
     }
     if library.is_some() {
-        s.models.refresh_lists(&s.state);
+        s.models.refresh_playlists(&s.state);
         s.generation += 1;
         s.state_dirty = true;
     }

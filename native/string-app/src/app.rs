@@ -362,6 +362,9 @@ impl eframe::App for App {
             Instant::now(),
             || platform.hidden_by_others(),
         ));
+        if self.minimized && !was_minimized {
+            crate::release_idle_pages();
+        }
         self.platform.open_dialogs();
         let Some(rt) = &mut self.runtime else {
             self.platform.commands(ctx, None);
@@ -477,6 +480,11 @@ impl eframe::App for App {
         if generation != s.generation {
             rt.player.queue_changed();
         }
+        let viewing_stats = !self.minimized
+            && !self.cover.hidden
+            && self.views.overlay.is_none()
+            && self.views.history.current == crate::route::Route::Stats;
+        self.views.stats.idle(viewing_stats, ctx, &rt.store);
         if self.views.stats.sync_phone(&self.platform.phone.users) {
             self.platform.phone.request();
         }

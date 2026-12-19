@@ -43,11 +43,16 @@ impl Resampler {
             .transpose()
             .map_err(|e| format!("can't convert {in_rate} Hz: {e}"))?;
         let max_out = fft.as_ref().map(|f| f.output_frames_max()).unwrap_or(0);
+        let held = if fft.is_some() {
+            Vec::with_capacity(CHUNK * 2)
+        } else {
+            Vec::new()
+        };
         Ok(Resampler {
             fft,
             in_rate,
             out_rate,
-            held: Vec::with_capacity(CHUNK * 2),
+            held,
             out: vec![0.0; max_out * 2],
             fed: 0,
             made: 0,
@@ -80,6 +85,41 @@ impl Resampler {
         self.held.clear();
         self.fed = 0;
         self.made = 0;
+    }
+
+    /// Append a decoder step to the staged output. When the rates match
+    /// the source already supplies the exact samples the caller needs.
+    /// Leave previously staged frames untouched if a later packet fails.
+    pub fn read_step(
+        &mut self,
+        source: &mut crate::source::Source,
+        frames: usize,
+        scratch: &mut Vec<f32>,
+        out: &mut Vec<f32>,
+    ) -> Result<usize, crate::Error> {
+        if self.fft.is_none() {
+            let prefix = out.len();
+            out.reserve(frames * 2);
+            match source.read(out, frames) {
+                Ok(n) => {
+                    self.fed += n as u64;
+                    self.made += n as u64;
+                    Ok(n)
+                }
+                Err(e) => {
+                    out.truncate(prefix);
+                    Err(e)
+                }
+            }
+        } else {
+            scratch.clear();
+            scratch.reserve(frames * 2);
+            let n = source.read(scratch, frames)?;
+            if n > 0 {
+                self.process(scratch, out);
+            }
+            Ok(n)
+        }
     }
 
     /// Feeds stereo frames; appends what comes out (with the lead-in, after a reset).
@@ -119,11 +159,11 @@ impl Resampler {
         let start = out.len();
         let mut flushed = 0;
         while self.made < target && flushed < 64 {
-            let held = std::mem::take(&mut self.held);
-            let partial = held.len() / 2;
-            let mut buf = held;
+            let buf = &mut self.held;
+            let partial = buf.len() / 2;
             buf.resize(fft.input_frames_next() * 2, 0.0);
-            Self::run(fft, &mut self.out, &buf, Some(partial), out, &mut self.made);
+            Self::run(fft, &mut self.out, buf, Some(partial), out, &mut self.made);
+            buf.clear();
             flushed += 1;
         }
         // drop what lies past the target

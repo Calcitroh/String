@@ -1,6 +1,8 @@
 //! Shared state.json and its compact queue. Unowned settings and add-on records survive edits.
 
+mod fields;
 mod snapshot;
+pub use fields::{FieldRevision, ProfileFields};
 
 use crate::{Fields, queue::Queue};
 use serde::{Deserialize, Serialize};
@@ -14,7 +16,7 @@ pub struct State {
     #[serde(default, with = "snapshot")]
     pub queue: Queue,
     #[serde(flatten)]
-    pub fields: Fields,
+    pub fields: ProfileFields,
 }
 #[derive(Deserialize)]
 struct SavedState {
@@ -26,7 +28,7 @@ struct SavedState {
 }
 impl From<SavedState> for State {
     fn from(saved: SavedState) -> Self {
-        let mut fields = Self::default().fields;
+        let mut fields = defaults();
         merge_fields(&mut fields, saved.fields);
         for key in ["roots", "files"] {
             if let Some(paths) = fields[key].as_array_mut() {
@@ -79,7 +81,7 @@ impl From<SavedState> for State {
         Self {
             v: saved.v,
             queue: saved.queue,
-            fields,
+            fields: fields.into(),
         }
     }
 }
@@ -99,27 +101,32 @@ fn merge_fields(base: &mut Fields, saved: Fields) {
         }
     }
 }
+fn defaults() -> Fields {
+    let Value::Object(fields) = json!({
+        "roots":[],"files":[],"playlists":[],"liked":{},"plays":{},"edits":{},"hidden":{},"notDupes":{},"recent":[],
+        "vol":0.8,"muted":false,"set":{"fade":0,"autoplay":true,"timeLeft":false,"artMono":true,"viz":true,
+        "discord":false,"discordId":"","dcCovers":false,"dcShow":"song"},"sort":{"key":"title","dir":1},
+        "albumSort":"artist","route":"home"
+    }) else {
+        unreachable!()
+    };
+    fields
+}
 impl Default for State {
     fn default() -> Self {
-        let Value::Object(fields) = json!({
-            "roots":[],"files":[],"playlists":[],"liked":{},"plays":{},"edits":{},"hidden":{},"notDupes":{},"recent":[],
-            "vol":0.8,"muted":false,"set":{"fade":0,"autoplay":true,"timeLeft":false,"artMono":true,"viz":true,
-            "discord":false,"discordId":"","dcCovers":false,"dcShow":"song"},"sort":{"key":"title","dir":1},
-            "albumSort":"artist","route":"home"
-        }) else {
-            unreachable!()
-        };
+        static EMPTY: std::sync::LazyLock<ProfileFields> =
+            std::sync::LazyLock::new(|| defaults().into());
         Self {
             v: 1,
             queue: Queue::default(),
-            fields,
+            fields: EMPTY.clone(),
         }
     }
 }
 impl State {
     pub fn play_ids(
         &mut self,
-        ids: &[String],
+        ids: &[impl AsRef<str>],
         at: isize,
         ctx: Value,
         lib: &crate::queue::Catalog,
@@ -162,11 +169,62 @@ impl State {
             return;
         };
         entry.insert("at".into(), now_ms.into());
-        let recent = self.fields.entry("recent").or_insert_with(|| json!([]));
+        let recent = self.fields.get_or_insert_with("recent", || json!([]));
         if let Some(rows) = recent.as_array_mut() {
             rows.retain(|r| r.get("kind") != ctx.get("kind") || r.get("key") != ctx.get("key"));
             rows.insert(0, Value::Object(entry));
             rows.truncate(16);
         }
     }
+}
+
+#[test]
+fn save_snapshots_keep_their_queue_and_settings_across_edits() {
+    use std::ptr;
+    let mut active: State = serde_json::from_value(json!({
+        "v": 1,
+        "queue":{"items":["a","b","c"],"orig":["a","b","c"],"at":0,
+                 "pos":10,"ctx":{"kind":"songs"},"future":[8]},
+        "set":{"future":{"version":2}},
+        "playlists":[{"id":"p","name":"Blue","items":[{"id":"a","x":1}]}]
+    }))
+    .unwrap();
+    let original = serde_json::to_vec(&active).unwrap();
+    let saved = active.clone();
+    active.queue.seek(17.);
+    active.queue.confirm_playing("a");
+    assert!(saved.queue.history().is_empty());
+    assert_eq!(active.queue.history(), &["a"]);
+    assert_eq!(saved.queue.pos(), 10.);
+    assert!(ptr::eq(&active.fields["set"], &saved.fields["set"]));
+    active.fields["vol"] = json!(0.35);
+    assert_eq!(saved.fields["vol"], json!(0.8));
+    assert!(ptr::eq(
+        &active.fields["playlists"],
+        &saved.fields["playlists"]
+    ));
+    assert!(ptr::eq(active.queue.items(), saved.queue.items()));
+    assert!(ptr::eq(active.queue.original(), saved.queue.original()));
+
+    active.queue.move_before(2, 1);
+    assert_eq!(active.queue.items()[1].id, "c");
+    assert_eq!(saved.queue.items()[1].id, "b");
+    assert!(ptr::eq(active.queue.original(), saved.queue.original()));
+    active.queue.remove(2);
+    assert_eq!(active.queue.original().len(), 2);
+    assert_eq!(saved.queue.original().len(), 3);
+    active.fields["playlists"][0]["items"][0]["x"] = 3.into();
+    assert!(!ptr::eq(
+        &active.fields["playlists"],
+        &saved.fields["playlists"]
+    ));
+    assert!(ptr::eq(&active.fields["set"], &saved.fields["set"]));
+    active.fields["set"]["future"]["version"] = 5.into();
+    assert_eq!(serde_json::to_vec(&saved).unwrap(), original);
+    let after = serde_json::to_vec(&active).unwrap();
+    let restored: State = serde_json::from_slice(&after).unwrap();
+    assert_eq!(restored.queue.items(), active.queue.items());
+    assert_eq!(restored.queue.original(), active.queue.original());
+    assert_eq!(restored.fields["set"]["future"]["version"], 5);
+    assert_eq!(restored.fields["playlists"][0]["items"][0]["x"], 3);
 }

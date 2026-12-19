@@ -226,6 +226,18 @@ mod lastfm {
     }
 
     #[test]
+    fn incomplete_tags_are_retryable() {
+        for body in [r#"{"toptags":null}"#, r#"{"toptags":{"tag":false}}"#] {
+            let (base, worker) = fake(vec![(200, body)]);
+            assert!(matches!(
+                LastFm::with_base(&base, "k").track_tags("A", "B"),
+                Lookup::Failed(_)
+            ));
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
     fn bad_key() {
         let (base, worker) = fake(vec![(200, r#"{"error":10,"message":"Invalid API key"}"#)]);
         assert_eq!(
@@ -336,6 +348,124 @@ mod store {
                 .unwrap();
         assert_eq!(json["v"], 1);
         assert_eq!(json["songs"]["lantern choir\nglass orbit"]["g"][0], "j-pop");
+    }
+
+    #[test]
+    fn compact_save_keeps_the_previous_alphabetic_format_and_escaped_names() {
+        use string_extras::genres::store::CatalogIds;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = GenreStore::default();
+        store.set_artist("Zoë", entry(&["Soul"], 44));
+        store.set_artist("A", entry(&[], 32));
+        store.set_song("Zoë", "Blue", entry(&["Nu Jazz", "R&B"], 17));
+        store.set_catalog_ids(
+            "Zoë",
+            "Blue",
+            CatalogIds {
+                mb_recording: Some("rec".into()),
+                mb_artist: Some("band".into()),
+            },
+        );
+        store.save(dir.path()).unwrap();
+        let path = dir.path().join("genres.json");
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text,
+            r#"{"artists":{"a":{"at":32,"g":[],"none":true},"zoë":{"at":44,"g":["Soul"],"none":false}},"ids":{"zoë\nblue":{"mb_artist":"band","mb_recording":"rec"}},"songs":{"zoë\nblue":{"at":17,"g":["Nu Jazz","R&B"],"none":false}},"v":1}"#
+        );
+        let reopened = GenreStore::load(dir.path());
+        assert_eq!(reopened.revision(), 0);
+        assert_eq!(
+            reopened.catalog_ids("Zoë", "Blue"),
+            store.catalog_ids("Zoë", "Blue")
+        );
+        reopened.save(dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), text);
+    }
+
+    #[test]
+    fn mixed_legacy_fields_still_recover_valid_genres_and_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("genres.json");
+        fs::write(&path,r#"{"artists":{"name":[1,["not an object"],true],"b":{"unknown":"field","g":["One"]}},"songs":{"name\na":{"at":"?","g":["Trance",2,"Soul"],"none":0},"name\nb":null},"ids":{"name\na":{"mb_artist":5},"name\nb":{"mb_artist":"good"}},"revision":99}"#).unwrap();
+        let store = GenreStore::load(dir.path());
+        assert_eq!(store.revision(), 0);
+        assert_eq!(store.artist("name"), Some(&Entry::default()));
+        assert_eq!(store.artist("B"), Some(&entry(&["One"], 0)));
+        assert_eq!(
+            store.song("Name", "A"),
+            Some(&entry(&["Trance", "Soul"], 0))
+        );
+        assert_eq!(store.song("Name", "B"), Some(&Entry::default()));
+        assert!(store.catalog_ids("name", "a").is_none());
+        assert_eq!(
+            store.catalog_ids("name", "b").unwrap().mb_artist.as_deref(),
+            Some("good")
+        );
+    }
+
+    #[test]
+    fn suggestions_and_saves_keep_consistent_versions_while_genres_arrive() {
+        use string_extras::genres::store::CatalogIds;
+        let mut live = GenreStore::default();
+        live.set_artist("Band", entry(&["Pop"], 1));
+        live.set_song("Band", "Single", entry(&["Dance"], 2));
+        live.set_catalog_ids(
+            "Band",
+            "Single",
+            CatalogIds {
+                mb_artist: Some("artist".into()),
+                ..Default::default()
+            },
+        );
+        let old = live.clone();
+        live.set_artist("Band", entry(&["Jazz"], 3));
+        live.set_song("Band", "Single", entry(&["Soul"], 4));
+        live.set_catalog_ids(
+            "Band",
+            "Single",
+            CatalogIds {
+                mb_artist: Some("next".into()),
+                ..Default::default()
+            },
+        );
+        let mid = live.clone();
+        live.set_catalog_ids(
+            "Band",
+            "Single",
+            CatalogIds {
+                mb_recording: Some("first".into()),
+                ..Default::default()
+            },
+        );
+        live.set_song("Band", "Other", entry(&["Rock"], 5));
+        assert!(
+            old.catalog_ids("Band", "Single")
+                .unwrap()
+                .mb_artist.as_deref() == Some("artist")
+        );
+        assert!(
+            mid.catalog_ids("Band", "Single")
+                .unwrap()
+                .mb_recording
+                .is_none()
+        );
+        assert!(mid.song("Band", "Other").is_none());
+        assert_eq!(old.artist("Band"), Some(&entry(&["Pop"], 1)));
+        assert_eq!(old.song("Band", "Single"), Some(&entry(&["Dance"], 2)));
+        let dir = tempfile::tempdir().unwrap();
+        live.save(dir.path()).unwrap();
+        let loaded = GenreStore::load(dir.path());
+        assert_eq!(loaded.song("Band", "Single"), Some(&entry(&["Soul"], 4)));
+        assert_eq!(loaded.song("Band", "Other"), Some(&entry(&["Rock"], 5)));
+        assert_eq!(loaded.artist("Band"), Some(&entry(&["Jazz"], 3)));
+        assert_eq!(
+            loaded.catalog_ids("Band", "Single"),
+            Some(&CatalogIds {
+                mb_artist: Some("next".into()),
+                mb_recording: Some("first".into())
+            })
+        );
     }
 
     #[test]

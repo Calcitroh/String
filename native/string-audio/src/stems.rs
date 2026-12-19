@@ -432,6 +432,55 @@ pub struct Binding {
     pub mix: Mix,
 }
 
+impl Mix {
+    fn approach(&mut self, target: &Mix, speed: f32) {
+        let slew = |v: &mut f32, t: f32| *v += (t - *v) * speed;
+        for c in 0..12 {
+            slew(&mut self.levels[c], target.levels[c]);
+        }
+        for c in 0..3 {
+            slew(&mut self.eq[c], target.eq[c]);
+        }
+        slew(&mut self.width, target.width);
+        slew(&mut self.space, target.space);
+    }
+
+    // Smoothing settles a few bits short of the requested value. Only reuse
+    // the actual gains if another step changes no bits, including signed zero.
+    fn steady_gains(self, target: &Mix, speed: f32) -> Option<[f32; 12]> {
+        let mut next = self;
+        next.approach(target, speed);
+        (self.levels.map(f32::to_bits) == next.levels.map(f32::to_bits)
+            && self.eq.map(f32::to_bits) == next.eq.map(f32::to_bits)
+            && self.width.to_bits() == next.width.to_bits()
+            && self.space.to_bits() == next.space.to_bits())
+        .then(|| self.levels.map(|v| v / 32768.))
+    }
+}
+
+// The device rate is constant throughout one output buffer. Keep the exact
+// cutoff and integer delay calculations off the individual sample path.
+struct Filters {
+    speed: f32,
+    steady: Option<[f32; 12]>,
+    low: f32,
+    high: f32,
+    taps: [[usize; 3]; 2],
+}
+impl Filters {
+    #[inline]
+    fn new(rate: u32) -> Self {
+        let back = |ms: usize| (ms * rate as usize / 1000).clamp(1, 32767);
+        Self {
+            speed: (620. / rate as f32).min(1.),
+            steady: None,
+            low: (950. / rate as f32).min(1.),
+            high: (16900. / rate as f32).min(1.),
+            taps: [[37, 71, 109].map(back), [43, 79, 113].map(back)],
+        }
+    }
+}
+
 pub struct Processor {
     pub(crate) binding: Binding,
     current: Mix,
@@ -469,14 +518,25 @@ impl Processor {
     }
     /// Export uses the same stereo balance, tone and room as playback.
     pub fn export_frame(&mut self, frame: &Frame) -> [f32; 2] {
-        self.process(frame, 0., frame, RATE)
+        self.process(frame, 0., frame, &Filters::new(RATE))
     }
-    fn process(&mut self, a: &[i16; 12], fract: f32, b: &[i16; 12], rate: u32) -> [f32; 2] {
+    #[inline]
+    fn process(&mut self, a: &Frame, fract: f32, b: &Frame, filters: &Filters) -> [f32; 2] {
         let mut pair = [0.; 2];
         let m = &self.current;
-        for c in 0..12 {
-            let v = a[c] as f32 + (b[c] as f32 - a[c] as f32) * fract;
-            pair[c % 2] += v * (m.levels[c] / 32768.);
+        let gains = filters
+            .steady
+            .unwrap_or_else(|| m.levels.map(|v| v / 32768.));
+        if fract == 0. {
+            // Native-rate output and export start exactly on a stem frame.
+            for c in 0..12 {
+                pair[c % 2] += a[c] as f32 * gains[c];
+            }
+        } else {
+            for c in 0..12 {
+                let v = a[c] as f32 + (b[c] as f32 - a[c] as f32) * fract;
+                pair[c % 2] += v * gains[c];
+            }
         }
         let mid = (pair[0] + pair[1]) * 0.5;
         let side = (pair[0] - mid) * m.width;
@@ -485,20 +545,18 @@ impl Processor {
         let mut delayed = [0.; 2];
         for c in 0..2 {
             let x = pair[c];
-            self.low[c] += ((950. / rate as f32).min(1.)) * (x - self.low[c]);
-            self.high[c] += ((16900. / rate as f32).min(1.)) * (x - self.high[c]);
+            self.low[c] += filters.low * (x - self.low[c]);
+            self.high[c] += filters.high * (x - self.high[c]);
             let y = x * body + self.low[c] * (bass - body) + (x - self.high[c]) * (air - body);
-            let read = |ms: usize, ch| {
-                let back = (ms * rate as usize / 1000).clamp(1, 32767);
+            let read = |back: usize, ch| {
                 if back > self.filled {
                     0.
                 } else {
                     self.delay[(self.at + 32768 - back) & 32767][ch]
                 }
             };
-            let tap = read(37 + c * 6, 1 - c) * 0.43
-                + read(71 + c * 8, c) * 0.34
-                + read(109 + c * 4, 1 - c) * 0.23;
+            let [early, middle, late] = filters.taps[c];
+            let tap = read(early, 1 - c) * 0.43 + read(middle, c) * 0.34 + read(late, 1 - c) * 0.23;
             delayed[c] = y + tap * 0.61;
             let sample = y + tap * m.space;
             // Soft knee keeps boosted mixes below full scale without hard clipping.
@@ -541,7 +599,8 @@ impl Processor {
         if head >= 0. && head < self.binding.frames.len() as f64 {
             self.binding.frames.follow(head as usize);
         }
-        let speed = (620. / rate as f32).min(1.);
+        let mut filters = Filters::new(rate);
+        filters.steady = self.current.steady_gains(&target, filters.speed);
         // Samples per stretch: its stem frames, and the one after for interpolation, fit `local`.
         let span = ((LOCAL - 4) as u64 * rate as u64 / RATE as u64).max(1) as usize * 2;
         for (k, (dry, part)) in original.chunks(span).zip(out.chunks_mut(span)).enumerate() {
@@ -549,7 +608,7 @@ impl Processor {
                 first + (k * span / 2) as i64,
                 rate,
                 target,
-                speed,
+                &filters,
                 dry,
                 part,
             );
@@ -560,7 +619,7 @@ impl Processor {
         first: i64,
         rate: u32,
         target: Mix,
-        speed: f32,
+        filters: &Filters,
         original: &[f32],
         out: &mut [f32],
     ) {
@@ -602,21 +661,14 @@ impl Processor {
             }
             let i = pos as usize;
             let next = (i + 1).min(len - 1);
-            let slew = |v: &mut f32, t: f32| {
-                *v += (t - *v) * speed;
-            };
-            for c in 0..12 {
-                slew(&mut self.current.levels[c], target.levels[c]);
+            if filters.steady.is_none() {
+                self.current.approach(&target, filters.speed);
             }
-            for c in 0..3 {
-                slew(&mut self.current.eq[c], target.eq[c]);
-            }
-            slew(&mut self.current.width, target.width);
-            slew(&mut self.current.space, target.space);
-            slew(&mut self.wet, if target.original { 0. } else { 1. });
+            let wet = if target.original { 0. } else { 1. };
+            self.wet += (wet - self.wet) * filters.speed;
             let mixed = if next - lo < got {
                 let (a, b) = (self.local[i - lo], self.local[next - lo]);
-                let mut mixed = self.process(&a, pos.fract() as f32, &b, rate);
+                let mut mixed = self.process(&a, (pos - i as f64) as f32, &b, filters);
                 if self.level < 1. {
                     // Frames are back after a stall: the stems fade in.
                     self.level = (self.level + rise).min(1.);
@@ -991,6 +1043,43 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn settled_mix_keeps_rounded_gains_until_a_control_moves() {
+        let audio = noise(44_100, 9);
+        let mut target = Mix::default();
+        target.levels[6..8].fill(0.);
+        target.eq = [0.625, 1.25, 1.125];
+        target.width = 0.42;
+        target.space = 0.5;
+        let mut old = Old::new(Arc::new(audio.clone()), Mix::default());
+        let mut new = Processor::new(Binding {
+            key: 1,
+            frames: Arc::new(Stems::from(audio)),
+            mix: Mix::default(),
+        });
+        let speed = 620. / 48_000.;
+        assert!(new.current.steady_gains(&target, speed).is_none());
+        for n in 0..95 {
+            if n == 50 {
+                let gains = new.current.steady_gains(&target, speed).unwrap();
+                assert_eq!(gains, old.current.levels.map(|v| v / 32768.));
+                assert_ne!(new.current.width.to_bits(), target.width.to_bits());
+                target.space = 0.1;
+                assert!(new.current.steady_gains(&target, speed).is_none());
+            }
+            old.mix = target;
+            new.binding.mix = target;
+            let expected = play_old(&mut old, n * 480, 48000, 480);
+            let got = play(&mut new, n * 480, 48000, 480);
+            assert!(
+                got.iter()
+                    .zip(expected)
+                    .all(|(&a, b)| a.to_bits() == b.to_bits())
+            );
+            assert_eq!(new.current, old.current);
+        }
+    }
+
     #[test]
     fn block_edges_and_song_ends_match_the_old_processor() {
         for len in [1, BLOCK - 1, BLOCK, BLOCK + 1, 2 * BLOCK + 3] {

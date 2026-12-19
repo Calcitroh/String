@@ -122,6 +122,7 @@ fn uv_rect(extent: Vec2, image: Vec2) -> Rect {
 pub fn mesh(r: Rect, img: &TextureHandle, opacity: f32) -> Mesh {
     let uv = uv_rect(r.size(), img.size_vec2());
     let mut mesh = Mesh::with_texture(img.id());
+    mesh.reserve_vertices(6);
     // Compositing the page-coloured scrim over this glow is equivalent to reducing its alpha.
     for (stop, scrim) in [(0., 0.1), (0.6, 0.55), (1., 1.)] {
         let y = egui::lerp(r.y_range(), stop);

@@ -1,4 +1,4 @@
-use super::library::{clip_label, is_now, page_context, play, section};
+use super::library::{clip_label, page_context, page_is_now, play, section};
 use super::motion::Motion;
 use crate::{
     model::{CoverSource, Ids, Song},
@@ -9,6 +9,7 @@ use crate::{
 };
 use egui::{Color32, Id, Mesh, Painter, Rect, Shape, StrokeKind, Ui, Vec2, pos2, vec2};
 use serde_json::Value;
+use string_core::queue::SongId;
 use std::sync::{Arc, LazyLock};
 
 #[derive(Clone)]
@@ -18,19 +19,37 @@ pub enum Art {
     Heart,
     Shuffle,
 }
+#[derive(Clone)]
 pub enum Target {
     Page(Route),
-    Track(String),
+    Track(SongId),
     Shuffle,
 }
+#[derive(Clone)]
 pub struct Card {
     pub target: Target,
-    pub title: String,
+    pub title: Arc<str>,
     pub subtitle: String,
     pub art: Art,
 }
+
+/// Shelves change the caption only. Their titles, targets and covers
+/// belong to the library index for the entire life of the grid.
+#[derive(Clone, Copy)]
+pub struct Captioned<'a> {
+    pub card: &'a Card,
+    pub subtitle: &'a str,
+}
+impl<'a> From<&'a Card> for Captioned<'a> {
+    fn from(card: &'a Card) -> Self {
+        Self {
+            card,
+            subtitle: &card.subtitle,
+        }
+    }
+}
 impl Card {
-    pub fn page(route: Route, title: &str, subtitle: String, art: Art) -> Self {
+    pub fn page(route: Route, title: impl Into<Arc<str>>, subtitle: String, art: Art) -> Self {
         Self {
             target: Target::Page(route),
             title: title.into(),
@@ -52,25 +71,91 @@ impl Card {
 }
 
 fn circle_image(p: &Painter, r: Rect, texture: egui::TextureId, zoom: f32, color: Color32) {
-    let mut mesh = Mesh::with_texture(texture);
-    let uv_center = pos2(0.5, 0.5);
-    mesh.vertices.push(egui::epaint::Vertex {
-        pos: r.center(),
-        uv: uv_center,
-        color,
-    });
-    for i in 0..=96 {
-        let dir = Vec2::angled(i as f32 * std::f32::consts::TAU / 96.);
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos: r.center() + dir * r.width() * 0.5,
-            uv: uv_center + dir * (0.5 / zoom),
+    let circle = CircleCover::new(r, texture, zoom, color);
+    if p.opacity() < 1.0 {
+        // The painter edits the vertex colors in place during a page fade.
+        p.add(circle.mesh());
+    } else {
+        p.add(Shape::Mesh(circle.cached(p.ctx())));
+    }
+}
+
+// A stationary Artists page otherwise recreates 98 vertices and 288
+// indices for each visible cover on every pass. Store only the geometry,
+// never a texture handle. Exact float bits distinguish even subpixel motion.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct CircleCover {
+    center: [u32; 2],
+    width: u32,
+    texture: egui::TextureId,
+    zoom: u32,
+    color: Color32,
+}
+
+#[derive(Default)]
+struct CircleBuilder;
+impl egui::cache::ComputerMut<CircleCover, (CircleCover, Arc<Mesh>)> for CircleBuilder {
+    fn compute(&mut self, key: CircleCover) -> (CircleCover, Arc<Mesh>) {
+        (key, Arc::new(key.mesh()))
+    }
+}
+
+impl CircleCover {
+    fn new(r: Rect, texture: egui::TextureId, zoom: f32, color: Color32) -> Self {
+        Self {
+            center: <[f32; 2]>::from(r.center()).map(f32::to_bits),
+            width: r.width().to_bits(),
+            texture,
+            zoom: zoom.to_bits(),
             color,
-        });
-        if i > 0 {
-            mesh.add_triangle(0, i, i + 1);
         }
     }
-    p.add(mesh);
+
+    fn cached(self, ctx: &egui::Context) -> Arc<Mesh> {
+        type Circles = egui::cache::FrameCache<(CircleCover, Arc<Mesh>), CircleBuilder>;
+        ctx.memory_mut(|m| {
+            // FrameCache drops unused entries after one pass. It keys by
+            // hash alone, so also check the exact inputs before reuse.
+            let (key, mesh) = m.caches.cache::<Circles>().get(self);
+            if *key == self {
+                mesh.clone()
+            } else {
+                Arc::new(self.mesh())
+            }
+        })
+    }
+
+    fn mesh(self) -> Mesh {
+        let center = egui::Pos2::from(self.center.map(f32::from_bits));
+        let width = f32::from_bits(self.width);
+        let zoom = f32::from_bits(self.zoom);
+        let color = self.color;
+        // Retain the original endpoint at 2π including its floating-point
+        // rounding. Only the center, radius, zoom and color vary by frame.
+        static DIRECTIONS: LazyLock<[Vec2; 97]> = LazyLock::new(|| {
+            std::array::from_fn(|i| Vec2::angled(i as f32 * std::f32::consts::TAU / 96.))
+        });
+        let mut mesh = Mesh::with_texture(self.texture);
+        mesh.reserve_vertices(98);
+        mesh.reserve_triangles(96);
+        let uv_center = pos2(0.5, 0.5);
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: center,
+            uv: uv_center,
+            color,
+        });
+        for (i, &dir) in DIRECTIONS.iter().enumerate() {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: center + dir * width * 0.5,
+                uv: uv_center + dir * (0.5 / zoom),
+                color,
+            });
+            if i > 0 {
+                mesh.add_triangle(0, i as u32, i as u32 + 1);
+            }
+        }
+        mesh
+    }
 }
 /// A liked heart: filled, with a soft glow around it (the player bar's and the song rows').
 pub fn lit_heart(p: &Painter, r: Rect, t: Tint) {
@@ -161,7 +246,7 @@ pub fn art(
             p.rect_filled(r, 1, pal().panel2);
         }
         if let Some(img) = v.covers.get(c, size, v.mono.then_some(v.tint)) {
-            let opacity = if c.file.is_empty() && c.embedded.is_empty() && c.fallback.is_empty() {
+            let opacity = if !c.has_image() {
                 1.
             } else {
                 motion.reveal(p.ctx(), img.cover.id(), 0.45)
@@ -177,7 +262,7 @@ pub fn art(
                 circle_image(p, r, img.cover.id(), zoom, color);
             } else {
                 let uv = Rect::from_center_size(pos2(0.5, 0.5), Vec2::splat(1. / zoom));
-                p.image(img.cover.id(), r, uv, color);
+                ui::images::paint(p, img.cover.id(), r, uv, color);
             }
         }
         if round {
@@ -304,7 +389,7 @@ fn draw(
     ui: &mut Ui,
     v: &mut View<'_>,
     r: Rect,
-    card: &Card,
+    Captioned { card, subtitle }: Captioned<'_>,
     entry: &Entrance,
     i: usize,
     list: RowList<'_>,
@@ -317,13 +402,10 @@ fn draw(
     let r = r.translate(vec2(0., 14. * (1. - appear)));
     let mut u = ui::child(ui, r.with_min_y(r.top() - 3.), entry.group.with(i));
     u.multiply_opacity(appear);
-    let ctx = match &card.target {
-        Target::Page(route) => Some(page_context(route, &card.title)),
-        _ => None,
-    };
     let now = match &card.target {
         Target::Track(id) => v.s.state.queue.current() == Some(id.as_str()),
-        _ => ctx.as_ref().is_some_and(|c| is_now(v, c)),
+        Target::Page(route) => page_is_now(v, route),
+        Target::Shuffle => false,
     };
     let response =
         ui::hit(&mut u, r, "open", &card.title).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -382,9 +464,7 @@ fn draw(
     );
     if !tile
         && let Art::Cover(c) = &card.art
-        && c.file.is_empty()
-        && c.embedded.is_empty()
-        && c.fallback.is_empty()
+        && !c.has_image()
     {
         let initials: String = card
             .title
@@ -438,7 +518,7 @@ fn draw(
         clip_label(
             &u,
             area(cover.left(), cover.bottom() + 33., side, 16.),
-            &card.subtitle,
+            subtitle,
             "Mono",
             11.5,
             pal().faint,
@@ -459,17 +539,14 @@ fn draw(
     let fab = play_button.clicked();
     let menu_at = ui::menus::menu_pos(&response).or_else(|| ui::menus::menu_pos(&play_button));
     if let Some(at) = menu_at
-        && let Some(ctx) = &ctx
-        && matches!(
-            card.target,
-            Target::Page(Route::Album(_) | Route::Artist(_))
-        )
+        && let Target::Page(route @ (Route::Album(_) | Route::Artist(_))) = &card.target
     {
+        let ctx = page_context(route, &card.title);
         ui::menus::track_menu(
-            v.s.models.context_ids(ctx),
+            v.s.models.context_ids(&ctx),
             at,
             ui::menus::Origin {
-                ctx: Some(ctx.clone()),
+                ctx: Some(ctx),
                 ..Default::default()
             },
         );
@@ -479,8 +556,8 @@ fn draw(
     }
     match &card.target {
         Target::Page(route) if !fab => v.go(route.clone()),
-        Target::Page(_) => {
-            let ctx = ctx.unwrap();
+        Target::Page(route) => {
+            let ctx = page_context(route, &card.title);
             play(v, &v.s.models.context_ids(&ctx), ctx, false, false);
         }
         Target::Track(id) => {
@@ -502,10 +579,10 @@ fn draw(
     }
 }
 
-pub fn grid<'a>(
+pub fn grid<'a, T: Into<Captioned<'a>>>(
     ui: &mut Ui,
     v: &mut View<'_>,
-    cards: impl IntoIterator<Item = &'a Card>,
+    cards: impl IntoIterator<Item = T, IntoIter: ExactSizeIterator>,
     tile: bool,
 ) {
     let (min, gap) = if tile { (250., 10.) } else { (168., 18.) };
@@ -513,17 +590,88 @@ pub fn grid<'a>(
     let cols = (((width + gap) / (min + gap)).floor() as usize).max(1);
     let w = (width - gap * (cols - 1) as f32) / cols as f32;
     let h = if tile { 62. } else { w + 48. };
-    let mut row = Rect::NOTHING;
     let entry = Entrance::new(ui, v, ui.next_auto_id().with("card grid"), tile);
-    for (i, card) in cards.into_iter().enumerate() {
-        if i % cols == 0 {
-            if i > 0 {
-                ui.add_space((gap - ui.spacing().item_spacing.y).max(0.));
-            }
-            row = ui.allocate_space(vec2(width, h)).1;
+    let mut cards = cards.into_iter();
+    let len = cards.len();
+    let mut next = 0;
+    grid_rows(ui, vec2(width, h), gap, len.div_ceil(cols), |ui, row, n| {
+        let start = n * cols;
+        for i in start..len.min(start + cols) {
+            let card = cards.nth(i - next).expect("card in a visible row");
+            next = i + 1;
+            let rect = area(row.left() + (i - start) as f32 * (w + gap), row.top(), w, h);
+            draw(ui, v, rect, card.into(), &entry, i, None);
         }
-        let rect = area(row.left() + (i % cols) as f32 * (w + gap), row.top(), w, h);
-        draw(ui, v, rect, card, &entry, i, None);
+    });
+}
+
+/// Keep the same layout, ID sequence and 14-point entrance margin as draw.
+/// Entirely off-screen rows need neither a card lookup nor a child UI.
+fn grid_rows(
+    ui: &mut Ui,
+    size: Vec2,
+    gap: f32,
+    count: usize,
+    mut visit: impl FnMut(&mut Ui, Rect, usize),
+) {
+    use egui::emath::GuiRounding;
+    let clip = ui.clip_rect().expand(16.);
+    let spacing = ui.spacing().item_spacing.y;
+    let extra = (gap - spacing).max(0.).round_ui();
+    let layout = ui.layout();
+    let vertical = layout.main_dir == egui::Direction::TopDown
+        && !layout.main_wrap
+        && !layout.main_justify
+        && layout.main_align == egui::Align::Min;
+    let stride = size.y + spacing + extra;
+    // egui rounds each edge to 1/32 point. When the step is exact and
+    // the whole run fits the 24-bit mantissa we can jump in one operation.
+    // Otherwise repeat only the two rounded y-coordinate additions.
+    let exact = size.y == size.y.round_ui()
+        && spacing == spacing.round_ui()
+        && ui.cursor().top().abs() + count as f32 * stride < 524_288.;
+    let mut n = 0;
+    while n < count {
+        if n > 0 {
+            ui.add_space(extra);
+        }
+        let row = ui.allocate_space(size).1;
+        let before = row.bottom() < clip.top();
+        let after = row.top() > clip.bottom();
+        if !before && !after {
+            visit(ui, row, n);
+        }
+        n += 1;
+        if !vertical || n == count || !(before || after) {
+            continue;
+        }
+        let mut last = row;
+        let first = n;
+        if exact {
+            let skip = if after {
+                count - n
+            } else {
+                ((clip.top() - row.bottom()) / stride).floor() as usize
+            }
+            .min(count - n);
+            last = row.translate(vec2(0., skip as f32 * stride));
+            n += skip;
+        } else {
+            while n < count {
+                let top = (last.bottom() + spacing + extra).round_ui();
+                let bottom = (top + size.y).round_ui();
+                if !after && bottom >= clip.top() {
+                    break;
+                }
+                last.min.y = top;
+                last.max.y = bottom;
+                n += 1;
+            }
+        }
+        if n != first {
+            ui.advance_cursor_after_rect(last);
+            ui.skip_ahead_auto_ids(n - first - 1);
+        }
     }
 }
 /// One line of cards `card_w` wide, drawn as the grid draws them: a page of one of the Albums page's shelves.
@@ -531,7 +679,7 @@ pub fn strip<'a>(
     ui: &mut Ui,
     v: &mut View<'_>,
     id: Id,
-    cards: impl IntoIterator<Item = &'a Card>,
+    cards: impl IntoIterator<Item = Captioned<'a>>,
     card_w: f32,
     gap: f32,
 ) {
@@ -572,7 +720,7 @@ pub fn row<'a>(
                 let entry = Entrance::new(ui, v, ui.scope_id().with(title), false);
                 for (i, card) in cards.enumerate() {
                     let (_, r) = ui.allocate_space(vec2(168., 216.));
-                    draw(ui, v, r, card, &entry, i, list);
+                    draw(ui, v, r, card.into(), &entry, i, list);
                 }
             });
         });
@@ -582,6 +730,110 @@ pub fn row<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn circles_keep_exact_vertices_and_expire_when_the_card_leaves() {
+        let ctx = egui::Context::default();
+        let r = area(32.25, -19.75, 127.375, 127.375);
+        let texture = egui::TextureId::Managed(34);
+        let color = Color32::from_rgba_unmultiplied(230, 230, 230, 183);
+        let zoom = 1.013;
+        let cover = CircleCover::new(r, texture, zoom, color);
+        let first = cover.cached(&ctx);
+        assert_eq!(first.texture_id, texture);
+        assert_eq!(first.vertices.len(), 98);
+        assert_eq!(first.indices.len(), 288);
+        assert_eq!(first.vertices[0].pos, r.center());
+        assert_eq!(first.vertices[0].uv, pos2(0.5, 0.5));
+        for i in 0..=96 {
+            let dir = Vec2::angled(i as f32 * std::f32::consts::TAU / 96.);
+            let vertex = first.vertices[i + 1];
+            assert_eq!(vertex.pos, r.center() + dir * r.width() * 0.5);
+            assert_eq!(vertex.uv, pos2(0.5, 0.5) + dir * (0.5 / zoom));
+            assert_eq!(vertex.color, color);
+            if i > 0 {
+                assert_eq!(
+                    &first.indices[(i - 1) * 3..i * 3],
+                    &[0, i as u32, i as u32 + 1]
+                );
+            }
+        }
+        ctx.memory_mut(|m| m.caches.update());
+        assert!(Arc::ptr_eq(&first, &cover.cached(&ctx)));
+        for changed in [
+            CircleCover::new(r.translate(vec2(0., 0.125)), texture, zoom, color),
+            CircleCover::new(r.expand(0.125), texture, zoom, color),
+            CircleCover::new(r, egui::TextureId::Managed(35), zoom, color),
+            CircleCover::new(r, texture, zoom.next_up(), color),
+            CircleCover::new(r, texture, zoom, Color32::WHITE),
+        ] {
+            let mesh = changed.cached(&ctx);
+            assert!(!Arc::ptr_eq(&first, &mesh));
+            assert_eq!(*mesh, changed.mesh());
+        }
+        let weak = Arc::downgrade(&first);
+        drop(first);
+        ctx.memory_mut(|m| m.caches.update());
+        assert!(weak.upgrade().is_some());
+        ctx.memory_mut(|m| m.caches.update());
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn skipped_rows_match_full_layout_at_scroll_edges_and_fractional_widths() {
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(Default::default(), |root| {
+            for (h, gap, spacing, count) in [
+                (62., 10., 0., 3),
+                (217., 18., 6., 27),
+                (239.75, 18., 6., 1500),
+                (247.33333, 18., 6., 1786),
+                (217.015625, 18., 6.1, 701),
+                (217.984375, 18., 7.25, 7300),
+                (270.625, 18., 21., 9000),
+            ] {
+                let size = vec2(1307.2, h);
+                for fraction in [0., 0.03, 0.54, 0.99, 1.] {
+                    for adjust in [-14.03125, 0., 14., 14.03125] {
+                        let top = 133.375 - (h + gap) * count as f32 * fraction + adjust;
+                        let run = |fast| {
+                            let mut ui = Ui::new(
+                                root.ctx().clone(),
+                                Id::unique("test grid"),
+                                egui::UiBuilder::new()
+                                    .max_rect(area(27.1, top, 1307.2, 5000.))
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                            );
+                            ui.spacing_mut().item_spacing.y = spacing;
+                            ui.set_clip_rect(area(21., 133.375, 1316., 702.));
+                            let mut drawn = Vec::new();
+                            let mut visit = |ui: &mut Ui, row: Rect, i| {
+                                let card = area(row.left(), row.top(), 172., h);
+                                if ui.is_rect_visible(card.expand2(vec2(0., 14.))) {
+                                    drawn.push((i, card, ui.next_auto_id()));
+                                    ui.skip_ahead_auto_ids(3);
+                                }
+                            };
+                            if fast {
+                                grid_rows(&mut ui, size, gap, count, visit);
+                            } else {
+                                for i in 0..count {
+                                    if i > 0 {
+                                        ui.add_space((gap - spacing).max(0.));
+                                    }
+                                    let row = ui.allocate_space(size).1;
+                                    visit(&mut ui, row, i);
+                                }
+                            }
+                            (drawn, ui.min_rect(), ui.cursor(), ui.next_auto_id())
+                        };
+                        assert_eq!(run(true), run(false), "h={h} top={top} spacing={spacing}");
+                    }
+                }
+            }
+        });
+        out.drop_without_applying_deltas();
+    }
 
     #[test]
     fn button_receives_a_click_on_the_first_hover_frame() {

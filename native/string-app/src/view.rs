@@ -82,7 +82,7 @@ impl View<'_> {
             Route::Liked => ("liked", "", "Liked songs"),
             Route::Album(k) => (
                 "album",
-                k.as_str(),
+                k.as_ref(),
                 self.s
                     .models
                     .catalog
@@ -93,7 +93,7 @@ impl View<'_> {
             ),
             Route::Artist(k) => (
                 "artist",
-                k.as_str(),
+                k.as_ref(),
                 self.s
                     .models
                     .catalog

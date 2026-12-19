@@ -14,7 +14,7 @@ use image::{
     DynamicImage, GenericImageView, ImageDecoder, ImageFormat, imageops::FilterType,
     metadata::Orientation,
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::{
     io::{Cursor, Read},
     path::{Path, PathBuf},
@@ -23,6 +23,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use string_core::state::ProfileFields;
 
 pub const FOLDER: &str = "playlist-pictures";
 const FILTER: &str = "Pictures|*.jpg;*.jpeg;*.png;*.webp;*.gif;*.bmp";
@@ -61,7 +62,7 @@ pub fn same(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 /// Whether a playlist in these state.json fields shows this picture.
-pub fn used(fields: &Map<String, Value>, name: &str) -> bool {
+pub fn used(fields: &ProfileFields, name: &str) -> bool {
     fields
         .get("playlists")
         .and_then(Value::as_array)
@@ -353,9 +354,9 @@ mod tests {
         let fields = serde_json::json!({"playlists": [
             {"id": "a", "pic": "Mix-0000abcd.JPG"}, {"id": "b"}, "junk"
         ]});
-        let fields = fields.as_object().unwrap();
-        assert!(used(fields, "mix-0000abcd.jpg"));
-        assert!(!used(fields, "mix-0000abce.jpg"));
+        let fields = fields.as_object().unwrap().clone().into();
+        assert!(used(&fields, "mix-0000abcd.jpg"));
+        assert!(!used(&fields, "mix-0000abce.jpg"));
     }
 
     /// A JPEG of this picture with an EXIF note to turn it (`orientation`, as a camera writes it).

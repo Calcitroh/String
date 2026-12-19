@@ -8,7 +8,7 @@ use crate::{
         covers::Size,
         glyph,
         menus::{self, Origin, caps},
-        side_playlists::{cover_picks, mosaic},
+        side_playlists::Mosaic,
     },
     view::View,
 };
@@ -17,21 +17,18 @@ use egui::{
     pos2, vec2,
 };
 use serde_json::json;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use string_core::queue::SongId;
 
-struct Entry {
-    /// The entry's place in the playlist's items.
-    place: usize,
-    id: String,
-    added: i64,
-}
 struct Page {
     key: String,
-    generation: u64,
+    revision: u64,
     filter: String,
-    rows: Vec<Entry>,
-    added: Vec<i64>,
+    /// Place of each visible row in the original playlist, including gaps.
+    places: Vec<usize>,
+    added: Arc<[i64]>,
     ids: Ids,
+    mosaic: Mosaic,
     /// Entries in the playlist, and how many of them the library still has.
     total: usize,
     have: usize,
@@ -46,29 +43,53 @@ const ACTIONS: f32 = 80.;
 const HEAD: f32 = 40.;
 
 fn build(s: &crate::playback::Session, key: &str, filter: String) -> Page {
-    let entries = s.playlist_entries(key);
-    let total = entries.len();
-    let terms = norm(&filter);
-    let (mut have, mut duration) = (0, 0.);
-    let mut rows = vec![];
-    for (place, id, added) in entries {
-        let Some(song) = s.models.by_id.get(&id) else {
+    let q = norm(&filter);
+    let terms: Vec<_> = q.split_whitespace().collect();
+    let list = s.models.playlists.iter().find(|p| p.id == key);
+    let mut all = list.map(|p| &p.ids);
+    let capacity = all.filter(|_| terms.is_empty()).map_or(0, |ids| ids.len());
+    let (mut total, mut have, mut duration) = (0, 0, 0.);
+    let mut places = Vec::with_capacity(capacity);
+    let mut added = Vec::with_capacity(capacity);
+    let mut matched = Vec::new();
+    for (place, id, at) in s.playlist_rows(key) {
+        total += 1;
+        let Some(song) = s.models.by_id.get(id) else {
             continue;
         };
         have += 1;
         duration += song.duration;
-        if !song.matches(&terms) {
+        if !song.matches_terms(&terms) {
             continue;
         }
-        rows.push(Entry { place, id, added });
+        // Most pages show the model's list unchanged. Allocate another
+        // row list only when the filter actually skips a song.
+        if let Some(ids) = all
+            && ids.get(places.len()) != Some(&song.id)
+        {
+            matched.extend_from_slice(&ids[..places.len()]);
+            all = None;
+        }
+        if all.is_none() {
+            matched.push(song.id.clone());
+        }
+        places.push(place);
+        added.push(at);
     }
+    let ids: Ids = match all {
+        Some(ids) if ids.len() == places.len() => ids.clone(),
+        Some(ids) => ids[..places.len()].into(),
+        None => matched.into(),
+    };
+    let pic = list.and_then(|p| p.pic.clone());
     Page {
         key: key.into(),
-        generation: s.generation,
+        revision: s.models.playlist_content_revision,
         filter,
-        ids: rows.iter().map(|r| r.id.clone()).collect(),
-        added: rows.iter().map(|r| r.added).collect(),
-        rows,
+        mosaic: Mosaic::new(&s.models, &ids, pic, key),
+        ids,
+        added: added.into(),
+        places,
         total,
         have,
         duration,
@@ -159,8 +180,7 @@ fn link(
     c: Color32,
 ) -> bool {
     let p = ui.painter().clone();
-    let width = p
-        .layout_no_wrap(text.to_owned(), font(face, size), c)
+    let width = ui::labels::unwrapped(&p, text, font(face, size), c)
         .size()
         .x
         .min(r.width());
@@ -185,7 +205,7 @@ enum Act {
     Play(usize),
     Choose(usize, bool, bool),
     Menu(usize, Pos2),
-    Like(String),
+    Like(SongId),
     Go(Route),
     Drag,
 }
@@ -194,12 +214,12 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     let Route::Playlist(key) = v.views.history.current.clone() else {
         return;
     };
-    let Some((name, pic, cat)) =
+    let Some((name, has_pic, cat)) =
         v.s.models
             .playlists
             .iter()
             .find(|p| p.id == key)
-            .map(|p| (p.name.clone(), p.pic.clone(), p.cat))
+            .map(|p| (p.name.clone(), p.pic.is_some(), p.cat))
     else {
         ui.add_space(20.);
         menus::empty_note(ui, "That playlist was deleted");
@@ -209,14 +229,18 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     let hi = v.tint;
     let old = PAGE.lock().unwrap().take().filter(|p| p.key == key);
     let mut page = match old {
-        Some(p) if p.generation == v.s.generation && p.filter == v.views.filter => p,
+        Some(p)
+            if p.revision == v.s.models.playlist_content_revision && p.filter == v.views.filter =>
+        {
+            p
+        }
         // A rebuilt list (another filter included) keeps the chosen songs: the selection follows them by identity.
         _ => build(v.s, &key, v.views.filter.clone()),
     };
     v.views.selection.display(&page.ids, Some(&page.added));
-    let n = page.rows.len();
+    let n = page.ids.len();
     let ids = page.ids.clone();
-    let list_ctx = json!({"kind":"pl","key":key,"name":name});
+    let list_ctx = || json!({"kind":"pl","key":key,"name":name});
     let filtered = !page.filter.trim().is_empty();
     let visible = filtered.then(|| ids.clone());
     let show_list = page.have > 0 || filtered;
@@ -229,8 +253,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     let outer = ui.max_rect();
     let w = outer.width();
     let c = cols(outer.left(), w);
-    let now = v.s.state.queue.current().map(str::to_owned);
-    let here = menus::same_ctx(v.s.state.queue.context(None), &list_ctx);
+    let now = v.s.state.queue.current_id().cloned();
+    let here = menus::is_ctx(v.s.state.queue.context(None), "pl", &key);
     let time = ctx.input(|i| i.time);
     let dragging = !page.drag.is_empty() && egui::DragAndDrop::has_payload_of_type::<Ids>(&ctx);
     let mut act = None;
@@ -258,14 +282,13 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                 pos2(glow.left(), outer.top() - 14.),
                 pos2(glow.right(), outer.bottom()),
             ));
-        let lead = pic
-            .clone()
-            .or_else(|| cover_picks(&v.s.models, &ids).into_iter().next());
-        if let Some(tex) = lead
-            .and_then(|c| v.covers.get(&c, Size::Large, v.mono.then_some(hi)))
-            .and_then(|a| a.ambient)
-        {
-            let mut light = egui::Mesh::with_texture(tex.id());
+        if let Some(tex) = page.mosaic.lead().and_then(|c| {
+            let current = v.s.current().is_some_and(|s| &s.cover == c);
+            v.covers.playlist_light(c, v.mono.then_some(hi), current)
+        }) {
+            let mut light = egui::Mesh::with_texture(tex);
+            light.reserve_vertices(8);
+            light.reserve_triangles(6);
             for (at, alpha) in [(0., 0.), (0.16, 0.9), (0.6, 0.5), (1., 0.)] {
                 let y = glow.top() + glow.height() * at;
                 let color = Color32::from_white_alpha((alpha * 255.) as u8);
@@ -296,20 +319,13 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             }
             .as_shape(art, 0),
         );
-        mosaic(
-            &p,
-            art,
-            v,
-            &ids,
-            pic.clone(),
-            &format!("pl:{key}"),
-            Size::Medium,
-        );
+        page.mosaic
+            .paint(&p, art, v.covers, Size::Medium, v.mono.then_some(hi));
         // The cover takes a picture from the PC: a click, or the playlist's menu.
         let cover = ui
             .interact(art, ui.scope_id().with("cover"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(if pic.is_some() {
+            .on_hover_text(if has_pic {
                 "Choose another picture"
             } else {
                 "Choose a picture"
@@ -344,7 +360,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         let room = (hero.right() - x).max(40.);
         let meta_y = art.bottom() - 4. - 9.4;
         let mut size = (ctx.content_rect().width() * 0.05).clamp(28., 64.);
-        let fits = |size: f32| p.layout_no_wrap(name.clone(), font("Strong", size), Color32::WHITE);
+        let fits =
+            |size: f32| ui::labels::unwrapped(&p, &name, font("Strong", size), Color32::WHITE);
         let mut title = fits(size);
         if title.size().x > room {
             size = (size * room / title.size().x).max(28.);
@@ -416,7 +433,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         )
         .clicked()
         {
-            menus::play_ctx(v, &list_ctx, visible.as_ref());
+            menus::play_ctx(v, &list_ctx(), visible.as_ref());
         }
         if ui::icon_btn(
             ui,
@@ -428,12 +445,12 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         )
         .clicked()
         {
-            menus::shuffle_ctx(v, &list_ctx, visible.as_ref());
+            menus::shuffle_ctx(v, &list_ctx(), visible.as_ref());
         }
         let more = area(bar.left() + 116., cy - 16., 32., 32.);
         if ui::icon_btn(ui, more, "more", "More", false, hi).clicked() {
             menus::ctx_menu(
-                list_ctx.clone(),
+                list_ctx(),
                 pos2(more.left(), more.bottom() + 4.),
                 visible.clone(),
             );
@@ -510,14 +527,15 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         let first = ((clip.top() - body.top()) / ROW).floor().max(0.) as usize;
         let last = (((clip.bottom() - body.top()) / ROW).ceil().max(0.) as usize).min(n);
         let pointer = ctx.pointer_latest_pos();
-        for (i, entry) in page.rows.iter().enumerate().take(last).skip(first) {
-            let Some(song) = v.s.models.by_id.get(&entry.id) else {
+        let mut text = ui::labels::RowText::default();
+        for (i, entry_id) in page.ids.iter().enumerate().take(last).skip(first) {
+            let Some(song) = v.s.models.by_id.get(entry_id) else {
                 continue;
             };
             let r = area(body.left(), body.top() + i as f32 * ROW, w, ROW);
             let res = ui.interact(
                 r,
-                ui.scope_id().with(("row", entry.place)),
+                ui.scope_id().with(("row", page.places[i])),
                 Sense::click_and_drag(),
             );
             let selected = v.views.selection.indices.contains(&i);
@@ -530,7 +548,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                 )
             });
             let over = !dragging && ui.rect_contains_pointer(r);
-            let is_now = now.as_deref() == Some(entry.id.as_str());
+            let is_now = now.as_ref() == Some(entry_id);
             let p = ui.painter().clone();
             if selected {
                 p.rect_filled(r, 0, hi.ink(0.1));
@@ -558,10 +576,11 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             } else if is_now {
                 menus::eq_bars(&p, num, v.st.playing, time, hi);
             } else {
-                p.text(
+                ui::labels::anchored(
+                    &p,
                     num.center(),
                     Align2::CENTER_CENTER,
-                    (i + 1).to_string(),
+                    text.number(i + 1),
                     font("Mono", 12.5),
                     pal().faint,
                 );
@@ -607,13 +626,13 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                 ui::label(
                     &p,
                     area(e.min, r.top(), e.span(), ROW),
-                    &menus::when(entry.added),
+                    &ui::row_dates::Detail::Playlist(page.added[i]).text(i),
                     "Mono",
                     11.5,
                     pal().muted,
                 );
             }
-            let liked = menus::is_liked(v.s, &entry.id);
+            let liked = menus::is_liked(v.s, entry_id);
             if liked || over {
                 let b = Rect::from_center_size(pos2(c.like.center(), cy), Vec2::splat(30.));
                 let like = ui::hit(
@@ -650,16 +669,17 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                     );
                 }
                 if like.clicked() {
-                    act = Some(Act::Like(entry.id.clone()));
+                    act = Some(Act::Like(entry_id.clone()));
                 }
             }
-            p.text(
+            ui::labels::anchored(
+                &p,
                 pos2(c.dur.max, cy),
                 Align2::RIGHT_CENTER,
                 if song.duration > 0. {
-                    time_text(song.duration)
+                    text.duration(song.duration)
                 } else {
-                    "–".into()
+                    "–"
                 },
                 font("Mono", 12.),
                 pal().faint,
@@ -742,8 +762,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             .selection
             .indices
             .iter()
-            .filter_map(|&i| page.rows.get(i))
-            .map(|r| r.place)
+            .filter_map(|&i| page.places.get(i).copied())
             .collect()
     };
     if dragging {
@@ -753,10 +772,9 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                 let places: Vec<_> = page
                     .drag
                     .iter()
-                    .filter_map(|&i| page.rows.get(i))
-                    .map(|r| r.place)
+                    .filter_map(|&i| page.places.get(i).copied())
                     .collect();
-                let before = page.rows.get(at).map_or(page.total, |r| r.place);
+                let before = page.places.get(at).copied().unwrap_or(page.total);
                 v.s.playlist_move(&key, &places, before);
                 // Bind the selected rows to their new places, including identical legacy entries.
                 let start = at - page.drag.iter().filter(|&&i| i < at).count();
@@ -802,10 +820,10 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     }
     match act {
         Some(Act::Play(i)) => {
-            if now.as_deref() == ids.get(i).map(String::as_str) && here {
+            if now.as_ref() == ids.get(i) && here {
                 v.s.toggle(v.player);
             } else {
-                v.s.play_ids(v.player, &ids, i as isize, list_ctx);
+                v.s.play_ids(v.player, &ids, i as isize, list_ctx());
             }
         }
         Some(Act::Choose(i, ctrl, shift)) => v.views.selection.choose(i, ctrl, shift),
@@ -826,7 +844,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                             i
                         },
                     )),
-                    ctx: Some(list_ctx),
+                    ctx: Some(list_ctx()),
                     playlist: Some((key.clone(), v.views.selection.clone())),
                 },
             );
@@ -844,9 +862,6 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     }
     *PAGE.lock().unwrap() = Some(page);
 }
-fn time_text(seconds: f64) -> String {
-    time(seconds)
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SuggestTab {
@@ -856,9 +871,7 @@ enum SuggestTab {
 }
 
 pub(super) fn pill_btn(ui: &mut Ui, label: &str, active: bool, hi: Tint) -> egui::Response {
-    let g = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font("HUD", 10.5), pal().text);
+    let g = ui::labels::unwrapped(ui.painter(), label, font("HUD", 10.5), pal().text);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 22., 26.), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hot = resp.hovered();
@@ -970,18 +983,22 @@ fn show_suggestions(ui: &mut Ui, v: &mut View<'_>, key: &str, pl_name: &str, w: 
     match tab {
         SuggestTab::Saved => super::saved::show(ui, v, Some((key, pl_name)), w, hi),
         SuggestTab::Library => {
-            let items: Vec<_> = v
+            let mut active_preview = v
                 .platform
                 .suggestions
-                .library_for(
-                    key,
-                    v.s,
-                    &v.platform.genres.store,
-                    &v.platform.audio_brain.store,
-                )
-                .to_vec();
+                .preview_key
+                .clone()
+                .filter(|_| v.s.previewing());
+            let items = v.platform.suggestions.library_for(
+                key,
+                v.s,
+                &v.platform.genres.store,
+                &v.platform.audio_brain.store,
+            );
             if items.is_empty() {
-                let note = if v.platform.audio_brain.store.is_empty() {
+                let note = if v.platform.suggestions.library_loading() {
+                    "Finding matches in your library…"
+                } else if v.platform.audio_brain.store.is_empty() {
                     "No strong matches in your library yet. Turn on local sound analysis in Library → Genres & Sound for acoustic matching."
                 } else {
                     "No more close matches in your library. Press Refresh to cycle back through strong picks."
@@ -992,23 +1009,28 @@ fn show_suggestions(ui: &mut Ui, v: &mut View<'_>, key: &str, pl_name: &str, w: 
             let mut add_id: Option<String> = None;
             let mut dismiss: Option<(String, String)> = None;
             let mut preview_song: Option<(String, f64)> = None;
-            for item in &items {
-                let Some(song) = v.s.models.by_id.get(&item.id).cloned() else {
+            let mut stop_preview = false;
+            let skip = ui::can_skip_rows(ui);
+            for item in items {
+                let Some(song) = v.s.models.by_id.get(&item.id) else {
                     continue;
                 };
                 let (row, _) = ui.allocate_exact_size(vec2(w, 50.), Sense::hover());
+                // Keep the same geometry and cover preloading for a quick
+                // jump to the end. Only the visible rows need text and buttons.
+                let cy = row.center().y;
+                let cover = area(row.left() + 8., cy - 18., 36., 36.);
+                let image = v
+                    .covers
+                    .get_row(&song.cover, cover.width(), v.mono.then_some(hi));
+                if skip && !ui.is_rect_visible(row.expand(2.)) {
+                    continue;
+                }
                 let p = ui.painter().clone();
                 if ui.rect_contains_pointer(row) {
                     p.rect_filled(row, 2, Color32::from_white_alpha(9));
                 }
-                let cy = row.center().y;
-                let cover = area(row.left() + 8., cy - 18., 36., 36.);
-                ui::sleeve(
-                    &p,
-                    cover,
-                    v.covers
-                        .get_row(&song.cover, cover.width(), v.mono.then_some(hi)),
-                );
+                ui::sleeve(&p, cover, image);
                 let text_x = cover.right() + 12.;
                 let actions_w = 186.;
                 let room = (row.right() - text_x - actions_w).max(80.);
@@ -1031,8 +1053,7 @@ fn show_suggestions(ui: &mut Ui, v: &mut View<'_>, key: &str, pl_name: &str, w: 
                 );
 
                 let play_r = area(row.right() - 172., cy - 13., 58., 26.);
-                let is_this_preview =
-                    v.s.previewing() && v.platform.suggestions.preview_key.as_deref() == Some(song.id.as_str());
+                let is_this_preview = active_preview.as_deref() == Some(song.id.as_str());
                 let play_btn = ui::hit(ui, play_r, ("slib-play", &song.id), "Preview song");
                 p.rect(
                     play_r,
@@ -1045,7 +1066,8 @@ fn show_suggestions(ui: &mut Ui, v: &mut View<'_>, key: &str, pl_name: &str, w: 
                     (1., pal().hair2),
                     StrokeKind::Inside,
                 );
-                p.text(
+                ui::labels::anchored(
+                    &p,
                     play_r.center(),
                     Align2::CENTER_CENTER,
                     if is_this_preview { "■ STOP" } else { "▶ TRY" },
@@ -1058,10 +1080,10 @@ fn show_suggestions(ui: &mut Ui, v: &mut View<'_>, key: &str, pl_name: &str, w: 
                 );
                 if play_btn.clicked() {
                     if is_this_preview {
-                        v.s.end_preview(v.player);
-                        v.platform.suggestions.clear_preview();
+                        active_preview = None;
+                        stop_preview = true;
                     } else {
-                        preview_song = Some((song.id.clone(), song.duration * 0.3));
+                        preview_song = Some((song.id.as_str().to_owned(), song.duration * 0.3));
                     }
                 }
 
@@ -1078,7 +1100,8 @@ fn show_suggestions(ui: &mut Ui, v: &mut View<'_>, key: &str, pl_name: &str, w: 
                     (1., if add_btn.hovered() { hi.ink(0.6) } else { pal().hair2 }),
                     StrokeKind::Inside,
                 );
-                p.text(
+                ui::labels::anchored(
+                    &p,
                     add_r.center(),
                     Align2::CENTER_CENTER,
                     "+ ADD",
@@ -1086,7 +1109,7 @@ fn show_suggestions(ui: &mut Ui, v: &mut View<'_>, key: &str, pl_name: &str, w: 
                     if add_btn.hovered() { pal().text } else { pal().secondary },
                 );
                 if add_btn.clicked() {
-                    add_id = Some(song.id.clone());
+                    add_id = Some(song.id.as_str().to_owned());
                 }
 
                 let dis_r = area(row.right() - 34., cy - 13., 26., 26.);
@@ -1105,7 +1128,8 @@ fn show_suggestions(ui: &mut Ui, v: &mut View<'_>, key: &str, pl_name: &str, w: 
                         StrokeKind::Inside,
                     );
                 }
-                p.text(
+                ui::labels::anchored(
+                    &p,
                     dis_r.center(),
                     Align2::CENTER_CENTER,
                     "×",
@@ -1113,8 +1137,12 @@ fn show_suggestions(ui: &mut Ui, v: &mut View<'_>, key: &str, pl_name: &str, w: 
                     if dis_btn.hovered() { pal().text } else { pal().faint },
                 );
                 if dis_btn.clicked() {
-                    dismiss = Some((song.id.clone(), song.artist.clone()));
+                    dismiss = Some((song.id.as_str().to_owned(), song.artist.to_string()));
                 }
+            }
+            if stop_preview {
+                v.s.end_preview(v.player);
+                v.platform.suggestions.clear_preview();
             }
             if let Some((id, from)) = preview_song {
                 v.platform.suggestions.preview_key = Some(id.clone());
@@ -1255,7 +1283,8 @@ fn show_suggestions(ui: &mut Ui, v: &mut View<'_>, key: &str, pl_name: &str, w: 
                                 StrokeKind::Inside,
                             );
                         }
-                        p.text(
+                        ui::labels::anchored(
+                            &p,
                             dis_r.center(),
                             Align2::CENTER_CENTER,
                             "×",
@@ -1304,6 +1333,7 @@ mod tests {
         assert_eq!(rows.ids.as_ref(), &["01 original.flac", "other.flac"]);
         assert_eq!(s.models.liked.as_ref(), &["01 original.flac"]);
         assert_eq!(s.models.playlists[0].ids, rows.ids);
+        assert!(Arc::ptr_eq(&s.models.playlists[0].ids, &rows.ids));
         assert!(
             s.state
                 .queue
@@ -1319,12 +1349,47 @@ mod tests {
     }
 
     #[test]
+    fn playlist_pages_keep_raw_places_and_dates_across_gaps_repeats_and_filters() {
+        let mut s = session();
+        let a = "01 original.flac";
+        let b = "other.flac";
+        s.set_field(
+            "playlists",
+            json!([{"id":"p","name":"Mix","items":[
+                null, a, {"id":"missing"}, {"id":a,"at":23.5}, b,
+                {"id":a,"at":41}, {"id":b,"at":65}, {"at":99}, {"id":a,"at":85}
+            ]}]),
+        );
+        s.models.refresh_playlists(&s.state);
+        let page = build(&s, "p", String::new());
+        assert!(Arc::ptr_eq(&page.ids, &s.models.playlists[0].ids));
+        assert_eq!((page.total, page.have), (7, 6));
+        assert_eq!(page.ids.as_ref(), [a, a, b, a, b, a]);
+        assert_eq!(page.places, [1, 3, 4, 5, 6, 8]);
+        assert_eq!(page.added.as_ref(), [0, 23, 0, 41, 65, 85]);
+        let shown = build(&s, "p", "Tango".into());
+        assert_eq!((shown.total, shown.have), (7, 6));
+        assert_eq!(shown.ids.as_ref(), [a, a, a, a]);
+        assert_eq!(shown.places, [1, 3, 5, 8]);
+        assert_eq!(shown.added.as_ref(), [0, 23, 41, 85]);
+        let shown = build(&s, "p", "Jazz".into());
+        assert_eq!(shown.ids.as_ref(), [b, b]);
+        assert_eq!(shown.places, [4, 6]);
+        s.playlist_remove("p", &[shown.places[1]]);
+        let next = build(&s, "p", "Jazz".into());
+        assert_ne!(page.revision, next.revision);
+        assert_eq!(next.added.as_ref(), [0]);
+        assert_eq!(next.places, [4]);
+        assert!(build(&s, "p", "not here".into()).ids.is_empty());
+    }
+
+    #[test]
     fn playlist_filter_matches_genre_album_artist_and_filename_together() {
         let mut s = session();
         s.state.fields.remove("hidden");
         s.rebuild();
         let page = build(&s, "p", "gUeSTs original TANGO".into());
         assert_eq!(page.ids.as_ref(), &["01 original.flac"]);
-        assert_eq!(page.rows[0].place, 0);
+        assert_eq!(page.places[0], 0);
     }
 }

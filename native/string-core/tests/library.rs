@@ -130,7 +130,7 @@ fn cached_retry_removal_unavailable_root_hidden_and_loose() {
     assert_eq!((cached.size, cached.mtime), stamp);
     assert_eq!(cached.read_error, 0);
     assert!(cached.tags.title.is_empty());
-    assert_eq!(cached.tags.format, "wav");
+    assert_eq!(cached.tags.format.as_ref(), "wav");
     assert!(cached.cover.ends_with("cover.jpg"));
     fs::remove_file(root.join("cover.jpg")).unwrap();
     let r = l.scan(&roots, &loose);

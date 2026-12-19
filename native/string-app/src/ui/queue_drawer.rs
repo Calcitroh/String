@@ -133,41 +133,119 @@ pub fn button(ui: &mut Ui, v: &mut View<'_>, r: Rect) {
 
 /// This run's songs that really started, then the songs played most lately; hidden ones left out.
 fn recent_ids(ui: &Ui, s: &Session) -> Arc<Vec<String>> {
-    // Hiding and restoring songs both rebuild the library. History is capped at 80 entries.
-    let revision = Id::unique((s.generation, s.plays_revision, s.state.queue.history()));
+    // Hiding and restoring songs both rebuild the library.
+    let revision = Id::unique((
+        s.models.catalog_revision,
+        s.plays_revision,
+        s.state.queue.history_revision(),
+    ));
     cached(ui, "queue recent songs", revision, || build_recent(s))
 }
 
 fn build_recent(s: &Session) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
+    use std::{
+        cmp::Reverse,
+        collections::{BinaryHeap, HashSet},
+    };
+    let history = s.state.queue.history();
+    let mut out = Vec::with_capacity(history.len());
+    let mut seen = HashSet::with_capacity(history.len());
     let ok = |id: &str| s.models.by_id.contains_key(id) && !s.state.hidden(id);
-    for id in s.state.queue.history() {
-        if ok(id) && !out.contains(id) {
+    for id in history {
+        if seen.insert(id.as_str()) && ok(id) {
             out.push(id.clone());
         }
     }
-    let mut played: Vec<(i64, &String)> = s
-        .field("plays")
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(id, _)| ok(id))
-        .map(|(id, p)| (p[1].as_f64().unwrap_or(0.) as i64, id))
-        .collect();
-    played.sort_by_key(|p| std::cmp::Reverse(p.0));
-    for (_, id) in played {
-        if out.len() >= 60 {
-            break;
+    // All of this session's entries stay, including a history longer than 60.
+    let Some(plays) = s.field("plays").as_object().filter(|_| out.len() < 60) else {
+        return out;
+    };
+    // Keep just enough earlier plays to fill the list. The original map order
+    // breaks ties exactly as a stable newest-first sort did. Keys are unique.
+    let room = (60 - out.len()).min(plays.len());
+    let mut newest = BinaryHeap::with_capacity(room);
+    for (index, (id, p)) in plays.iter().enumerate() {
+        let key = (Reverse(p[1].as_f64().unwrap_or(0.) as i64), index, id);
+        if newest.len() == room && newest.peek().is_some_and(|worst| key >= *worst) {
+            continue;
         }
-        if !out.contains(id) {
-            out.push(id.clone());
+        if !seen.contains(id.as_str()) && ok(id) {
+            if newest.len() < room {
+                newest.push(key);
+            } else {
+                *newest.peek_mut().unwrap() = key;
+            }
         }
     }
+    out.extend(
+        newest
+            .into_sorted_vec()
+            .into_iter()
+            .map(|(_, _, id)| id.clone()),
+    );
     out
 }
 
+/// Manual entries may be anywhere, even thousands of places past the
+/// displayed list. Inspect them once per edit, never once per animation frame.
+#[derive(Default)]
+struct Upcoming {
+    has_manual: bool,
+    manual: Vec<usize>,
+    following: Vec<usize>,
+    source: Option<Source>,
+}
+type Source = (Route, String, String);
+
+fn upcoming(ui: &Ui, s: &Session) -> Arc<Upcoming> {
+    let q = &s.state.queue;
+    let revision = Id::unique((q.revision(), s.generation));
+    cached(ui, "queue upcoming positions", revision, || {
+        let mut list = Upcoming::default();
+        let first = q.at().map_or(0, |i| i + 1);
+        for (offset, item) in q.upcoming().iter().enumerate() {
+            let positions = if item.manual {
+                list.has_manual = true;
+                &mut list.manual
+            } else if list.following.len() < 120 {
+                &mut list.following
+            } else {
+                continue;
+            };
+            if s.models
+                .catalog
+                .tracks
+                .get(&item.id)
+                .is_some_and(|song| !song.hidden)
+            {
+                positions.push(first + offset);
+            }
+        }
+        if let Some(&i) = list.following.first() {
+            let from = q.context(Some(i));
+            let name = menus::ctx_name(&s.models, from);
+            let route = menus::ctx_route(from);
+            let focus = if route.is_some() {
+                q.items()[i].id.to_string()
+            } else {
+                String::new()
+            };
+            list.source = Some((
+                route.unwrap_or_default(),
+                if name.is_empty() {
+                    "the queue".into()
+                } else {
+                    name
+                },
+                focus,
+            ));
+        }
+        list
+    })
+}
+
 enum Row<'a> {
-    Section(&'static str, Option<(Route, String, String)>),
+    Section(&'static str, Option<&'a Source>),
     /// A queue place (or none on the Recent tab), the song and whether it is the one playing.
     Song(Option<usize>, &'a str, bool),
     Empty(&'static str),
@@ -180,93 +258,122 @@ enum Act {
     Menu(String, Pos2),
     Go(Route, String),
 }
-fn rows<'a>(s: &'a Session, recent: Option<&'a [String]>) -> Vec<Row<'a>> {
-    let mut out = vec![];
-    let now = s.state.queue.current();
-    if let Some(ids) = recent {
-        if ids.is_empty() {
-            out.push(Row::Empty("Songs you play show up here"));
-        } else {
-            out.push(Row::Section("Recently played", None));
-        }
-        for id in ids {
-            let cur = now == Some(id.as_str());
-            out.push(Row::Song(None, id, cur));
-        }
-        return out;
-    }
+/// Each section is a header followed by a run of songs. Borrow only the
+/// row we need, and give the layout the number of songs left in this run.
+fn rows<'a>(
+    s: &'a Session,
+    recent: Option<&'a [String]>,
+    next: Option<&'a Upcoming>,
+) -> impl Fn(usize) -> Option<(Row<'a>, usize)> + 'a {
     let q = &s.state.queue;
-    let known = |id: &str| s.models.catalog.tracks.get(id).is_some_and(|s| !s.hidden);
-    let at = q.at();
-    if let (Some(i), Some(id)) = (at, now)
-        && s.models.by_id.contains_key(id)
-    {
-        out.push(Row::Section("Now playing", None));
-        out.push(Row::Song(Some(i), id, true));
-    }
-    let first = at.map_or(0, |i| i + 1);
-    let upcoming = || {
-        q.upcoming()
-            .iter()
-            .enumerate()
-            .filter(|(_, x)| known(&x.id))
-            .map(move |(k, x)| (first + k, x))
-    };
-    let mut any = false;
-    for (i, x) in upcoming().filter(|(_, x)| x.manual) {
-        if !any {
-            out.push(Row::Section("Next in queue", None));
-            any = true;
+    let now = q.current();
+    let current = q
+        .at()
+        .zip(now)
+        .filter(|(_, id)| s.models.by_id.contains_key(*id));
+    move |index| {
+        if let Some(ids) = recent {
+            if index == 0 {
+                return Some((
+                    if ids.is_empty() {
+                        Row::Empty("Songs you play show up here")
+                    } else {
+                        Row::Section("Recently played", None)
+                    },
+                    0,
+                ));
+            }
+            let id = ids.get(index - 1)?;
+            return Some((
+                Row::Song(None, id, now == Some(id.as_str())),
+                ids.len() - index,
+            ));
         }
-        out.push(Row::Song(Some(i), &x.id, false));
+        let next = next.expect("upcoming positions on the queue tab");
+        let mut i = index;
+        if let Some((at, id)) = current {
+            match i {
+                0 => return Some((Row::Section("Now playing", None), 0)),
+                1 => return Some((Row::Song(Some(at), id, true), 0)),
+                _ => i -= 2,
+            }
+        }
+        for (label, link, positions) in [
+            ("Next in queue", None, &next.manual),
+            ("Next from", next.source.as_ref(), &next.following),
+        ] {
+            if positions.is_empty() {
+                continue;
+            }
+            if i == 0 {
+                return Some((Row::Section(label, link), 0));
+            }
+            if let Some(&place) = positions.get(i - 1) {
+                return Some((
+                    Row::Song(Some(place), &q.items()[place].id, false),
+                    positions.len() - i,
+                ));
+            }
+            i -= positions.len() + 1;
+        }
+        (index == 0).then_some((
+            Row::Empty("The queue is empty. Use “Add to queue” on any song."),
+            0,
+        ))
     }
-    let mut rest = upcoming().filter(|(_, x)| !x.manual).take(120).peekable();
-    if let Some((i, x)) = rest.peek() {
-        let from = q.context(Some(*i));
-        let name = menus::ctx_name(&s.models, from);
-        out.push(Row::Section(
-            "Next from",
-            Some((
-                menus::ctx_route(from).unwrap_or_default(),
-                if name.is_empty() {
-                    "the queue".into()
-                } else {
-                    name
-                },
-                if menus::ctx_route(from).is_some() {
-                    x.id.clone()
-                } else {
-                    String::new()
-                },
-            )),
-        ));
-        any = true;
+}
+
+const ROW_H: f32 = 50.;
+
+/// The row just laid out is wholly outside the clip. Advance through
+/// further invisible songs without missing a header, changing scroll
+/// extent, or consuming the wrong number of automatic widget IDs.
+fn skip_hidden(ui: &mut Ui, r: Rect, remaining: usize) -> usize {
+    if remaining == 0 {
+        return 0;
     }
-    for (i, x) in rest {
-        out.push(Row::Song(Some(i), &x.id, false));
+    let clip = ui.clip_rect().expand(1.);
+    let count = if r.top() > clip.bottom() {
+        remaining
+    } else if r.bottom() < clip.top() {
+        (((clip.top() - r.bottom()) / ROW_H).floor() as usize).min(remaining)
+    } else {
+        0
+    };
+    if count == 0 {
+        return 0;
     }
-    if out.is_empty() && !any {
-        out.push(Row::Empty(
-            "The queue is empty. Use “Add to queue” on any song.",
-        ));
+    // The ordinary UI grid has 1/32 point precision. Beyond that range
+    // the fractional part can change mid-run. Preserve each rounded step.
+    let mut last = r;
+    if r.bottom().abs() + count as f32 * ROW_H < 524_288. {
+        last = r.translate(vec2(0., count as f32 * ROW_H));
+    } else {
+        use egui::emath::GuiRounding;
+        for _ in 0..count {
+            last.min.y = last.max.y;
+            last.max.y = (last.min.y + ROW_H).round_ui();
+        }
     }
-    out
+    ui.advance_cursor_after_rect(last);
+    ui.skip_ahead_auto_ids(count - 1);
+    count
 }
 fn seg(ui: &mut Ui, at: Pos2, recent: bool, hi: Tint) -> Option<bool> {
     let mut picked = None;
     let p = ui.painter().clone();
     let mut x = at.x + 2.;
-    let mut cells = vec![];
-    for (name, value) in [("Queue", false), ("Recent", true)] {
-        let w = p
-            .layout_no_wrap(name.to_uppercase(), font("HUD", 10.5), pal().text)
-            .size()
-            .x
-            + name.len() as f32 * 1.26
-            + 20.;
-        cells.push((name, value, area(x, at.y + 2., w, 24.)));
-        x += w;
-    }
+    let cells =
+        [("Queue", "QUEUE", false), ("Recent", "RECENT", true)].map(|(name, caps, value)| {
+            let w = super::labels::unwrapped(&p, caps, font("HUD", 10.5), pal().text)
+                .size()
+                .x
+                + name.len() as f32 * 1.26
+                + 20.;
+            let cell = (name, value, area(x, at.y + 2., w, 24.));
+            x += w;
+            cell
+        });
     p.rect(
         Rect::from_min_max(at, pos2(x + 2., at.y + 28.)),
         0,
@@ -358,7 +465,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
             if ui::icon_btn(ui, x, "x", "Close", false, hi).clicked() {
                 close = true;
             }
-            if !recent && v.s.state.queue.upcoming().iter().any(|x| x.manual) {
+            let next = (!recent).then(|| upcoming(ui, v.s));
+            if next.as_ref().is_some_and(|n| n.has_manual) {
                 let b = area(x.left() - 72., cy - 14., 62., 28.);
                 let res = ui::hit(ui, b, "clear queue", "Clear");
                 if res.hovered() {
@@ -398,9 +506,13 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                 .show(&mut inner, |ui| {
                     let w = ui.available_width();
                     let ids = recent.then(|| recent_ids(ui, v.s));
-                    let list = rows(v.s, ids.as_ref().map(|ids| ids.as_slice()));
-                    for (n, row) in list.iter().enumerate() {
-                        match row {
+                    let list = rows(v.s, ids.as_ref().map(|ids| ids.as_slice()), next.as_deref());
+                    let can_skip = drag.is_none() && super::can_skip_rows(ui);
+                    let mut index = 0;
+                    while let Some((row, remaining)) = list(index) {
+                        let n = index;
+                        index += 1;
+                        match &row {
                             Row::Empty(text) => {
                                 ui.add_space(20.);
                                 let (space, _) =
@@ -471,7 +583,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                                 };
                                 let movable = place.is_some() && !cur;
                                 let (r, res) = ui.allocate_exact_size(
-                                    vec2(w, 50.),
+                                    vec2(w, ROW_H),
                                     if movable {
                                         Sense::click_and_drag()
                                     } else {
@@ -479,6 +591,9 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                                     },
                                 );
                                 if !ui.is_rect_visible(r) {
+                                    if can_skip {
+                                        index += skip_hidden(ui, res.rect, remaining);
+                                    }
                                     continue;
                                 }
                                 let over = ui.rect_contains_pointer(r);
@@ -595,7 +710,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                 .get(from)
                 .and_then(|x| v.s.models.by_id.get(&x.id)),
         ) {
-            menus::ghost(&ctx, pos, song.title.clone(), hi);
+            menus::ghost(&ctx, pos, song.title.to_string(), hi);
         }
         if released {
             if let Some(to) = target
@@ -640,7 +755,11 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>, main: Rect) {
                 json!({"kind":"recent","key":"lately","name":"Recently played"}),
             );
         }
-        Some(Act::Menu(id, at)) => menus::track_menu(vec![id], at, Origin::none()),
+        Some(Act::Menu(id, at)) => menus::track_menu(
+            vec![string_core::queue::SongId::from(id)],
+            at,
+            Origin::none(),
+        ),
         Some(Act::Go(route, id)) => {
             v.go(route);
             v.views.reveal_id = Some(id);
@@ -667,6 +786,244 @@ mod tests {
     use string_core::library::{Library, Track};
 
     #[test]
+    fn offscreen_songs_preserve_sections_hit_rects_scroll_extent_and_ids() {
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(Default::default(), |root| {
+            for (count, width) in [(1, 340.), (120, 337.7), (10_700, 228.875)] {
+                for fraction in [0., 0.015, 0.39, 0.98, 1.] {
+                    for edge in [-0.03125, 0., 0.03125] {
+                        let top = 60.125 - ROW_H * count as f32 * fraction + edge;
+                        let run = |skip| {
+                            let mut ui = Ui::new(
+                                root.ctx().clone(),
+                                Id::unique("long queue"),
+                                egui::UiBuilder::new()
+                                    .max_rect(area(27.1, top, width, 5000.))
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                            );
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            ui.set_clip_rect(area(21., 95.125, 350., 711.));
+                            let skip = skip && ui::can_skip_rows(&ui);
+                            let mut drawn = vec![];
+                            let mut skipped = 0;
+                            for length in [count, 5, 120] {
+                                let header =
+                                    ui.allocate_exact_size(vec2(width, 35.), Sense::hover());
+                                if ui.is_rect_visible(header.0) {
+                                    drawn.push((length, header.0, header.1.id));
+                                }
+                                let mut n = 0;
+                                while n < length {
+                                    let (r, res) = ui.allocate_exact_size(
+                                        vec2(width, ROW_H),
+                                        Sense::click_and_drag(),
+                                    );
+                                    n += 1;
+                                    if ui.is_rect_visible(r) {
+                                        drawn.push((n, r, res.id));
+                                    } else if skip {
+                                        let off = skip_hidden(&mut ui, res.rect, length - n);
+                                        n += off;
+                                        skipped += off;
+                                    }
+                                }
+                            }
+                            (
+                                drawn,
+                                ui.min_rect(),
+                                ui.cursor(),
+                                ui.next_auto_id(),
+                                skipped,
+                            )
+                        };
+                        let (shown, bounds, cursor, id, skipped) = run(true);
+                        assert!(skipped > 64);
+                        assert_eq!(
+                            (shown, bounds, cursor, id, 0),
+                            run(false),
+                            "count={count} top={top}"
+                        );
+                    }
+                }
+            }
+        });
+        out.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn empty_and_recent_rows_keep_their_play_indexes() {
+        let s = Session::new(Default::default(), Default::default(), Default::default());
+        let next = Upcoming::default();
+        let empty = rows(&s, None, Some(&next));
+        assert!(matches!(empty(0), Some((Row::Empty(_), 0))));
+        assert!(empty(1).is_none());
+        let ids = ["one".to_string(), "two".to_string()];
+        let recent = rows(&s, Some(&ids), None);
+        assert!(matches!(
+            recent(0),
+            Some((Row::Section("Recently played", None), 0))
+        ));
+        assert!(matches!(
+            recent(1),
+            Some((Row::Song(None, "one", false), 1))
+        ));
+        assert!(matches!(
+            recent(2),
+            Some((Row::Song(None, "two", false), 0))
+        ));
+        assert!(recent(3).is_none());
+    }
+
+    #[test]
+    fn long_queues_reuse_positions_until_order_visibility_or_current_song_changes() {
+        let mut library = Library::default();
+        library.tracks = (0..300)
+            .map(|i| Track {
+                path: format!("song {i:03}.wav").into(),
+                ..Default::default()
+            })
+            .collect();
+        let mut s = Session::new(Default::default(), Default::default(), library);
+        let all = s.models.songs.clone();
+        assert!(
+            s.state
+                .queue
+                .play_ids(&all, 0, json!({"kind":"songs"}), &s.models.catalog)
+        );
+        egui::__run_test_ui(|ui| {
+            let first = upcoming(ui, &s);
+            assert_eq!(first.following, (1..=120).collect::<Vec<_>>());
+            assert!(!first.has_manual);
+            s.state.queue.seek(22.);
+            assert!(Arc::ptr_eq(&first, &upcoming(ui, &s)));
+
+            s.state.queue.insert(&all[1..3], false, &s.models.catalog);
+            let inserted = upcoming(ui, &s);
+            assert_eq!(inserted.manual, [1, 2]);
+            assert_eq!(inserted.following[0], 3);
+            s.state.queue.move_before(1, 265);
+            let moved = upcoming(ui, &s);
+            assert_eq!(moved.manual, [1, 264]);
+            assert_eq!(moved.following.len(), 120);
+            {
+                let visible = rows(&s, None, Some(&moved));
+                assert!(
+                    matches!(visible(3), Some((Row::Song(Some(1), id, false),1)) if all[2] == id)
+                );
+                assert!(
+                    matches!(visible(4), Some((Row::Song(Some(264), id, false),0)) if all[1] == id)
+                );
+                assert!(
+                    matches!(visible(5), Some((Row::Section("Next from",Some((Route::Songs,_,focus))),0)) if all[1].as_str() == focus)
+                );
+                assert!(
+                    matches!(visible(6), Some((Row::Song(Some(2),id,false),119)) if all[1] == id)
+                );
+                assert!(visible(126).is_none());
+            }
+
+            s.set_field("hidden", json!({(all[1].as_str()):true}));
+            s.rebuild();
+            let hidden = upcoming(ui, &s);
+            assert_eq!(hidden.manual, [1]);
+            assert_eq!(hidden.following[0], 3);
+            assert!(s.state.queue.jump(4, &s.models.catalog));
+            let jumped = upcoming(ui, &s);
+            assert!(jumped.manual.is_empty() && jumped.has_manual);
+            assert_eq!(jumped.following[0], 5);
+            s.state.queue.clear_manual();
+            assert!(!upcoming(ui, &s).has_manual);
+            assert!(s.state.queue.jump(299, &s.models.catalog));
+            assert_eq!(upcoming(ui, &s).following, [300]);
+            s.state.queue.remove(300);
+            assert!(upcoming(ui, &s).following.is_empty());
+        });
+    }
+
+    #[test]
+    fn recent_matches_the_full_stable_sort_for_ties_missing_songs_and_long_sessions() {
+        let ids: Vec<_> = (0..350).map(|i| format!("{i:03}.wav")).collect();
+        let mut library = Library::default();
+        library.tracks = ids
+            .iter()
+            .map(|path| Track {
+                path: path.as_str().into(),
+                ..Default::default()
+            })
+            .collect();
+        let mut s = Session::new(Default::default(), Default::default(), library);
+        assert!(build_recent(&s).is_empty());
+        let mut plays = serde_json::Map::new();
+        for (i, id) in ids.iter().enumerate() {
+            plays.insert(
+                id.clone(),
+                match i % 11 {
+                    0 => json!([1]),
+                    1 => json!([2, "bad"]),
+                    2 => json!(null),
+                    _ => json!([3, ((i * 89) % 13) as f64 - 6.5]),
+                },
+            );
+        }
+        plays.insert("missing".into(), json!([4, 9000]));
+        s.set_field("plays", plays.into());
+        let q = &mut s.state.queue;
+        assert!(q.play_ids(&ids, 0, json!({}), &s.models.catalog));
+        for i in 0..=95 {
+            if [0, 1, 35, 59, 60, 62, 80, 82, 95].contains(&i) {
+                s.set_field(
+                    "hidden",
+                    json!({"013.wav":1, "002.wav":true, "077.wav":2, "318.wav":1}),
+                );
+                let valid = |id: &str| s.models.by_id.contains_key(id) && !s.state.hidden(id);
+                let mut expected = Vec::new();
+                for id in s.state.queue.history() {
+                    if valid(id) && !expected.contains(id) {
+                        expected.push(id.clone());
+                    }
+                }
+                let mut earlier: Vec<_> = s
+                    .field("plays")
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .filter(|(id, _)| valid(id))
+                    .collect();
+                earlier.sort_by_key(|(_, p)| std::cmp::Reverse(p[1].as_f64().unwrap_or(0.) as i64));
+                for (id, _) in earlier {
+                    if expected.len() >= 60 {
+                        break;
+                    }
+                    if !expected.contains(id) {
+                        expected.push(id.clone());
+                    }
+                }
+                assert_eq!(build_recent(&s), expected, "{i} prior songs");
+                s.set_field("hidden", json!({}));
+            }
+            let at = if i % 9 == 8 { 4 } else { i };
+            let q = &mut s.state.queue;
+            if i > 0 {
+                assert!(q.jump(at, &s.models.catalog));
+            }
+            let before = q.history_revision();
+            let order = q.revision();
+            q.confirm_playing("not this song");
+            assert_eq!(q.history_revision(), before);
+            let mut snapshot = q.clone();
+            q.confirm_playing(&ids[at]);
+            let now = q.history_revision();
+            assert_ne!(now, before);
+            assert_eq!(q.revision(), order);
+            q.confirm_playing(&ids[at]);
+            assert_eq!(q.history_revision(), now);
+            assert_eq!(snapshot.history_revision(), before);
+            snapshot.confirm_playing(&ids[at]);
+            assert_ne!(snapshot.history_revision(), now);
+        }
+    }
+
+    #[test]
     fn recent_refreshes_after_plays_history_and_hiding() {
         let mut library = Library::default();
         library.tracks = ["a", "b"]
@@ -685,6 +1042,10 @@ mod tests {
             s.set_field("plays", json!({"a": [1, 10], "b": [1, 20]}));
             let displayed = recent_ids(ui, &s);
             assert_eq!(displayed.as_slice(), ["b", "a"]);
+            s.toggle_like(&["b"]);
+            assert!(Arc::ptr_eq(&displayed, &recent_ids(ui, &s)));
+            s.new_playlist("Unrelated", &[]);
+            assert!(Arc::ptr_eq(&displayed, &recent_ids(ui, &s)));
             assert!(
                 s.state
                     .queue
@@ -756,7 +1117,7 @@ mod tests {
         };
         draw(vec![egui::Event::PointerMoved(pos)]);
         draw(vec![button(true)]);
-        let ids: Ids = ["a".to_owned()].into();
+        let ids: Ids = [string_core::queue::SongId::from("a")].into();
         egui::DragAndDrop::set_payload(&ctx, ids.clone());
         let dropped = draw(vec![button(false)]).unwrap();
         assert!(Arc::ptr_eq(&ids, &dropped));

@@ -66,7 +66,7 @@ fn account_choice_wal_paths_time_names_and_replay() {
     let mut p = folder.open().unwrap();
     let song = media.join("glass orbit.mp3").to_str().unwrap().to_owned();
     p.library.value.tracks.push(Track {
-        path: song.clone(),
+        path: song.as_str().into(),
         tags: Tags {
             title: "Embedded".into(),
             duration: 36.5,

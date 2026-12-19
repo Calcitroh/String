@@ -11,14 +11,16 @@ use crate::{
 };
 use chrono::Timelike;
 use egui::{Align2, Color32, Id, Rect, Shape, Stroke, Ui, Vec2, pos2, vec2};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::cmp::Reverse;
 
 pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     if v.s.models.songs.is_empty() && !v.platform.suggestions.saved.items().is_empty() {
-        egui::ScrollArea::vertical().max_height(ui.available_height()*0.45).show(ui, |ui| {
-            super::saved::home(ui, v);
-        });
+        egui::ScrollArea::vertical()
+            .max_height(ui.available_height() * 0.45)
+            .show(ui, |ui| {
+                super::saved::home(ui, v);
+            });
     }
     if empty(ui, v) {
         return;
@@ -31,27 +33,33 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         12..18 => "Good afternoon",
         _ => "Good evening",
     };
-    let plays = v.s.field("plays");
-    let revision = Id::unique((v.s.generation, v.s.plays_revision));
+    // Played rows follow changes to the library (including hides) and play
+    // history. Changes to likes, playlists or view sorting do not affect them.
+    let revision = Id::unique((v.s.models.catalog_revision, v.s.plays_revision));
     let lists = library::cached(ui, "home played tracks", revision, || {
-        let mut ids: Vec<_> = plays
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(id, _)| v.s.models.by_id.contains_key(*id) && !v.s.state.hidden(id))
-            .map(|(id, _)| id.clone())
-            .collect();
-        ids.sort_by_key(|id| Reverse(plays[id][1].as_i64().unwrap_or(0)));
-        let lately: Ids = ids.iter().take(14).cloned().collect();
-        ids.sort_by_key(|id| {
-            Reverse((
-                plays[id][0].as_u64().unwrap_or(0),
-                plays[id][1].as_i64().unwrap_or(0),
-            ))
-        });
-        ids.truncate(14);
-        (lately, Ids::from(ids))
+        let (lately, top) = played(v.s);
+        (
+            TrackRow::new(v.s, "lately", "Played lately", lately),
+            TrackRow::new(
+                v.s,
+                "added",
+                "Recently added",
+                v.s.models.recent_songs.clone().into(),
+            ),
+            TrackRow::new(v.s, "top", "On repeat", top),
+        )
     });
+    let tiles = library::cached(
+        ui,
+        "home tiles",
+        Id::unique((
+            v.s.models.catalog_revision,
+            v.s.models.playlist_content_revision,
+            v.s.models.liked.is_empty(),
+            v.s.field("recent"),
+        )),
+        || make_tiles(v, &catalog),
+    );
     egui::ScrollArea::vertical().show(ui, |ui| {
         library::heading(
             ui,
@@ -65,47 +73,9 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         ui.add_space(14.);
         super::saved::home(ui, v);
         recap_card(ui, v);
-        let shuffle = Card {
-            target: Target::Shuffle,
-            title: "Shuffle everything".into(),
-            subtitle: String::new(),
-            art: Art::Shuffle,
-        };
-        let liked = Card::page(Route::Liked, "Liked songs", String::new(), Art::Heart);
-        let mut tiles = vec![&shuffle];
-        if !v.s.models.liked.is_empty() {
-            tiles.push(&liked);
-        }
-        for recent in v.s.field("recent").as_array().into_iter().flatten() {
-            let Some(k) = recent["key"].as_str() else {
-                continue;
-            };
-            let route = match recent["kind"].as_str() {
-                Some("artist") => Route::Artist(k.into()),
-                Some("album") => Route::Album(v.s.models.catalog.resolve_album_key(k).into()),
-                Some("pl") => Route::Playlist(k.into()),
-                _ => continue,
-            };
-            if tiles.len() == 8 {
-                break;
-            }
-            if !tiles.iter().any(|c| c.is(&route))
-                && let Some(card) = catalog.page(&route)
-            {
-                tiles.push(card);
-            }
-        }
-        for pl in &catalog.playlists {
-            if tiles.len() == 8 {
-                break;
-            }
-            if !tiles.iter().any(|c| std::ptr::eq(*c, pl)) {
-                tiles.push(pl);
-            }
-        }
-        cards::grid(ui, v, tiles, true);
+        cards::grid(ui, v, tiles.iter(), true);
         crate::ui::genre_row::show(ui, v);
-        track_row(ui, v, "Played lately", "lately", &lists.0, None);
+        lists.0.show(ui, v, "Played lately", None);
         if catalog.albums.len() >= 3 {
             cards::row(
                 ui,
@@ -119,17 +89,11 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                 None,
             );
         }
-        let recent: Ids = v.s.models.recent_songs.clone().into();
-        track_row(
-            ui,
-            v,
-            "Recently added songs",
-            "added",
-            &recent,
-            Some(Route::Songs),
-        );
-        if lists.1.len() >= 3 {
-            track_row(ui, v, "On repeat", "top", &lists.1, None);
+        lists
+            .1
+            .show(ui, v, "Recently added songs", Some(Route::Songs));
+        if lists.2.ids.len() >= 3 {
+            lists.2.show(ui, v, "On repeat", None);
         }
         if catalog.most_artists.len() >= 2 {
             cards::row(
@@ -146,14 +110,146 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         }
     });
 }
-fn track_row(ui: &mut Ui, v: &mut View<'_>, name: &str, key: &str, ids: &Ids, link: Option<Route>) {
-    let cards: Vec<_> = ids
-        .iter()
-        .map(|id| Card::track(&v.s.models.by_id[id]))
+
+fn make_tiles(v: &View<'_>, catalog: &Index) -> Vec<Card> {
+    let shuffle = Card {
+        target: Target::Shuffle,
+        title: "Shuffle everything".into(),
+        subtitle: String::new(),
+        art: Art::Shuffle,
+    };
+    let liked = Card::page(Route::Liked, "Liked songs", String::new(), Art::Heart);
+    let mut tiles = vec![&shuffle];
+    if !v.s.models.liked.is_empty() {
+        tiles.push(&liked);
+    }
+    for recent in v.s.field("recent").as_array().into_iter().flatten() {
+        let Some(k) = recent["key"].as_str() else {
+            continue;
+        };
+        let route = match recent["kind"].as_str() {
+            Some("artist") => Route::Artist(k.into()),
+            Some("album") => Route::Album(v.s.models.catalog.resolve_album_key(k).into()),
+            Some("pl") => Route::Playlist(k.into()),
+            _ => continue,
+        };
+        if tiles.len() == 8 {
+            break;
+        }
+        if !tiles.iter().any(|c| c.is(&route))
+            && let Some(card) = catalog.page(&route)
+        {
+            tiles.push(card);
+        }
+    }
+    for pl in catalog.playlists.iter() {
+        if tiles.len() == 8 {
+            break;
+        }
+        if !tiles.iter().any(|c| std::ptr::eq(*c, pl)) {
+            tiles.push(pl);
+        }
+    }
+    tiles.into_iter().cloned().collect()
+}
+
+fn played(s: &crate::playback::Session) -> (Ids, Ids) {
+    let mut lately = library::First::new(14);
+    let mut top = library::First::new(14);
+    for (id, p) in s.field("plays").as_object().into_iter().flatten() {
+        let when = p[1].as_i64().unwrap_or(0);
+        let times = p[0].as_u64().unwrap_or(0);
+        let latest = Reverse(when);
+        let popular = Reverse((times, when));
+        if !lately.accepts(&latest) && !top.accepts(&popular) {
+            continue;
+        }
+        if let Some(song) = s.models.by_id.get(id)
+            && !s.state.hidden(id)
+        {
+            lately.offer(latest, &song.id);
+            top.offer(popular, &song.id);
+        }
+    }
+    (
+        lately.values().cloned().collect(),
+        top.values().cloned().collect(),
+    )
+}
+struct TrackRow {
+    ids: Ids,
+    cards: Vec<Card>,
+    context: Value,
+}
+
+#[test]
+fn home_rows_match_both_stable_sorts_after_hiding_and_missing_tracks() {
+    use crate::playback::Session;
+    use string_core::{
+        library::{Library, Track},
+        state::State,
+    };
+    let mut lib = Library::default();
+    let mut state = State::default();
+    let mut plays = json!({"missing": [1000, 8000]});
+    let mut hidden = json!({});
+    for i in 0..211 {
+        let track = Track {
+            path: format!("test-{i}.mp3").into(),
+            ..Default::default()
+        };
+        plays[track.id()] = json!([i % 6, (i * 7) % 19]);
+        if i % 8 == 0 {
+            hidden[track.id()] = true.into();
+        }
+        lib.tracks.push(track);
+    }
+    state.fields.insert("plays".into(), plays);
+    state.fields.insert("hidden".into(), hidden);
+    let s = Session::new(state, Default::default(), lib);
+    let history = s.field("plays");
+    let mut ids: Vec<_> = history
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|id| s.models.by_id.contains_key(*id) && !s.state.hidden(id))
+        .cloned()
         .collect();
-    let ctx =
-        json!({"kind":"recent","key":key,"name":if key=="added" {"Recently added"}else{name}});
-    cards::row(ui, v, name, &cards, link, Some((ids, &ctx)));
+    let (lately, top) = played(&s);
+    ids.sort_by_key(|id| Reverse(history[id][1].as_i64().unwrap()));
+    assert_eq!(&*lately, &ids[..14]);
+    ids.sort_by_key(|id| {
+        Reverse((
+            history[id][0].as_u64().unwrap(),
+            history[id][1].as_i64().unwrap(),
+        ))
+    });
+    assert_eq!(&*top, &ids[..14]);
+    assert_eq!(s.models.named_artists(), 0);
+}
+
+impl TrackRow {
+    fn new(s: &crate::playback::Session, key: &str, name: &str, ids: Ids) -> Self {
+        let cards = ids
+            .iter()
+            .map(|id| Card::track(&s.models.by_id[id]))
+            .collect();
+        Self {
+            ids,
+            cards,
+            context: json!({"kind":"recent", "key":key, "name":name}),
+        }
+    }
+    fn show(&self, ui: &mut Ui, v: &mut View<'_>, title: &str, link: Option<Route>) {
+        cards::row(
+            ui,
+            v,
+            title,
+            &self.cards,
+            link,
+            Some((&self.ids, &self.context)),
+        );
+    }
 }
 fn welcome_button(ui: &mut Ui, r: Rect, title: &str, icon: &str, primary: bool) -> bool {
     let response = ui::hit(ui, r, title, title);

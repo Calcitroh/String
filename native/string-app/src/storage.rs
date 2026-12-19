@@ -143,7 +143,8 @@ impl Storage {
         thread::Builder::new()
             .name("profile writer".into())
             .spawn(move || {
-                while let Ok(job) = rx.recv() {
+                let mut next = rx.recv().ok();
+                while let Some(job) = next {
                     job(&mut profile);
                     // Each save job supplies a fresh snapshot.
                     // Keep conflict fingerprints and backup dates, but let go of
@@ -152,6 +153,17 @@ impl Storage {
                     profile.listening.value = Listening::default();
                     profile.library.value = Library::default();
                     ctx.request_repaint();
+                    // Keep the buffer pages useful across a burst of saves.
+                    // Once quiet, return unused pages from the writer's heap
+                    // and block indefinitely until new work or shutdown.
+                    next = match rx.recv_timeout(Duration::from_secs(1)) {
+                        Ok(job) => Some(job),
+                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                            crate::release_idle_pages();
+                            rx.recv().ok()
+                        }
+                        Err(crossbeam_channel::RecvTimeoutError::Disconnected) => None,
+                    };
                 }
             })?;
         Ok((
@@ -337,12 +349,13 @@ mod tests {
                     r"F:\Music\Generated Artist {}\Album {}\Song {n}.wav",
                     n % 80,
                     n % 600
-                ),
+                )
+                .into(),
                 ..Default::default()
             };
-            t.tags.title = format!("Track {n}");
-            t.tags.artist = format!("Generated Artist {}", n % 80);
-            t.tags.album = format!("Album {}", n % 600);
+            t.tags.title = format!("Track {n}").into();
+            t.tags.artist = format!("Generated Artist {}", n % 80).into();
+            t.tags.album = format!("Album {}", n % 600).into();
             library.tracks.push(t);
         }
         let mut session = Session::new(State::default(), Default::default(), library);
@@ -373,18 +386,39 @@ mod tests {
         let queued = batch.library.unwrap();
         assert!(std::ptr::eq(&*queued, &*session.library));
         session.library.tracks[0].path = "after.wav".into();
-        assert_eq!(queued.tracks[0].path, "before.wav");
+        assert_eq!(&*queued.tracks[0].path, "before.wav");
         assert!(!std::ptr::eq(&*queued, &*session.library));
         session.library_dirty = true;
         assert!(!store.flush(&mut session).failed());
         let saved = folder.open().unwrap();
-        assert_eq!(saved.library.value.tracks[0].path, "after.wav");
+        assert_eq!(&*saved.library.value.tracks[0].path, "after.wav");
         let path = dir.path().join("library.json");
         let outside = br#"{"tracks":[]}"#;
         fs::write(&path, outside).unwrap();
         session.library_dirty = true;
         assert!(store.flush(&mut session).failed());
         assert_eq!(fs::read(path).unwrap(), outside);
+    }
+
+    #[test]
+    fn writer_returns_from_idle_and_drains_every_queued_job_on_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = folder(dir.path(), true);
+        let (store, _) = Storage::open(&folder, &Context::default()).unwrap();
+        let (tx, done) = unbounded();
+        for n in 0..5 {
+            let sent = tx.clone();
+            store.with_profile(move |_| sent.send(n).unwrap());
+            if n == 0 {
+                assert_eq!(done.recv_timeout(Duration::from_secs(5)).unwrap(), 0);
+                thread::sleep(Duration::from_millis(1150));
+            }
+        }
+        drop(tx);
+        drop(store);
+        for n in 1..5 {
+            assert_eq!(done.recv_timeout(Duration::from_secs(5)).unwrap(), n);
+        }
     }
 
     #[test]
@@ -427,7 +461,7 @@ mod tests {
         let first = lists[0].clone();
         let second = lists[1]["id"].as_str().unwrap().to_owned();
         s.playlist_rename(&second, "Changed");
-        s.add_to_playlist(&second, vec!["new".to_string()].into());
+        s.playlist_add(&second, &["new"]);
         assert_eq!(s.state.fields["playlists"][1]["items"][1]["id"], "new");
         assert_eq!(s.playlist_delete(&second).as_deref(), Some("Changed"));
         assert!(!store.flush(&mut s).failed());

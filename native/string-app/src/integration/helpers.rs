@@ -292,7 +292,7 @@ pub struct Helpers {
     ctx: Option<egui::Context>,
     focused: bool,
     /// The helper ids whose buttons the last frame drew, in order (for the self-test).
-    pub drawn: Vec<String>,
+    pub drawn: Option<Vec<String>>,
     /// The self-test's verdict on starting: `Some(true)` once every listed helper was turned down as it should be.
     pub smoke_start: Option<bool>,
 }
@@ -307,7 +307,7 @@ impl Helpers {
             reported: HashSet::new(),
             ctx: None,
             focused: false,
-            drawn: vec![],
+            drawn: smoke.then(Vec::new),
             smoke_start: None,
         }
     }
@@ -469,7 +469,10 @@ pub mod smoke {
         },
         ready: |v| {
             let h = &v.platform.helpers;
-            let drawn = h.list().iter().all(|x| h.drawn.contains(&x.id));
+            let drawn = h
+                .drawn
+                .as_ref()
+                .is_some_and(|ids| ids.iter().eq(h.list().iter().map(|helper| &helper.id)));
             let inputs = |key: &str| {
                 v.s.field(key)
                     .as_array()

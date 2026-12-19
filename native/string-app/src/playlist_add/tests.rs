@@ -33,7 +33,7 @@ fn id(path: &Path) -> String {
     track_id(path.to_str().unwrap())
 }
 
-fn visible(s: &Session) -> &[String] {
+fn visible(s: &Session) -> &[string_core::queue::SongId] {
     &s.models.playlists[0].ids
 }
 
@@ -224,7 +224,7 @@ fn review_bulk_playlist_append_finishes_in_one_ui_operation() {
     let mut add: Vec<_> = (0..2_000).map(|i| format!("new-{i}")).collect();
     add.extend(["old-49999".into(), "new-1999".into()]);
     let start = thread_cpu();
-    s.add_to_playlist(&key, add.into());
+    s.playlist_add(&key, &add);
     let elapsed = thread_cpu() - start;
     eprintln!("Bulk append on the session thread: {elapsed:?}");
     assert_eq!(

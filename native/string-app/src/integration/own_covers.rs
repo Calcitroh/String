@@ -39,7 +39,7 @@ pub enum OwnCoverStatus {
 struct Job {
     server: CoverServer,
     name: String,
-    jpeg: Vec<u8>,
+    jpeg: Arc<Vec<u8>>,
 }
 struct Done {
     address: String,
@@ -54,7 +54,7 @@ pub struct OwnCovers {
     /// Each picture's latest name.
     names: HashMap<Arc<CoverSource>, String>,
     /// The picture wanted last and not on the server yet: sent when the uploader is free.
-    latest: Option<(String, Vec<u8>)>,
+    latest: Option<(String, Arc<Vec<u8>>)>,
     sending: Option<String>,
     /// When the server last refused or couldn't be reached.
     failed_at: Option<Instant>,
@@ -62,12 +62,12 @@ pub struct OwnCovers {
     status: OwnCoverStatus,
     changed: bool,
     revision: u64,
-    tx: Sender<Job>,
-    rx: Receiver<Done>,
+    ctx: Context,
+    worker: Option<(Sender<Job>, Receiver<Done>)>,
 }
 
 impl OwnCovers {
-    pub fn new(data: PathBuf, ctx: Context) -> Self {
+    fn start(ctx: Context) -> Option<(Sender<Job>, Receiver<Done>)> {
         let (tx, jobs) = mpsc::channel::<Job>();
         let (done, rx) = mpsc::channel();
         thread::Builder::new()
@@ -86,7 +86,11 @@ impl OwnCovers {
                     ctx.request_repaint();
                 }
             })
-            .expect("a thread for cover uploads");
+            .ok()?;
+        Some((tx, rx))
+    }
+
+    pub fn new(data: PathBuf, ctx: Context) -> Self {
         let mut own = Self {
             uploaded: Uploaded::load(&data),
             data,
@@ -99,8 +103,8 @@ impl OwnCovers {
             status: OwnCoverStatus::Off,
             changed: false,
             revision: COVER_SERVER_REVISION.load(Ordering::Relaxed),
-            tx,
-            rx,
+            ctx,
+            worker: None,
         };
         own.reload();
         own.changed = false;
@@ -151,7 +155,7 @@ impl OwnCovers {
             self.latest = None;
             return;
         }
-        self.latest = Some((name, jpeg));
+        self.latest = Some((name, Arc::new(jpeg)));
         self.send_latest();
     }
 
@@ -182,9 +186,16 @@ impl OwnCovers {
             name: name.clone(),
             jpeg: jpeg.clone(),
         };
-        if self.tx.send(job).is_ok() {
+        if self.worker.is_none() {
+            self.worker = Self::start(self.ctx.clone());
+        }
+        if self.worker.as_ref().is_some_and(|(tx, _)| tx.send(job).is_ok()) {
             self.sending = Some(name.clone());
             self.status = OwnCoverStatus::Uploading;
+        } else {
+            self.worker = None;
+            self.status = OwnCoverStatus::Offline;
+            self.failed_at = Some(Instant::now());
         }
     }
 
@@ -199,7 +210,7 @@ impl OwnCovers {
 
     /// Take in finished uploads; true when an address became known (Discord should hear it).
     pub fn poll(&mut self) -> bool {
-        while let Ok(done) = self.rx.try_recv() {
+        while let Some(done) = self.worker.as_ref().and_then(|(_, rx)| rx.try_recv().ok()) {
             self.sending = None;
             let current = self
                 .server
@@ -311,7 +322,7 @@ mod tests {
     fn source(seed: &str) -> Arc<CoverSource> {
         Arc::new(CoverSource {
             seed: seed.into(),
-            fallback: format!("{seed}.png"),
+            fallback: format!("{seed}.png").into(),
             ..Default::default()
         })
     }

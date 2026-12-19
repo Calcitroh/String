@@ -66,8 +66,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
 /// A dark button: the genre, and its song count fainter beside it.
 fn chip(ui: &mut Ui, name: &str, count: &str, tint: Tint) -> egui::Response {
     let painter = ui.painter();
-    let name_g = painter.layout_no_wrap(name.to_string(), font("UI", 13.), pal().text);
-    let count_g = painter.layout_no_wrap(count.to_string(), font("Mono", 10.5), pal().faint);
+    let name_g = super::labels::unwrapped(painter, name, font("UI", 13.), pal().text);
+    let count_g = super::labels::unwrapped(painter, count, font("Mono", 10.5), pal().faint);
     let size = vec2(14. + name_g.size().x + 8. + count_g.size().x + 14., 32.);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
@@ -109,7 +109,7 @@ pub mod smoke {
     pub fn seed(v: &mut View<'_>) {
         crate::ui::edit_info::close();
         v.go(Route::Home);
-        let ids: Vec<String> = v.s.models.songs.iter().cloned().collect();
+        let ids: Vec<String> = v.s.models.songs.iter().map(ToString::to_string).collect();
         for id in ids {
             let mut info = string_extras::edit::saved_info(&v.s.state, &id);
             info.genre = "Rock; Anime".into();

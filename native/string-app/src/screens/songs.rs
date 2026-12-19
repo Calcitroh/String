@@ -12,7 +12,6 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         return;
     }
     let all = v.s.models.songs.clone();
-    let ctx = v.context();
     let field_width = if ui.available_width() < 690. {
         148.
     } else {
@@ -50,13 +49,13 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         library::play(
             v,
             &ids,
-            ctx.clone(),
+            v.context(),
             true,
             !v.views.filter.trim().is_empty(),
         );
     }
     let is_filtered = !v.views.filter.trim().is_empty();
-    let playing = !is_filtered && library::is_now(v, &ctx) && v.st.playing;
+    let playing = !is_filtered && v.st.playing && library::page_is_now(v, &v.views.history.current);
     if ui::play_big(
         ui,
         Rect::from_center_size(pos2(r.right() - 28., r.center().y), Vec2::splat(56.)),
@@ -65,7 +64,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     )
     .clicked()
     {
-        library::play(v, &ids, ctx.clone(), false, is_filtered);
+        library::play(v, &ids, v.context(), false, is_filtered);
     }
     ui.add_space(35.);
     if let Some(id) = v.views.reveal_id.take()
@@ -75,7 +74,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         v.views.selection.choose(i, false, false);
         v.views.selection.reveal = Some(i);
     }
-    super::track_rows(ui, v, &ids, ctx, Columns::Added);
+    super::track_rows(ui, v, &ids, None, Columns::Added);
     if ids.is_empty() {
         library::note(ui, "No songs match");
     }

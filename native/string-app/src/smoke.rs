@@ -638,7 +638,7 @@ impl Smoke {
                     } else if let (Some(next), Some(dur)) =
                         (v.s.state.queue.upcoming().first(), v.st.duration)
                     {
-                        let id = next.id.clone();
+                        let id = next.id.to_string();
                         v.platform
                             .smoke_seek(Duration::from_secs_f64((dur - 0.85).max(0.)));
                         self.step(Step::Advance(id));

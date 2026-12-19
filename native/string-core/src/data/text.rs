@@ -53,6 +53,14 @@ fn escape(bytes: &[u8]) -> Option<u16> {
 }
 
 pub(super) fn read_json(bytes: &[u8]) -> Cow<'_, [u8]> {
+    // Only NUL and surrogate escapes require translation. Most files have
+    // many escaped Windows path separators and no such escapes at all.
+    // A literal backslash before a candidate is handled by the full parser.
+    if !memchr::memmem::find_iter(bytes, br"\u")
+        .any(|i| matches!(bytes.get(i + 2), Some(b'0' | b'D' | b'd')))
+    {
+        return Cow::Borrowed(bytes);
+    }
     let mut out = Vec::new();
     let mut copied = 0;
     let mut i = 0;
@@ -88,6 +96,9 @@ pub(super) fn read_json(bytes: &[u8]) -> Cow<'_, [u8]> {
 }
 
 pub(super) fn write_json(bytes: Vec<u8>) -> Vec<u8> {
+    if memchr::memmem::find(&bytes, br"\u0000").is_none() {
+        return bytes;
+    }
     let mut out = Vec::new();
     let mut copied = 0;
     let mut i = 0;

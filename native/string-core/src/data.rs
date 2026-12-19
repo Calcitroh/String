@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{
     env,
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
@@ -71,6 +71,9 @@ mod sealed {
 pub trait Model: sealed::Sealed + Serialize + DeserializeOwned + Default {
     const NAME: &'static str;
     const CACHE: bool = false;
+    fn read_regular(_bytes: &[u8]) -> Option<Self> {
+        None
+    }
     fn valid(&self) -> bool;
 }
 impl sealed::Sealed for State {}
@@ -82,6 +85,9 @@ impl Model for State {
 }
 impl sealed::Sealed for Listening {}
 impl Model for Listening {
+    fn read_regular(bytes: &[u8]) -> Option<Self> {
+        Listening::read_history(bytes)
+    }
     const NAME: &'static str = "listening";
     fn valid(&self) -> bool {
         true
@@ -91,6 +97,9 @@ impl sealed::Sealed for Library {}
 impl Model for Library {
     const NAME: &'static str = "library";
     const CACHE: bool = true;
+    fn read_regular(bytes: &[u8]) -> Option<Self> {
+        Library::read_cache(bytes)
+    }
     fn valid(&self) -> bool {
         self.v == 1
     }
@@ -128,6 +137,9 @@ impl SpotifyHistory {
 }
 impl sealed::Sealed for SpotifyHistory {}
 impl Model for SpotifyHistory {
+    fn read_regular(bytes: &[u8]) -> Option<Self> {
+        Listening::read_history(bytes).map(Self)
+    }
     const NAME: &'static str = "spotify";
     fn valid(&self) -> bool {
         self.0.version() == 1
@@ -142,6 +154,7 @@ pub struct DataFolder {
 pub struct Document<T> {
     folder: DataFolder,
     previous: Option<[u8; 32]>,
+    previous_bytes: usize,
     daily_written: Option<NaiveDate>,
     pub value: T,
 }
@@ -166,18 +179,43 @@ fn read_existing(path: &Path) -> io::Result<Option<Vec<u8>>> {
 fn hash(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
+/// The writer already holds the replacement. Check every byte of the live
+/// file under the same lock without holding both versions in memory.
+fn existing_hash(path: &Path) -> io::Result<Option<[u8; 32]>> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut digest = Sha256::new();
+    let mut chunk = [0; 64 * 1024];
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) => return Ok(Some(digest.finalize().into())),
+            Ok(n) => digest.update(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
 fn hash_name(bytes: &[u8]) -> String {
     hash(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 fn invalid(message: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
-fn decode<T: Model>(
-    bytes: &[u8],
-    check: impl FnOnce(&crate::Fields) -> io::Result<()>,
-) -> io::Result<T> {
+type CheckFields = fn(&crate::Fields) -> io::Result<()>;
+
+fn decode<T: Model>(bytes: &[u8], check: Option<CheckFields>) -> io::Result<T> {
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     let json = text::read_json(bytes);
+    // Only ordinary histories and library caches opt in. Keep all backups, version checks,
+    // error handling and state location checks on the original path.
+    if check.is_none()
+        && let Some(value) = T::read_regular(&json)
+    {
+        return Ok(value);
+    }
     let parsed = match serde_json::from_slice::<Value>(&json) {
         Ok(value) => value,
         // A syntactically broken cache can be rebuilt. A well-formed document in another
@@ -199,7 +237,9 @@ fn decode<T: Model>(
     {
         return Err(invalid("unsupported document version"));
     }
-    check(&fields)?;
+    if let Some(check) = check {
+        check(&fields)?;
+    }
     fields.insert("v".into(), json!(1));
     let value: T = serde_json::from_value(Value::Object(fields)).map_err(invalid)?;
     if !value.valid() {
@@ -231,12 +271,9 @@ impl DataFolder {
     }
     /// An I/O failure blocks every model. Only the rebuildable song cache may have broken JSON.
     pub fn read<T: Model>(&self) -> io::Result<Document<T>> {
-        self.read_checked(|_| Ok(()))
+        self.read_checked(None)
     }
-    fn read_checked<T: Model>(
-        &self,
-        check: impl FnOnce(&crate::Fields) -> io::Result<()>,
-    ) -> io::Result<Document<T>> {
+    fn read_checked<T: Model>(&self, check: Option<CheckFields>) -> io::Result<Document<T>> {
         let path = self.path::<T>();
         let result = (|| {
             let bytes = read_existing(&path)?;
@@ -247,6 +284,7 @@ impl DataFolder {
             Ok(Document {
                 folder: self.clone(),
                 previous: bytes.as_deref().map(hash),
+                previous_bytes: bytes.as_ref().map_or(0, Vec::len),
                 daily_written: None,
                 value,
             })
@@ -419,7 +457,7 @@ impl DataFolder {
         let state = if library.value.tracks.is_empty() {
             self.read()?
         } else {
-            let state = self.read_checked(validate_locations)?;
+            let state = self.read_checked(Some(validate_locations))?;
             if !state.exists() {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
@@ -564,13 +602,20 @@ impl<T: Model> Document<T> {
         self.previous.is_some()
     }
     pub fn json(&self) -> io::Result<Vec<u8>> {
-        Self::json_for(&self.value)
+        self.json_for(&self.value)
     }
-    fn json_for(value: &T) -> io::Result<Vec<u8>> {
+    fn json_for(&self, value: &T) -> io::Result<Vec<u8>> {
         if !value.valid() {
             return Err(invalid("unsupported document version"));
         }
         let mut bytes = Vec::new();
+        // Most saves change a handful of fields. Reserve once from the last
+        // successful read/write size, with room for a few new rows. This is a
+        // bounded hint, never a restriction on how large a profile can be.
+        if self.previous_bytes > 0 {
+            let last = self.previous_bytes.min(128 * 1024 * 1024);
+            let _ = bytes.try_reserve_exact(last + (last / 32).clamp(256, 256 * 1024));
+        }
         value
             .serialize(&mut serde_json::Serializer::with_formatter(
                 &mut bytes, Compact,
@@ -584,7 +629,7 @@ impl<T: Model> Document<T> {
     /// Write a caller-owned snapshot with the same conflict and backup rules.
     /// Only the disk fingerprint and backup bookkeeping change, not self.value.
     pub fn save_snapshot(&mut self, value: &T) -> io::Result<SaveResult> {
-        self.save_bytes(Self::json_for(value)?)
+        self.save_bytes(self.json_for(value)?)
     }
     fn save_bytes(&mut self, bytes: Vec<u8>) -> io::Result<SaveResult> {
         let dir = &self.folder.root;
@@ -598,7 +643,7 @@ impl<T: Model> Document<T> {
             .open(dir.join(format!(".{}.lock", T::NAME)))?;
         lock.lock()?;
         let path = self.folder.path::<T>();
-        if read_existing(&path)?.as_deref().map(hash) != self.previous {
+        if existing_hash(&path)? != self.previous {
             return Err(io::Error::other(format!(
                 "{} changed since load; reload before saving",
                 path.display()
@@ -612,6 +657,7 @@ impl<T: Model> Document<T> {
         let protect_daily = self.protect_inherited_daily(date);
         replace(dir, &path, &bytes)?;
         self.previous = Some(digest);
+        self.previous_bytes = bytes.len();
         let backup_error = protect_daily
             .and_then(|()| {
                 let dir = guard::backup_folder(&self.folder.root, &self.folder.backup)?;

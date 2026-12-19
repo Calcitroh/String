@@ -85,7 +85,7 @@ impl Discogs {
             return DiscogsLookup::Failed("invalid Discogs JSON".into());
         };
         let Some(results) = json["results"].as_array() else {
-            return DiscogsLookup::NotFound;
+            return DiscogsLookup::Failed("Discogs response missing results".into());
         };
         // Tally styles across top matching releases so single oddball compilations don't skew results.
         let mut style_counts: Vec<(String, u32)> = Vec::new();

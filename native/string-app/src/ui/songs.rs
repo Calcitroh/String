@@ -3,6 +3,7 @@ use crate::{
     model::{Ids, Models},
     ui::covers::CoverCache,
 };
+use string_core::queue::SongId;
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap},
@@ -10,7 +11,7 @@ use std::{
 };
 #[derive(Clone)]
 struct ExportedRows {
-    ids: Weak<[String]>,
+    ids: Weak<[SongId]>,
     indices: Vec<usize>,
 }
 #[derive(Default, Clone)]
@@ -27,7 +28,7 @@ pub struct Selection {
     pub reveal: Option<usize>,
 }
 impl Selection {
-    pub fn display(&mut self, ids: &Ids, added: Option<&[i64]>) {
+    pub fn display(&mut self, ids: &Ids, added: Option<&Arc<[i64]>>) {
         if let Some(old) = &self.rows
             && !Arc::ptr_eq(old, ids)
         {
@@ -43,9 +44,15 @@ impl Selection {
         *self = Self::default();
     }
 
-    pub fn bind(&mut self, ids: &Ids, added: Option<&[i64]>) {
+    pub fn bind(&mut self, ids: &Ids, added: Option<&Arc<[i64]>>) {
         self.shown = true;
-        if self.rows.as_ref().is_some_and(|old| Arc::ptr_eq(old, ids)) {
+        if self.rows.as_ref().is_some_and(|old| Arc::ptr_eq(old, ids))
+            && match (&self.added, added) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
+        {
             return;
         }
         if let Some(old) = &self.rows {
@@ -101,13 +108,16 @@ impl Selection {
             self.anchor = self.anchor.filter(|&i| i < ids.len());
         }
         self.rows = Some(ids.clone());
-        self.added = added.map(Arc::from);
+        self.added = added.cloned();
     }
 
     /// Resolve a menu opened before playlist edits against the current raw playlist places.
     pub fn playlist_places(&mut self, entries: &[(usize, String, i64)]) -> Vec<usize> {
-        let ids = entries.iter().map(|(_, id, _)| id.clone()).collect();
-        let added: Vec<_> = entries.iter().map(|(_, _, at)| *at).collect();
+        let ids = entries
+            .iter()
+            .map(|(_, id, _)| SongId::from(id.as_str()))
+            .collect();
+        let added = entries.iter().map(|(_, _, at)| *at).collect();
         self.bind(&ids, Some(&added));
         self.indices.iter().map(|&i| entries[i].0).collect()
     }
@@ -149,7 +159,7 @@ impl Selection {
         });
         selected
     }
-    pub(super) fn dragged_ids(&self, payload: &Ids) -> Option<Vec<String>> {
+    pub(super) fn dragged_ids(&self, payload: &Ids) -> Option<Vec<SongId>> {
         let exported = self.exported.borrow();
         let e = exported.as_ref()?;
         if !e.ids.ptr_eq(&Arc::downgrade(payload)) {
@@ -307,15 +317,19 @@ pub fn show(
         if a == 4 {
             r = r.with_min_x(r.right() - 31.);
         }
-        let caption = if sort.is_some_and(|(key, _)| key == k) {
-            format!("{title} {}", if sort.unwrap().1 { "▴" } else { "▾" })
+        let sorted;
+        let caption = if let Some((key, ascending)) = sort
+            && key == k
+        {
+            sorted = format!("{title} {}", if ascending { "▴" } else { "▾" });
+            sorted.as_str()
         } else {
-            title.into()
+            title
         };
         label(
             ui.painter(),
             r,
-            &caption,
+            caption,
             "Mono",
             10.,
             if sort.is_some_and(|(key, _)| key == k) {
@@ -334,13 +348,14 @@ pub fn show(
     if ids.is_empty() {
         return action;
     }
-    let today = (extra && columns != Columns::Popular).then(|| chrono::Local::now().date_naive());
+    use super::row_dates::Detail;
     let reveal = selection.reveal.take();
     // Keep one entrance per table. Scrolling and sorting don't restart individual rows.
     let wave = library_motion::Motion::current(ui.ctx())
         .wave(ui.ctx(), ui.scope_id().with("tracks entrance"));
     let mut paint_rows = |ui: &mut Ui, range: std::ops::Range<usize>| {
         let opacity = ui.opacity();
+        let mut text = labels::RowText::default();
         for (visible, i) in range.enumerate() {
             let Some(song) = models.by_id.get(&ids[i]) else {
                 continue;
@@ -407,10 +422,11 @@ pub fn show(
                 } else {
                     i + 1
                 };
-                ui.painter().text(
+                labels::anchored(
+                    ui.painter(),
                     num.center(),
                     Align2::CENTER_CENTER,
-                    n.to_string(),
+                    text.number(n),
                     font("Mono", 11.),
                     pal().faint,
                 );
@@ -457,28 +473,12 @@ pub fn show(
                 action = Some(Action::Album(i));
             }
             if extra {
-                let value = if let Some(today) = today {
-                    let ts = if columns == Columns::Liked {
-                        liked[&song.id].as_i64().unwrap_or(0)
-                    } else {
-                        song.added
-                    };
-                    chrono::DateTime::from_timestamp_millis(ts)
-                        .filter(|_| ts > 0)
-                        .map_or_else(String::new, |t| {
-                            let date = t.with_timezone(&chrono::Local).date_naive();
-                            match (today - date).num_days() {
-                                0 => "Today".into(),
-                                1 => "Yesterday".into(),
-                                _ => date.format("%Y-%m-%d").to_string(),
-                            }
-                        })
-                } else {
-                    plays[&song.id][0]
-                        .as_u64()
-                        .map(|n| format!("{n} play{}", if n == 1 { "" } else { "s" }))
-                        .unwrap_or_default()
-                };
+                let value = match columns {
+                    Columns::Liked => Detail::Song(liked[song.id.as_str()].as_i64().unwrap_or(0)),
+                    Columns::Popular => Detail::Plays(plays[song.id.as_str()][0].as_u64()),
+                    _ => Detail::Song(song.added),
+                }
+                .text(i);
                 label(
                     &p,
                     area(r.left() + extra_x, r.top(), like_x - extra_x, ROW),
@@ -489,7 +489,7 @@ pub fn show(
                 );
             }
             let is_liked =
-                !liked[&song.id].is_null() && liked[&song.id] != false && liked[&song.id] != 0;
+                !liked[song.id.as_str()].is_null() && liked[song.id.as_str()] != false && liked[song.id.as_str()] != 0;
             if over || is_liked {
                 let hr = area(r.left() + like_x, r.center().y - 15., 30., 30.);
                 let icon = Rect::from_center_size(hr.center(), Vec2::splat(13.));
@@ -502,10 +502,11 @@ pub fn show(
                     action = Some(Action::LikeOne(i));
                 }
             }
-            p.text(
+            labels::anchored(
+                &p,
                 pos2(r.right() - 58., r.center().y),
                 Align2::RIGHT_CENTER,
-                time(song.duration),
+                text.duration(song.duration),
                 font("Mono", 12.),
                 pal().muted,
             );
@@ -564,7 +565,7 @@ mod selection_tests {
     use super::*;
     use crate::playback::Session;
     fn ids(names: &[&str]) -> Ids {
-        names.iter().map(|s| (*s).to_owned()).collect()
+        names.iter().map(|s| (*s).into()).collect()
     }
 
     #[test]
@@ -614,7 +615,7 @@ mod selection_tests {
     #[test]
     fn drag_keeps_source_order_and_cannot_adopt_a_replacement_occurrence() {
         let mut source = Selection::default();
-        source.bind(&ids(&["x", "b", "a", "x"]), Some(&[1, 2, 3, 4]));
+        source.bind(&ids(&["x", "b", "a", "x"]), Some(&[1, 2, 3, 4].into()));
         source.choose(0, false, false);
         source.choose(1, true, false);
         source.choose(2, true, false);
@@ -623,7 +624,7 @@ mod selection_tests {
         other.left_list();
         other.bind(&payload, None);
         assert!(other.dragged_ids(&payload).is_none());
-        source.bind(&ids(&["a", "x", "b"]), Some(&[3, 4, 2]));
+        source.bind(&ids(&["a", "x", "b"]), Some(&[3, 4, 2].into()));
         source.indices.insert(1);
         assert_eq!(source.dragged_ids(&payload).unwrap(), ["b", "a"]);
     }
@@ -640,7 +641,7 @@ mod selection_tests {
         library.tracks = visible
             .iter()
             .map(|id| string_core::library::Track {
-                path: id.clone(),
+                path: id.as_str().into(),
                 ..Default::default()
             })
             .collect();
@@ -666,10 +667,10 @@ mod selection_tests {
     fn audit_delete_removes_only_the_chosen_playlist_occurrence() {
         let mut selection = Selection::default();
         let before = ids(&["a", "a", "b"]);
-        selection.bind(&before, Some(&[101, 102, 103]));
+        selection.bind(&before, Some(&[101, 102, 103].into()));
         selection.choose(1, false, false);
         let after = ids(&["b", "a", "a"]);
-        selection.bind(&after, Some(&[103, 101, 102]));
+        selection.bind(&after, Some(&[103, 101, 102].into()));
         let mut s = Session::new(Default::default(), Default::default(), Default::default());
         s.set_field("playlists", serde_json::json!([{"id":"p","items":[{"id":"b","at":103},{"id":"a","at":101},{"id":"a","at":102}]}]));
         s.playlist_remove("p", &selection.indices.iter().copied().collect::<Vec<_>>());
@@ -679,9 +680,23 @@ mod selection_tests {
         );
     }
     #[test]
+    fn same_ids_with_new_dates_still_move_the_selected_occurrence() {
+        let rows = ids(&["a", "a", "b"]);
+        let dates = [23, 77, 89].into();
+        let mut picked = Selection::default();
+        picked.bind(&rows, Some(&dates));
+        assert!(Arc::ptr_eq(picked.added.as_ref().unwrap(), &dates));
+        picked.choose(1, false, false);
+        picked.bind(&rows, Some(&[77, 23, 89].into()));
+        assert_eq!(picked.indices, [0].into());
+        picked.bind(&rows, Some(&[99, 23, 89].into()));
+        assert!(picked.indices.is_empty());
+    }
+
+    #[test]
     fn open_menu_resolves_current_raw_places_and_drops_ambiguous_legacy_rows() {
         let mut picked = Selection::default();
-        picked.bind(&ids(&["a", "a", "b", "b"]), Some(&[0, 0, 80, 90]));
+        picked.bind(&ids(&["a", "a", "b", "b"]), Some(&[0, 0, 80, 90].into()));
         picked.choose(1, false, false);
         picked.choose(3, true, false);
         let current = [(0, "a".into(), 0), (2, "b".into(), 90), (3, "b".into(), 80)];

@@ -6,9 +6,9 @@ use std::{borrow::Cow, io};
 /// properties, unknown fields, and even the original escaping of Windows file names.
 pub(super) fn public_bytes<'a>(name: &str, bytes: &'a [u8]) -> io::Result<Cow<'a, [u8]>> {
     if name != State::NAME
-        || (!bytes.windows(6).any(|w| w == b"lfmKey")
-            && !bytes.windows(12).any(|w| w == b"discogsToken")
-            && !bytes.windows(2).any(|w| w == br"\u"))
+        || (memchr::memmem::find(bytes, b"lfmKey").is_none()
+            && memchr::memmem::find(bytes, b"discogsToken").is_none()
+            && memchr::memmem::find(bytes, br"\u").is_none())
     {
         return Ok(Cow::Borrowed(bytes));
     }

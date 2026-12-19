@@ -19,6 +19,36 @@ fn model(tracks: &[Track]) -> Models {
     Models::build(&lib, &State::default())
 }
 
+#[test]
+fn shared_album_credits_preserve_ties_various_artists_and_custom_tags() {
+    let mut lib = Library::default();
+    lib.tracks = vec![
+        song("a", "A", "Zoë", "First", ""),
+        song("b", "B", "Bee", "First", ""),
+        song("c", "C", "Sea", "First", ""),
+        song("d", "D", "Bee", "First", ""),
+        song("e", "E", "Duo", "First", "Trio"),
+        song("f", "F", "", "First", ""),
+    ];
+    let state = State::default();
+    let m = Models::build(&lib, &state);
+    let credit =
+        |rows: &[u32]| AlbumInfo::from_group(rows, &m.by_id, &lib, &state, &mut Names::default());
+    let tie = credit(&[0, 1]);
+    assert_eq!(tie.artist.as_ref(), "Zoë");
+    assert!(Arc::ptr_eq(&tie.artist, &m.by_id.at(0).artist));
+    assert!(Arc::ptr_eq(&tie.artist_key, &m.by_id.at(0).artist_key));
+    let various = credit(&[0, 1, 2, 3]);
+    assert_eq!(various.artist.as_ref(), "Various artists");
+    assert_eq!(various.artist_key.as_ref(), "bee");
+    let tagged = credit(&[4]);
+    assert_eq!(tagged.artist.as_ref(), "Trio");
+    assert_eq!(tagged.artist_key.as_ref(), "trio");
+    let unknown = credit(&[5]);
+    assert_eq!(unknown.artist.as_ref(), "Unknown artist");
+    assert!(unknown.artist_key.is_empty());
+}
+
 /// Each album with this name, as its songs' titles.
 fn albums(m: &Models, name: &str) -> Vec<Vec<String>> {
     let mut found: Vec<Vec<String>> = m
@@ -27,8 +57,11 @@ fn albums(m: &Models, name: &str) -> Vec<Vec<String>> {
         .iter()
         .filter(|g| norm(&g.name) == norm(name))
         .map(|g| {
-            let mut titles: Vec<String> =
-                g.ids.iter().map(|id| m.by_id[id].title.clone()).collect();
+            let mut titles: Vec<String> = g
+                .ids
+                .iter()
+                .map(|id| m.by_id[id].title.to_string())
+                .collect();
             titles.sort();
             titles
         })
@@ -62,6 +95,22 @@ fn tagged(file: &str, title: &str, artist: &str, album: &str, album_artist: &str
 }
 
 #[test]
+fn a_tag_with_the_key_separator_keeps_its_full_album_name() {
+    let tracks = [
+        song("a/1", "West", "Alpha", "North\u{1}Wind", "Alpha"),
+        song("a/2", "East", "Alpha", "North\u{1}Wind", "Alpha"),
+        song("b/1", "West", "Alpha", "North", ""),
+        song("c/1", "West", "Alpha", "NÓRTH\u{1}wind", ""),
+    ];
+    let m = model(&tracks);
+    let key = |index: usize| &m.by_id[&tracks[index].id()].album_key;
+    assert_eq!(key(0), key(1));
+    assert_eq!(key(0), key(3));
+    assert_ne!(key(0), key(2));
+    assert_eq!(m.catalog.albums.len(), 2);
+}
+
+#[test]
 fn a_single_by_another_artist_is_not_put_in_an_album_of_its_name() {
     let tracks = [
         flat("Quilt", "Mara", "Lantern"),
@@ -83,7 +132,7 @@ fn a_single_by_another_artist_is_not_put_in_an_album_of_its_name() {
     assert_eq!(albums(&m, "cold hands").len(), 2);
     // The album that stays keeps the key it always had, so saved shortcuts to it still open it.
     let quilt = &m.by_id[&tracks[0].id()];
-    assert_eq!(quilt.album_key, format!("lantern\u{1}{}", norm(FLAT)));
+    assert_eq!(&*quilt.album_key, format!("lantern\u{1}{}", norm(FLAT)));
     let single = &m.by_id[&tracks[1].id()];
     assert_ne!(single.album_key, quilt.album_key);
 }
@@ -99,8 +148,8 @@ fn a_single_still_opens_from_the_key_it_had_before() {
     let single = &m.by_id[&tracks[0].id()].album_key;
     // 2.1.1 named it after its folder; nothing else in that folder is called "Lantern"
     let old = format!("lantern\u{1}{}", norm(FLAT));
-    assert_ne!(single, &old);
-    assert_eq!(m.catalog.resolve_album_key(&old), single);
+    assert_ne!(single.as_ref(), &old);
+    assert_eq!(m.catalog.resolve_album_key(&old), &**single);
 }
 
 #[test]
@@ -112,7 +161,7 @@ fn a_folder_key_another_album_still_has_stays_with_it() {
     ];
     let m = model(&tracks);
     let old = format!("lantern\u{1}{}", norm(FLAT));
-    assert_eq!(m.by_id[&tracks[0].id()].album_key, old);
+    assert_eq!(&*m.by_id[&tracks[0].id()].album_key, old);
     assert_eq!(m.catalog.resolve_album_key(&old), &old);
 }
 
@@ -272,7 +321,7 @@ fn copies_of_one_album_in_several_folders_are_one_album() {
     let joined = &m.by_id[&tracks[0].id()].album_key;
     assert_eq!(
         m.catalog.resolve_album_key(old["key"].as_str().unwrap()),
-        joined
+        joined.as_ref()
     );
     for t in &tracks[..4] {
         assert_eq!(&m.by_id[&t.id()].album_key, joined);
@@ -344,5 +393,5 @@ fn artist_links_join_a_name_written_in_another_script() {
     assert_eq!(albums(&m, "Sea Score"), [["Curtain", "Theme"]]);
     assert_eq!(albums(&m, "Elsewhere"), [["Other"]]);
     // Only albums join: the songs keep their names.
-    assert_eq!(m.by_id[&tracks[2].id()].artist, "江奈");
+    assert_eq!(m.by_id[&tracks[2].id()].artist.as_ref(), "江奈");
 }

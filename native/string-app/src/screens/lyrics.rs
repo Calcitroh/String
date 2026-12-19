@@ -104,7 +104,7 @@ impl LyricsView {
     ) {
         self.translator.page_opened(&song.id, force);
         self.page = Some(Page {
-            id: song.id.clone(),
+            id: song.id.as_str().to_owned(),
             entered: Instant::now(),
             permission,
             providers,
@@ -132,7 +132,7 @@ impl LyricsView {
         if self
             .page
             .as_ref()
-            .is_none_or(|p| p.id != song.id || p.permission != permission || p.providers != providers)
+            .is_none_or(|p| p.id != song.id.as_str() || p.permission != permission || p.providers != providers)
         {
             self.open(ctx, song, permission, providers, false);
         }
@@ -192,7 +192,7 @@ fn source(song: &Song, found: Option<&LyricsResult>) -> String {
     let mut text = match r.source {
         Source::Lrc => format!(
             "From {}",
-            Path::new(&song.path)
+            Path::new(&*song.path)
                 .with_extension("lrc")
                 .file_name()
                 .unwrap_or_default()

@@ -221,6 +221,19 @@ fn an_unreadable_spotify_json_doesnt_stop_the_library_opening() {
 }
 
 #[test]
+fn history_without_a_readable_file_never_copies_song_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = storage::folder(dir.path(), true);
+    let (doc, error, view, _) =
+        SpotifyLayer::read(&folder, || panic!("prepared songs for absent history")).into_parts();
+    assert!(doc.is_none() && error.is_none() && view.is_none());
+    fs::write(dir.path().join("spotify.json"), b"{").unwrap();
+    let (doc, error, view, _) =
+        SpotifyLayer::read(&folder, || panic!("prepared songs for broken history")).into_parts();
+    assert!(doc.is_none() && error.is_some() && view.is_none());
+}
+
+#[test]
 fn opening_reads_the_spotify_history_without_waiting_for_it() {
     let dir = tempfile::tempdir().unwrap();
     let folder = storage::folder(dir.path(), true);
@@ -306,7 +319,7 @@ fn a_full_size_spotify_layer_opens_and_draws_quickly() {
     let songs = s.spotify_songs();
     let listed = t.elapsed();
     let t = Instant::now();
-    let layer = SpotifyLayer::read(&folder, songs);
+    let layer = SpotifyLayer::read(&folder, || songs);
     let worker = t.elapsed();
     let t = Instant::now();
     s.set_spotify(layer);
@@ -418,4 +431,17 @@ fn background_stats_reuse_the_merge_and_reject_stale_periods_and_imports() {
     layer.value = history(today - Days::new(100));
     s.set_spotify(SpotifyLayer::matched(layer, s.spotify_songs()));
     wait(&mut view, &s, All);
+    let (store, _) = Storage::open(&folder, &ctx).unwrap();
+    let snapshot = view.snapshot.clone().unwrap();
+    view.idle(false, &ctx, &store);
+    assert!(view.combined.is_some());
+    view.idle(true, &ctx, &store);
+    assert!(view.away_since.is_none());
+    view.away_since = Some(Instant::now() - Duration::from_secs(5));
+    view.idle(false, &ctx, &store);
+    assert!(view.combined.is_none());
+    view.refresh(&ctx, &s, All, false);
+    assert!(Arc::ptr_eq(&snapshot, view.snapshot.as_ref().unwrap()));
+    wait(&mut view, &s, Week);
+    assert!(view.combined.as_ref().unwrap().matches(&s));
 }

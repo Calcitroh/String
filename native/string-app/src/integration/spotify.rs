@@ -64,9 +64,9 @@ impl SpotifyLayer {
         }
     }
     /// Reads `spotify.json` and matches it to `songs`. A missing file is no layer.
-    pub fn read(folder: &DataFolder, songs: Vec<LibrarySong>) -> Self {
+    pub fn read(folder: &DataFolder, songs: impl FnOnce() -> Vec<LibrarySong>) -> Self {
         match folder.read::<SpotifyHistory>() {
-            Ok(doc) if doc.exists() => Self::matched(doc, songs),
+            Ok(doc) if doc.exists() => Self::matched(doc, songs()),
             Ok(_) => Self::default(),
             Err(e) => Self::failed(format!(
                 "Couldn't read your Spotify history ({FILE}: {}).",
@@ -103,7 +103,7 @@ impl Drop for Wake {
 /// Reads and matches `spotify.json` on a worker; the window repaints when it's in.
 pub fn load(
     folder: DataFolder,
-    songs: Vec<LibrarySong>,
+    songs: impl FnOnce() -> Vec<LibrarySong> + Send + 'static,
     ctx: &Context,
 ) -> io::Result<Receiver<SpotifyLayer>> {
     let (tx, rx) = bounded(1);
@@ -259,11 +259,11 @@ fn spawn_job(
 pub(crate) fn start_import(
     folder: DataFolder,
     paths: Vec<PathBuf>,
-    songs: Vec<LibrarySong>,
+    songs: impl FnOnce() -> Vec<LibrarySong> + Send + 'static,
     ctx: &Context,
 ) -> io::Result<Job> {
     spawn_job(JobKind::Import, ctx, move |progress| {
-        Event::Imported(import(&folder, &paths, songs, progress))
+        Event::Imported(import(&folder, &paths, songs(), progress))
     })
 }
 fn import(

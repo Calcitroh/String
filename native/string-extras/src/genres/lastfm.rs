@@ -21,6 +21,8 @@ pub enum Lookup {
     NotFound,
     /// The key is wrong or suspended: no point asking again with it.
     BadKey,
+    /// The server requires a subscription for this request.
+    ProRequired,
     /// Couldn't ask (offline, busy, rate-limited): ask again another time.
     Failed(String),
 }
@@ -144,24 +146,25 @@ impl LastFm {
         let status = response.status().as_u16();
         let text = response.body_mut().read_to_string().unwrap_or_default();
         let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if let Some(code) = json["error"].as_u64() {
+        if let Some(code) = json["error"]
+            .as_u64()
+            .or_else(|| json["error"].as_str()?.parse().ok())
+        {
             return match code {
                 6 | 7 => Lookup::NotFound,
                 10 | 26 => Lookup::BadKey,
+                33 => Lookup::ProRequired,
                 _ => Lookup::Failed(format!("Last.fm said error {code}")),
             };
         }
         if !(200..300).contains(&status) {
             return Lookup::Failed(format!("Last.fm answered {status}"));
         }
-        if json.get("toptags").is_none() {
-            return Lookup::Failed("an answer String doesn't understand".into());
-        }
         let tag = &json["toptags"]["tag"];
         let list: Vec<&Value> = match tag {
             Value::Array(all) => all.iter().collect(),
             Value::Object(_) => vec![tag],
-            _ => Vec::new(),
+            _ => return Lookup::Failed("an answer String doesn't understand".into()),
         };
         let tags: Vec<(String, u32)> = list
             .iter()
@@ -173,7 +176,9 @@ impl LastFm {
                 (!name.is_empty()).then(|| (name.to_string(), count.min(u32::MAX as u64) as u32))
             })
             .collect();
-        if tags.is_empty() {
+        if tags.is_empty() && !list.is_empty() {
+            Lookup::Failed("unreadable Last.fm tags".into())
+        } else if tags.is_empty() {
             Lookup::NotFound
         } else {
             Lookup::Tags(tags)

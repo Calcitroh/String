@@ -434,6 +434,12 @@ impl NativeSource {
                 if self.done {
                     break;
                 }
+                // Return the consumed stereo packet to the decoder with
+                // its initialized length. This also avoids zeroing the
+                // same space just before the next packet overwrites it.
+                if self.downmix.channels == 2 && self.mixed_mp3.is_none() {
+                    std::mem::swap(&mut self.pending, &mut self.scratch);
+                }
                 self.pending.clear();
                 self.pending_at = 0;
                 self.decode_next()?;
@@ -644,8 +650,16 @@ impl NativeSource {
                 continue;
             }
             buf.copy_to_vec_interleaved::<f32>(&mut self.scratch);
-            self.downmix
-                .apply(&self.scratch, from, to, &mut self.pending);
+            if self.downmix.channels == 2 && self.scratch.len() == n * 2 {
+                // Already interleaved stereo. Expose just the playable
+                // range, including a partial packet after a seek.
+                std::mem::swap(&mut self.pending, &mut self.scratch);
+                self.pending.truncate(to * 2);
+                self.pending_at = from * 2;
+            } else {
+                self.downmix
+                    .apply(&self.scratch, from, to, &mut self.pending);
+            }
             return Ok(());
         }
     }

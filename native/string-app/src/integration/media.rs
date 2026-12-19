@@ -346,7 +346,7 @@ impl Transport {
             self.discord.publish(song, st.playing, pos, length, own);
         }
         if metadata_changed {
-            self.current = song.map(|sng| (sng.id.clone(), s.generation));
+            self.current = song.map(|sng| (sng.id.as_str().to_owned(), s.generation));
         }
         if metadata_changed || moved || refresh {
             self.clock = Some(Clock {

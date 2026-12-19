@@ -1,5 +1,4 @@
 //! Import per-account Navidrome history into the shared listening document.
-use crate::object;
 use chrono::{Local, TimeZone};
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
@@ -185,11 +184,11 @@ pub fn sync(profile: &mut Profile, db: &Path) -> Result<SyncResult, Error> {
             let after = *history.after.get(selected).unwrap_or(&history.legacy_after);
             let page = navidrome_plays(db, after, selected)?;
             report.users = page.users;
-            object(&mut state.fields, "phone").insert("found".into(), page.found.into());
+            state.fields.object("phone").insert("found".into(), page.found.into());
             let Some(user) = page.user else { break };
-            object(&mut state.fields, "set").insert("phoneUser".into(), user.clone().into());
+            state.fields.object("set").insert("phoneUser".into(), user.clone().into());
             let mut cursor = *history.after.get(&user).unwrap_or(&history.legacy_after);
-            let status = object(&mut state.fields, "phone");
+            let status = state.fields.object("phone");
             status.insert("after".into(), cursor.into());
             status.insert("plays".into(), history.plays.into());
             let count = page.plays.len();
@@ -231,7 +230,7 @@ pub fn sync(profile: &mut Profile, db: &Path) -> Result<SyncResult, Error> {
                 profile.listening.value = old;
                 return Err(e.into());
             }
-            let status = object(&mut state.fields, "phone");
+            let status = state.fields.object("phone");
             status.insert("after".into(), cursor.into());
             status.insert("plays".into(), history.plays.into());
             report.added += added;
@@ -241,7 +240,7 @@ pub fn sync(profile: &mut Profile, db: &Path) -> Result<SyncResult, Error> {
         }
         Ok(())
     })();
-    let status = object(&mut state.fields, "phone");
+    let status = state.fields.object("phone");
     status.insert("at".into(), Local::now().timestamp_millis().into());
     status.insert(
         "error".into(),
@@ -257,7 +256,7 @@ pub fn sync(profile: &mut Profile, db: &Path) -> Result<SyncResult, Error> {
     Ok(report)
 }
 pub fn choose(profile: &mut Profile, db: &Path, user: &str) -> Result<SyncResult, Error> {
-    object(&mut profile.state.value.fields, "set").insert("phoneUser".into(), user.into());
+    profile.state.value.fields.object("set").insert("phoneUser".into(), user.into());
     profile.state.save()?;
     sync(profile, db)
 }

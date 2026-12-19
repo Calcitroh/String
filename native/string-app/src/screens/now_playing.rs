@@ -4,15 +4,74 @@ use crate::{
     view::{Overlay, View},
 };
 use egui::{Align, Layout, Rect, RichText, Ui, pos2, vec2};
+
+fn metadata(album: &str, year: u32, pos: f64, duration: f64, format: &str) -> String {
+    use std::fmt::Write;
+    let mut text = String::with_capacity(album.len() + format.len() + 36);
+    if !album.is_empty() {
+        text.push_str(album);
+        text.push_str(" · ");
+    }
+    if year > 0 {
+        write!(text, "{year} · ").unwrap();
+    }
+    append_time(&mut text, pos);
+    text.push_str(" / ");
+    append_time(&mut text, duration);
+    if !format.is_empty() {
+        text.push_str(" · ");
+        text.push_str(format);
+    }
+    text
+}
+
+#[test]
+fn one_buffer_preserves_the_album_line_when_fields_are_missing_or_times_are_long() {
+    for album in ["", "River · 川"] {
+        for year in [0, 2024] {
+            for format in ["", "FLAC"] {
+                for pos in [0., -1., 59.99, 60., 23_456., f64::INFINITY, f64::NAN] {
+                    let old_time = |s: f64| {
+                        let s = s.max(0.) as u64;
+                        format!("{}:{:02}", s / 60, s % 60)
+                    };
+                    let mut fields = vec![];
+                    if !album.is_empty() {
+                        fields.push(album.to_owned());
+                    }
+                    if year != 0 {
+                        fields.push(year.to_string());
+                    }
+                    fields.push(format!("{} / {}", old_time(pos), old_time(3602.)));
+                    if !format.is_empty() {
+                        fields.push(format.to_owned());
+                    }
+                    assert_eq!(
+                        metadata(album, year, pos, 3602., format),
+                        fields.join(" · ")
+                    );
+                }
+            }
+        }
+    }
+}
+
 pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     let r = ui.max_rect();
     let t = v.tint;
-    let current = v.s.current().cloned();
-    let art = current
-        .as_ref()
-        .and_then(|s| v.covers.get(&s.cover, Size::Large, v.mono.then_some(t)));
+    let current = v.s.current();
+    let art = current.and_then(|s| v.covers.get(&s.cover, Size::Large, v.mono.then_some(t)));
     let p = ui.painter().clone();
-    p.rect_filled(r, 0, pal().bg);
+    // A fully opaque background covers this whole panel. Keep its underlay
+    // for translucent art, fades, and fractional pixel edges.
+    let covered = art.as_ref().is_some_and(|a| a.ambient_opaque)
+        && p.opacity() == 1.
+        && [r.left(), r.top(), r.right(), r.bottom()]
+            .into_iter()
+            .all(|edge| (edge * p.pixels_per_point()).fract() == 0.);
+    if !covered {
+        p.rect_filled(r, 0, pal().bg);
+    }
     if let Some(bg) = art.as_ref().and_then(|a| a.ambient.as_ref()) {
         ui::image(&p, r, bg);
     }
@@ -109,7 +168,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     info.add_space(2.);
     info.add(
         egui::Label::new(
-            RichText::new(&song.title).font(font("Bold", (width * 0.092).clamp(30., 54.))),
+            RichText::new(song.title.as_ref()).font(font("Bold", (width * 0.092).clamp(30., 54.))),
         )
         .wrap(),
     );
@@ -119,29 +178,26 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             .color(pal().secondary),
     );
     info.add_space(2.);
-    let mut meta = vec![];
-    if !song.album.is_empty() {
-        meta.push(song.album.clone())
-    }
-    if song.year > 0 {
-        meta.push(song.year.to_string())
-    }
-    meta.push(format!(
-        "{} / {}",
-        time(v.st.position),
-        time(v.st.duration.unwrap_or(song.duration))
-    ));
-    if !song.format.is_empty() {
-        meta.push(song.format.clone());
-    }
-    info.label(mono(&meta.join(" · "), 12.).color(pal().muted));
+    let meta = metadata(
+        &song.album,
+        song.year,
+        v.st.position,
+        v.st.duration.unwrap_or(song.duration),
+        &song.format,
+    );
+    info.label(
+        RichText::new(meta)
+            .font(font("Mono", 12.))
+            .color(pal().muted),
+    );
     info.add_space(13.);
+    let song_id = song.id.clone();
     info.horizontal(|ui| {
         for (icon, help, on) in [
             (
                 "heart",
                 "Like song",
-                !v.s.field("liked")[&song.id].is_null(),
+                !v.s.field("liked")[song_id.as_str()].is_null(),
             ),
             ("plus", "Add to playlist", false),
             ("queue", "Open queue", v.views.queue),
@@ -170,13 +226,13 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                             }
                         }
                         if let Some(p) = add {
-                            v.s.add_to_playlist(&p, vec![song.id.clone()].into());
+                            v.s.playlist_add(&p, std::slice::from_ref(&song_id));
                         }
                     });
                 }
                 "more" if resp.clicked() => {
                     ui::menus::track_menu(
-                        vec![song.id.clone()],
+                        vec![song_id.clone()],
                         resp.rect.left_bottom(),
                         ui::menus::Origin::none(),
                     );

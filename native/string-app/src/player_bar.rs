@@ -145,7 +145,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         Align2::LEFT_CENTER,
     );
     let text_end = title.right().max(sub.right()).max(text_x);
-    let liked = song.is_some_and(|s| !v.s.field("liked")[&s.id].is_null());
+    let liked = song.is_some_and(|s| !v.s.field("liked")[s.id.as_str()].is_null());
     let has_song = song.is_some();
     let info = ui::hit(
         ui,
@@ -471,7 +471,7 @@ mod player_tests {
         assert!(
             s.state
                 .queue
-                .play_ids(&["test.wav".into()], 0, Value::Null, &s.models.catalog)
+                .play_ids(&["test.wav"], 0, Value::Null, &s.models.catalog)
         );
         let ctx = Context::default();
         crate::theme::install(&ctx);
@@ -643,7 +643,7 @@ mod player_tests {
                 ],
             );
             frame(ctx, v, vec![Event::PointerMoved(end)]);
-            v.s.play_ids(v.player, &["next.wav".into()], 0, Value::Null);
+            v.s.play_ids(v.player, &["next.wav"], 0, Value::Null);
             v.st.key = Some(1);
             v.st.duration = Some(3600.);
             v.st.position = 0.;

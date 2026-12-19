@@ -80,7 +80,7 @@ impl Probe {
                 self.original_sort = v.s.field("sort").clone();
                 self.original_album_sort = v.s.field("albumSort").clone();
                 self.original_album_view = v.s.field("albumView").clone();
-                self.term = v.s.models.by_id[&v.s.models.songs[0]].title.clone();
+                self.term = v.s.models.by_id[&v.s.models.songs[0]].title.to_string();
                 v.player.pause();
                 v.go(Route::Songs);
             }
@@ -143,7 +143,7 @@ impl Probe {
                 {
                     return Err("Card play opened the page or lost its album context".into());
                 }
-                if v.s.models.catalog.albums.first().map(|g| g.key.as_str())
+                if v.s.models.catalog.albums.first().map(|g| g.key.as_ref())
                     != v.s.state.queue.context(None)["key"].as_str()
                 {
                     return Err("The first album card disagrees with the playback order".into());
@@ -184,7 +184,7 @@ impl Probe {
             16 => {
                 if v.s.state.queue.context(None)["kind"] != "search"
                     || v.s.state.queue.current()
-                        != v.s.models.search(&self.term).first().map(String::as_str)
+                        != v.s.models.search(&self.term).first().map(|id| id.as_str())
                 {
                     return Err("Enter did not play the first search result".into());
                 }

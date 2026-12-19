@@ -7,6 +7,31 @@ use common::*;
 use string_audio::{decode_file, decode_from};
 
 #[test]
+fn stereo_packets_survive_partial_reads_seeks_and_repeated_end_of_file() {
+    let samples = signal(RATE, 22_587);
+    let path = scratch("packet-reads").join("stereo.wav");
+    write_wav(&path, RATE, &samples);
+    let mut stream = string_audio::Stream::open(&path, RATE).unwrap();
+    for from in [0, 8_191, 22_585, 19, 1_153, 0] {
+        stream.seek(from as u64).unwrap();
+        let mut at = from * 2;
+        for len in [1, 2, 5, 254, 481, 8_192, 13, 16_383].into_iter().cycle() {
+            let mut dst = vec![-7.; len + 2];
+            let n = stream.read(&mut dst[1..1 + len]).unwrap();
+            assert_eq!(n, (len / 2).min((samples.len() - at) / 2));
+            assert_eq!(dst[0], -7.);
+            assert_eq!(&dst[1..1 + n * 2], &samples[at..at + n * 2]);
+            assert!(dst[1 + n * 2..].iter().all(|&v| v == -7.));
+            at += n * 2;
+            if n == 0 && len >= 2 {
+                assert_eq!(stream.read(&mut dst).unwrap(), 0);
+                break;
+            }
+        }
+    }
+}
+
+#[test]
 fn every_format_decodes_to_its_exact_length() {
     let Some(dir) = gapless_parts() else {
         return skip("no FFmpeg");

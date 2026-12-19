@@ -3,6 +3,62 @@ use crate::stats;
 use tempfile::tempdir;
 
 #[test]
+fn saving_checks_the_whole_file_across_read_boundaries() {
+    let dir = tempdir().unwrap();
+    let folder = DataFolder::new(dir.path(), dir.path().join("backup"));
+    let path = folder.path::<State>();
+    assert_eq!(existing_hash(&path).unwrap(), None);
+    for n in [0, 1, 65535, 65536, 65537, 196617] {
+        let bytes: Vec<_> = (0..n).map(|i| (i * 7) as u8).collect();
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(existing_hash(&path).unwrap(), Some(hash(&bytes)));
+    }
+    let mut data = serde_json::to_vec(&json!({"v":1,"extra":"y".repeat(200_000)})).unwrap();
+    fs::write(&path, &data).unwrap();
+    let mut doc = folder.read::<State>().unwrap();
+    assert_eq!(doc.previous_bytes, data.len());
+    data[180_013] = b'z';
+    fs::write(&path, &data).unwrap();
+    assert!(doc.save().is_err());
+    assert_eq!(fs::read(&path).unwrap(), data);
+    let mut doc = folder.read::<State>().unwrap();
+    doc.value.fields.insert("new".into(), json!("changed"));
+    let expected = doc.json().unwrap();
+    doc.save().unwrap();
+    assert_eq!(doc.previous_bytes, expected.len());
+    assert_eq!(fs::read(&path).unwrap(), expected);
+}
+
+#[test]
+fn fast_text_checks_preserve_windows_escapes_and_redacted_backups() {
+    for unit in (0xd800..=0xdfff).chain([0u16]) {
+        for raw in [format!(r#""\u{unit:04x}""#), format!(r#""\u{unit:04X}""#)] {
+            let converted = text::read_json(raw.as_bytes());
+            let parsed = serde_json::from_slice::<String>(&converted).unwrap();
+            assert_eq!(text::units(&parsed), [unit]);
+            assert_eq!(
+                text::write_json(serde_json::to_vec(&parsed).unwrap()),
+                raw.to_lowercase().as_bytes()
+            );
+        }
+    }
+    for raw in [
+        r#""c:\\users\\music\\ud811.wav""#,
+        r#""\\u0000""#,
+        r#""\uD831\udc12""#,
+        r#""\uff01""#,
+    ] {
+        assert_eq!(text::read_json(raw.as_bytes()), raw.as_bytes());
+        assert_eq!(text::write_json(raw.as_bytes().to_vec()), raw.as_bytes());
+    }
+    let state = br#"{"p":"c:\\users\\music","s\u0065t":{"lfmK\u0065y":"test","discogsToken":"dummy","x":1}}"#;
+    let copy = public_bytes("state", state).unwrap();
+    let parsed: Value = serde_json::from_slice(&copy).unwrap();
+    assert_eq!(parsed["set"], json!({"lfmKey":"","discogsToken":"","x":1}));
+    assert!(public_bytes("state", br#"{"s\u0065t":"#).is_err());
+}
+
+#[test]
 fn failed_opening_copy_protects_existing_daily_across_saves_and_restart() {
     let dir = tempdir().unwrap();
     let copies = dir.path().join("backup");
@@ -271,10 +327,10 @@ fn wide_filenames_are_discovered_and_changed_tags_are_reread() {
     assert!(report.issues.is_empty(), "{:?}", report.issues);
     let t = &doc.value.tracks[0];
     assert_eq!(t.id(), id);
-    assert_eq!(t.tags.format, "webm");
+    assert_eq!(t.tags.format.as_ref(), "webm");
     assert_eq!(t.added, Some(123));
     assert_eq!(t.extra["extension"], true);
-    let saved_path = PathBuf::from(&t.path);
+    let saved_path = PathBuf::from(&*t.path);
     assert_eq!(doc.value.scan(&[], &[saved_path]).reused, 1);
     let mut cold = Library::default();
     assert_eq!(cold.scan(&[], &[song]).read, 1);

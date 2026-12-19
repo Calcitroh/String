@@ -13,6 +13,9 @@ use std::{f32::consts::TAU, sync::Mutex};
 
 const SEGMENTS: usize = 64;
 const DISC_SEGMENTS: usize = 160;
+static RIM: std::sync::LazyLock<[Vec2; DISC_SEGMENTS + 1]> = std::sync::LazyLock::new(|| {
+    std::array::from_fn(|i| Vec2::angled(TAU * i as f32 / DISC_SEGMENTS as f32))
+});
 /// The label's share of the radius on a plain record.
 pub const LABEL: f32 = 0.4;
 const WEEK_LABEL: f32 = 0.34;
@@ -23,26 +26,26 @@ const LIGHT: f32 = -2.3;
 
 /// The label: the cover cut round, turned `angle` (the same mapping as the sidebar's logo disc).
 pub fn label_mesh(c: Pos2, r: f32, texture: TextureId, angle: f32) -> Mesh {
-    fan(c, r, texture, angle, SEGMENTS)
-}
-
-fn fan(c: Pos2, r: f32, texture: TextureId, angle: f32, segments: usize) -> Mesh {
+    static EDGE: std::sync::LazyLock<[Vec2; SEGMENTS]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|i| Vec2::angled(TAU * i as f32 / SEGMENTS as f32))
+    });
     let rot = Rot2::from_angle(-angle);
     let mid = pos2(0.5, 0.5);
     let mut mesh = Mesh::with_texture(texture);
+    mesh.reserve_vertices(SEGMENTS + 1);
+    mesh.reserve_triangles(SEGMENTS);
     mesh.vertices.push(Vertex {
         pos: c,
         uv: mid,
         color: Color32::WHITE,
     });
-    for i in 0..segments {
-        let v = Vec2::angled(TAU * i as f32 / segments as f32);
+    for (i, &v) in EDGE.iter().enumerate() {
         mesh.vertices.push(Vertex {
             pos: c + v * r,
             uv: mid + rot * v * 0.5,
             color: Color32::WHITE,
         });
-        mesh.add_triangle(0, 1 + i as u32, 1 + ((i + 1) % segments) as u32);
+        mesh.add_triangle(0, 1 + i as u32, 1 + ((i + 1) % SEGMENTS) as u32);
     }
     mesh
 }
@@ -52,8 +55,9 @@ fn ring(c: Pos2, r: f32, inner: f32, texture: TextureId, angle: f32) -> Mesh {
     let rot = Rot2::from_angle(-angle);
     let mid = pos2(0.5, 0.5);
     let mut mesh = Mesh::with_texture(texture);
-    for i in 0..=DISC_SEGMENTS {
-        let v = Vec2::angled(TAU * i as f32 / DISC_SEGMENTS as f32);
+    mesh.reserve_vertices(2 * (DISC_SEGMENTS + 1));
+    mesh.reserve_triangles(2 * DISC_SEGMENTS);
+    for (i, &v) in RIM.iter().enumerate() {
         for f in [1., inner] {
             mesh.vertices.push(Vertex {
                 pos: c + v * r * f,
@@ -215,8 +219,9 @@ fn texture(ctx: &Context, key: String, make: impl FnOnce() -> ColorImage) -> Tex
 fn shadow(p: &Painter, c: Pos2, r: f32) {
     let c = c + vec2(0., r * 0.03);
     let mut mesh = Mesh::default();
-    for i in 0..=DISC_SEGMENTS {
-        let v = Vec2::angled(TAU * i as f32 / DISC_SEGMENTS as f32);
+    mesh.reserve_vertices(2 * (DISC_SEGMENTS + 1));
+    mesh.reserve_triangles(2 * DISC_SEGMENTS);
+    for (i, &v) in RIM.iter().enumerate() {
         mesh.colored_vertex(c + v * r * 0.92, Color32::from_black_alpha(150));
         mesh.colored_vertex(c + v * r * 1.12, Color32::TRANSPARENT);
         if i > 0 {

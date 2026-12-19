@@ -16,6 +16,8 @@ fn neon(p: &Painter, a: Pos2, b: Pos2, w: f32, k: f32) {
 }
 fn fade(p: &Painter, q: [Pos2; 4], a: f32, b: f32) {
     let mut m = Mesh::default();
+    m.reserve_vertices(4);
+    m.reserve_triangles(2);
     for (x, v) in q.into_iter().zip([a, a, b, b]) {
         m.colored_vertex(x, light(v));
     }
@@ -25,6 +27,8 @@ fn fade(p: &Painter, q: [Pos2; 4], a: f32, b: f32) {
 }
 fn haze(p: &Painter, c: Pos2, rx: f32, ry: f32, power: f32) {
     let mut m = Mesh::default();
+    m.reserve_vertices(42);
+    m.reserve_triangles(40);
     m.colored_vertex(
         c,
         if power < 0. {

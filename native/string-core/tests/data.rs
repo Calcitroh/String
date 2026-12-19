@@ -382,13 +382,13 @@ fn broken_cache_rebuilds_and_good_neighbors_survive_a_bad_row() {
     fs::write(&path,br#"{"v":1,"extension":17,"tracks":[null,{"path":"good","title":"kept","custom":3},{"path":"bad","title":12}]}"#).unwrap();
     let library = folder.open().unwrap().library.value;
     assert_eq!(library.extra["extension"], 17);
-    assert_eq!(library.tracks[0].tags.title, "kept");
+    assert_eq!(library.tracks[0].tags.title.as_ref(), "kept");
     assert_eq!(library.tracks[0].extra["custom"], 3);
     assert!(
         !library
             .tracks
             .iter()
-            .any(|t| t.path == "bad" && t.read_error == 0)
+            .any(|t| &*t.path == "bad" && t.read_error == 0)
     );
     let song = dir.join("reread.webm");
     fs::write(&song, [0x1a, 0x45, 0xdf, 0xa3]).unwrap();
@@ -422,7 +422,7 @@ fn lone_utf16_units_survive_in_paths_names_and_unknown_keys() {
     let mut p = folder.open().unwrap();
     assert_eq!(
         p.state.value.queue.items()[0].id,
-        p.library.value.tracks[0].path
+        &*p.library.value.tracks[0].path
     );
     assert_eq!(p.state.value.queue.items()[1].id, "a\u{10000}y");
     p.state.save().unwrap();

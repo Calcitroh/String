@@ -1,4 +1,4 @@
-//! Sort keys from Windows' ICU, using the library's numeric, base-sensitivity comparison.
+//! Sort ranks from Windows' ICU, using the library's numeric, base-sensitivity comparison.
 use std::{collections::HashMap, ptr::NonNull};
 use windows::{Win32::Globalization::*, core::PCSTR};
 
@@ -52,17 +52,61 @@ impl Drop for Collator {
     }
 }
 
-pub(super) fn keys<'a>(values: impl Iterator<Item = &'a str>) -> HashMap<String, Box<[u8]>> {
+/// Each value's place in the sorted order. Values the collator can't tell apart share one, so comparing two ranks
+/// answers exactly as comparing their sort keys, and the keys themselves needn't be kept.
+pub(super) fn ranks<'a>(values: impl Iterator<Item = &'a str>) -> HashMap<&'a str, u32> {
     let collator = Collator::new();
-    let mut keys = HashMap::new();
+    let mut ranks = HashMap::new();
+    let mut keys = Vec::new();
     for value in values {
-        if !keys.contains_key(value) {
+        ranks.entry(value).or_insert_with(|| {
             let key = match &collator {
                 Some(c) => c.key(value),
                 None => value.to_lowercase().into_bytes().into_boxed_slice(),
             };
-            keys.insert(value.to_owned(), key);
+            keys.push((key, value));
+            0
+        });
+    }
+    keys.sort_unstable();
+    let mut rank = 0;
+    for (i, (key, value)) in keys.iter().enumerate() {
+        rank += u32::from(i > 0 && keys[i - 1].0 != *key);
+        ranks.insert(*value, rank);
+    }
+    ranks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranks_compare_like_their_sort_keys() {
+        let words = [
+            "",
+            "a",
+            "A",
+            "\u{e1}",
+            "b",
+            "Track 2",
+            "Track 10",
+            "track 02",
+            "Zed",
+            "\u{ffff}",
+            "\u{6c5f}\u{5948}",
+            "a",
+        ];
+        let ranks = ranks(words.into_iter());
+        let collator = Collator::new().expect("Windows' collator");
+        for a in words {
+            for b in words {
+                assert_eq!(
+                    ranks[a].cmp(&ranks[b]),
+                    collator.key(a).cmp(&collator.key(b)),
+                    "{a:?} {b:?}"
+                );
+            }
         }
     }
-    keys
 }

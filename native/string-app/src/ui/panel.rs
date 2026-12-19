@@ -225,6 +225,8 @@ pub fn panel<R>(ui: &mut Ui, min_height: f32, add: impl FnOnce(&mut Ui) -> R) ->
             ));
             let r = ui.min_rect().expand2(vec2(22., 20.));
             let mut mesh = egui::Mesh::default();
+            mesh.reserve_vertices(4);
+            mesh.reserve_triangles(2);
             let low = r.top() + 120.0_f32.min(r.height());
             for (pt, c) in [
                 (r.left_top(), white(0.03)),

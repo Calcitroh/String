@@ -4,28 +4,28 @@ use super::{
 };
 use crate::{model::Models, route::Route, ui::songs::Columns, view::View};
 use egui::Ui;
-fn current_album<'a>(
-    albums: &'a [library::Album],
-    route: &mut Route,
-    models: &Models,
-) -> Option<&'a library::Album> {
+fn resolve_album(route: &mut Route, models: &Models) {
     if let Route::Album(key) = route {
         let resolved = models.catalog.resolve_album_key(key);
         // Keep the saved key until the scan has an album for it. The page and its
         // playback controls can then share the same catalog key.
-        if resolved != key && models.album_info.contains_key(resolved) {
-            *key = resolved.to_owned();
+        if resolved != key.as_ref()
+            && let Some((known, _)) = models.album_info.get_key_value(resolved)
+        {
+            *key = known.clone();
         }
     }
-    albums.iter().find(|a| a.card.is(route))
 }
 pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     let index = Index::get(ui, v);
-    let Some(a) = current_album(&index.albums, &mut v.views.history.current, &v.s.models) else {
+    resolve_album(&mut v.views.history.current, &v.s.models);
+    let Some((row, ids)) = detail::group(ui, v, |route| {
+        index.albums.iter().position(|a| a.card.is(route))
+    }) else {
         library::note(ui, "That album isn't in the library any more");
         return;
     };
-    let ids = detail::group_ids(ui, v);
+    let a = &index.albums[row];
     let year = if a.year != 0 {
         format!(" · {}", a.year)
     } else {
@@ -50,7 +50,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             },
         );
         detail::actions(ui, v, &ids, true, None);
-        super::track_rows(ui, v, &ids, v.context(), Columns::Album);
+        super::track_rows(ui, v, &ids, None, Columns::Album);
     });
 }
 
@@ -59,6 +59,15 @@ mod tests {
     use super::*;
     use crate::screens::cards::{Art, Card};
     use string_core::library::{Library, Track};
+
+    fn current_album<'a>(
+        albums: &'a [library::Album],
+        route: &mut Route,
+        models: &Models,
+    ) -> Option<&'a library::Album> {
+        resolve_album(route, models);
+        albums.iter().find(|a| a.card.is(route))
+    }
 
     #[test]
     fn restored_drive_root_route_opens_the_album_when_the_catalog_is_ready() {
@@ -79,12 +88,12 @@ mod tests {
                 .map(|g| library::Album {
                     card: Card::page(
                         Route::Album(g.key.clone()),
-                        &g.name,
+                        g.name.clone(),
                         String::new(),
                         Art::Cover(Default::default()),
                     ),
-                    artist: String::new(),
-                    artist_key: String::new(),
+                    artist: Default::default(),
+                    artist_key: Default::default(),
                     year: 0,
                     added: 0,
                     duration: 0.,

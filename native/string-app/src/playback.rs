@@ -1,6 +1,6 @@
 use crate::{
     integration::spotify::{self, Job, Outcome, SpotifyLayer},
-    model::{ArtistLinks, Ids, Models, Song},
+    model::{ArtistLinks, Models, Song, Songs},
 };
 use chrono::{Local, NaiveDate};
 use crossbeam_channel::{Receiver, TryRecvError};
@@ -101,6 +101,24 @@ impl LibrarySnapshot {
     }
 }
 
+/// The files and visibility flags can change before a batched duplicate
+/// merge rebuilds the catalog. Watch them without keeping old libraries.
+#[derive(Debug)]
+pub(crate) struct SongRevision {
+    files: std::sync::Weak<Library>,
+    catalog: u64,
+    hidden: string_core::state::FieldRevision,
+}
+
+impl PartialEq for SongRevision {
+    fn eq(&self, other: &Self) -> bool {
+        self.files.ptr_eq(&other.files)
+            && self.catalog == other.catalog
+            && self.hidden == other.hidden
+    }
+}
+impl Eq for SongRevision {}
+
 pub struct Session {
     pub state: State,
     pub listening: Listening,
@@ -170,6 +188,14 @@ pub struct SpotifySummary {
     pub plays: u64,
 }
 impl Session {
+    pub(crate) fn song_revision(&self) -> SongRevision {
+        SongRevision {
+            files: Arc::downgrade(&self.library.0),
+            catalog: self.models.catalog_revision,
+            hidden: self.state.fields.revision("hidden"),
+        }
+    }
+
     pub fn new(mut state: State, listening: Listening, library: Library) -> Self {
         let models = Models::build(&library, &state);
         let legacy = state.queue.needs_legacy_order();
@@ -177,6 +203,7 @@ impl Session {
             let ids = models.context_ids(state.queue.context(None));
             state.queue.restore_legacy_order(ids.to_vec());
         }
+        state.queue.share_catalog_ids(&models.catalog);
         Self {
             state,
             listening,
@@ -234,9 +261,12 @@ impl Session {
         for id in ids {
             if let Some(song) = self.models.by_id.get(id)
                 && let Some(track) = self.library.tracks.get(song.library_index)
-                && track.id() == *id
+                && !track.file_key.is_empty()
+                && (Arc::ptr_eq(&track.path, &song.path)
+                    || track.path == song.path
+                    || track.id() == id.as_str())
             {
-                self.state_dirty |= self.state.remember_song_file(track);
+                self.state_dirty |= self.state.remember_song_key(id, &track.file_key);
             }
         }
         self.remembered_files_generation = Some(self.generation);
@@ -256,6 +286,7 @@ impl Session {
         // index's allocations. Lists and covers still on screen own their Arcs.
         drop(std::mem::take(&mut self.models));
         self.models = Models::build_linked(&self.library, &self.state, &self.album_links);
+        self.state.queue.share_catalog_ids(&self.models.catalog);
         for id in &self.failed {
             if let Some(s) = self.models.catalog.tracks.get_mut(id) {
                 s.unplayable = true;
@@ -267,29 +298,39 @@ impl Session {
     /// The songs Spotify plays are matched to: the library's in library order, hidden ones too, under the names
     /// String's own plays record, so a matched Spotify play adds to the person's own plays of that song.
     pub fn spotify_songs(&self) -> Vec<LibrarySong> {
-        self.library_songs()
-            .map(|s| LibrarySong {
-                track: CountedTrack(s.id.clone(), s.title.clone(), s.artist.clone()),
-                album: s.album.clone(),
-            })
-            .collect()
+        Self::matching_input(&self.models.by_id, &self.library)
     }
-    fn library_songs(&self) -> impl Iterator<Item = &Song> {
-        self.library
-            .tracks
-            .iter()
-            .filter_map(|t| self.models.by_id.get(&t.id()))
+    fn matching_input(rows: &Songs, library: &Library) -> Vec<LibrarySong> {
+        let mut songs = Vec::with_capacity(library.tracks.len());
+        songs.extend(rows.in_library_order(library).map(|s| LibrarySong {
+            track: CountedTrack(
+                s.id.as_str().to_owned(),
+                s.title.to_string(),
+                s.artist.to_string(),
+            ),
+            album: s.album.to_string(),
+        }));
+        songs
+    }
+    // Let the worker prepare names from a consistent pair of snapshots. A missing or
+    // unreadable history never needs a second copy of every song.
+    fn spotify_input(&self) -> impl FnOnce() -> Vec<LibrarySong> + Send + 'static + use<> {
+        let rows = Arc::clone(&self.models.by_id);
+        let library = self.library.clone();
+        move || Self::matching_input(&rows, &library)
     }
     fn songs_fingerprint(&self) -> u64 {
         spotify::fingerprint_names(
-            self.library_songs()
+            self.models
+                .by_id
+                .in_library_order(&self.library)
                 .map(|s| [&*s.id, &*s.title, &*s.artist, &*s.album]),
         )
     }
     /// Starts reading `spotify.json` on a worker; `poll_spotify` takes it in.
     pub(crate) fn load_spotify(&mut self, folder: DataFolder, ctx: &Context) {
         self.spotify_home = Some((folder.clone(), ctx.clone()));
-        match spotify::load(folder, self.spotify_songs(), ctx) {
+        match spotify::load(folder, self.spotify_input(), ctx) {
             Ok(rx) => self.spotify_loading = Some(rx),
             Err(e) => {
                 self.spotify_error = Some(format!("Couldn't read your Spotify history ({e})."))
@@ -334,7 +375,7 @@ impl Session {
     /// runs at a time; asked for while one runs, it says so instead.
     pub fn import_spotify(&mut self, paths: Vec<PathBuf>) -> Result<(), String> {
         let (folder, ctx) = self.spotify_home()?;
-        let job = spotify::start_import(folder, paths, self.spotify_songs(), &ctx)
+        let job = spotify::start_import(folder, paths, self.spotify_input(), &ctx)
             .map_err(|e| format!("Couldn't start the import ({e})."))?;
         self.spotify_job = Some(job);
         self.spotify_outcome = None;
@@ -456,7 +497,7 @@ impl Session {
         self.state.fields.get(k).unwrap_or(&Value::Null)
     }
     pub fn set_setting(&mut self, k: &str, v: Value) {
-        let set = self.state.fields.entry("set").or_insert_with(|| json!({}));
+        let set = self.state.fields.get_or_insert_with("set", || json!({}));
         if !set.is_object() {
             *set = json!({})
         }
@@ -605,11 +646,17 @@ impl Session {
     }
 
     /// Play these songs from `index`; false when none of them can play, and nothing changed.
-    pub fn play_ids(&mut self, p: &impl Transport, ids: &[String], index: isize, ctx: Value) -> bool {
+    pub fn play_ids(
+        &mut self,
+        p: &impl Transport,
+        ids: &[impl AsRef<str>],
+        index: isize,
+        ctx: Value,
+    ) -> bool {
         if let Ok(i) = usize::try_from(index)
             && let Some(id) = ids.get(i)
         {
-            self.allow_retry(id);
+            self.allow_retry(id.as_ref());
         }
         let started = self.state.play_ids(
             ids,
@@ -770,29 +817,22 @@ impl Session {
         self.last_position = pos;
         self.was_playing = false;
     }
-    pub fn toggle_like(&mut self, ids: &[String]) {
-        let likes = self
-            .state
-            .fields
-            .entry("liked")
-            .or_insert_with(|| json!({}));
-        if !likes.is_object() {
-            *likes = json!({})
-        }
-        let obj = likes.as_object_mut().unwrap();
-        let remove = ids.iter().all(|id| obj.contains_key(id));
+    pub fn toggle_like(&mut self, ids: &[impl AsRef<str>]) {
+        let obj = self.state.fields.object("liked");
+        let remove = ids.iter().all(|id| obj.contains_key(id.as_ref()));
         for id in ids {
+            let id = id.as_ref();
             if remove {
                 obj.remove(id);
             } else {
-                obj.insert(id.clone(), Local::now().timestamp_millis().into());
+                obj.insert(id.to_owned(), Local::now().timestamp_millis().into());
             }
         }
-        self.models.refresh_lists(&self.state);
+        self.models.refresh_likes(&self.state);
         self.generation += 1;
         self.state_dirty = true;
     }
-    pub fn insert(&mut self, p: &Player, ids: &[String], later: bool) {
+    pub fn insert(&mut self, p: &Player, ids: &[impl AsRef<str>], later: bool) {
         self.state.queue.insert(ids, later, &self.models.catalog);
         self.queue_changed(p);
     }
@@ -800,7 +840,7 @@ impl Session {
         let Some(song) = self.current() else {
             return;
         };
-        let id = song.id.clone();
+        let id = song.id.as_str().to_owned();
         let st = p.status();
         let duration = st
             .duration
@@ -817,8 +857,7 @@ impl Session {
         let entry = self
             .state
             .fields
-            .entry("loops")
-            .or_insert_with(|| json!({}));
+            .get_or_insert_with("loops", || json!({}));
         if !entry.is_object() {
             *entry = json!({})
         }
@@ -867,7 +906,11 @@ impl Session {
                 && self.last_key == st.key
                 && let Some(s) = self.current()
             {
-                let track = CountedTrack(s.id.clone(), s.title.clone(), s.artist.clone());
+                let track = CountedTrack(
+                    s.id.as_str().to_owned(),
+                    s.title.to_string(),
+                    s.artist.to_string(),
+                );
                 let now = Local::now().naive_local();
                 // A delayed tick can cover many real jumps. The listening document accepts
                 // local samples of up to 30 seconds apiece.
@@ -894,8 +937,7 @@ impl Session {
                     let plays = self
                         .state
                         .fields
-                        .entry("plays")
-                        .or_insert_with(|| json!({}));
+                        .get_or_insert_with("plays", || json!({}));
                     if !plays.is_object() {
                         *plays = json!({})
                     }
@@ -918,19 +960,15 @@ impl Session {
         let list = self
             .state
             .fields
-            .entry("playlists")
-            .or_insert_with(|| json!([]));
+            .get_or_insert_with("playlists", || json!([]));
         if let Some(list) = list.as_array_mut() {
             list.push(json!({"id":format!("{:x}",rand::random::<u64>()),"name":name,"created":now,"updated":now,"items":ids.iter().map(|id|json!({"id":id,"at":now})).collect::<Vec<_>>()}));
             // Outside any category: before the categories, as the sidebar shows it.
             crate::playlist_tree::regroup(&mut self.state.fields);
-            self.models.refresh_lists(&self.state);
+            self.models.refresh_playlists(&self.state);
             self.generation += 1;
             self.state_dirty = true;
         }
-    }
-    pub fn add_to_playlist(&mut self, key: &str, ids: Ids) {
-        self.playlist_add(key, &ids);
     }
 }
 /// A missing endpoint follows the corresponding end of the song. Leave room for the end dip
@@ -1110,6 +1148,40 @@ mod player_tests {
         }
         Session::new(Default::default(), Default::default(), library)
     }
+
+    #[test]
+    fn history_worker_keeps_order_repeated_paths_and_hidden_names_across_a_scan() {
+        let mut s = session(&["Mix.WAV", "b.wav", "MIX.wav", "c.wav", "c.wav", "d.wav"]);
+        s.library.tracks[2].tags.title = "Latest title".into();
+        s.set_field("hidden", json!({"b.wav": true}));
+        s.rebuild();
+        assert!(s.state.hidden("b.wav"));
+        let expected: Vec<_> = s
+            .library
+            .tracks
+            .iter()
+            .filter_map(|t| s.models.by_id.get(&t.id()))
+            .map(|song| LibrarySong {
+                track: CountedTrack(
+                    song.id.to_string(),
+                    song.title.to_string(),
+                    song.artist.to_string(),
+                ),
+                album: song.album.to_string(),
+            })
+            .collect();
+        assert_eq!(expected.len(), 6);
+        assert_eq!(expected[0], expected[2]);
+        assert_eq!(s.spotify_songs(), expected);
+        assert_eq!(s.songs_fingerprint(), spotify::fingerprint(&expected));
+        let snapshot = s.spotify_input();
+        s.library.tracks.remove(1);
+        s.library.tracks[1].tags.title = "Renamed".into();
+        s.rebuild();
+        assert_eq!(snapshot(), expected);
+        assert_ne!(s.songs_fingerprint(), spotify::fingerprint(&expected));
+        assert_eq!(s.spotify_songs().len(), 5);
+    }
     fn muted_player() -> Player {
         Player::new(
             Config {
@@ -1282,7 +1354,7 @@ mod player_tests {
         let mut s = session(&["a.wav"]);
         s.models.catalog.tracks.get_mut("a.wav").unwrap().unplayable = true;
         let p = Calls::default();
-        assert!(!s.play_ids(&p, &["a.wav".into()], 0, json!({"kind":"recap","key":"1"})));
+        assert!(!s.play_ids(&p, &["a.wav"], 0, json!({"kind":"recap","key":"1"})));
         assert!(p.take().is_empty());
     }
 
@@ -1351,7 +1423,7 @@ mod player_tests {
             let mut s = session(&["a.wav", "b.wav", "c.wav"]);
             select(&mut s, &["c.wav", "b.wav"], at);
             let saved = serde_json::to_vec(&s.state).unwrap();
-            s.library.tracks.retain(|t| t.path != missing);
+            s.library.tracks.retain(|t| &*t.path != missing);
             let mut restored = Session::new(
                 serde_json::from_slice(&saved).unwrap(),
                 s.listening,
@@ -1650,7 +1722,11 @@ mod player_tests {
         let name = path.to_str().unwrap();
         let id = string_core::library::track_id(name);
         let mut s = session(&[name]);
-        s.models.by_id.get_mut(&id).unwrap().duration = 2.;
+        Arc::get_mut(&mut s.models.by_id)
+            .unwrap()
+            .get_mut(&id)
+            .unwrap()
+            .duration = 2.;
         select(&mut s, &[&id], 0);
         s.set_field("loops", json!({&id:{"a":4,"b":6}}));
         let mut p = OfflinePlayer::new(8000, Config::default(), SilentHost);
@@ -1999,7 +2075,7 @@ mod player_tests {
         let mut s = shared.lock().unwrap();
         assert!(!s.notices.is_empty(), "the repeat failed to open");
         assert!(p.status().playing);
-        assert_eq!(s.bar_song(p.status()).map(|song| &song.id), Some(&id));
+        assert_eq!(s.bar_song(p.status()).map(|song| song.id.as_str()), Some(id.as_str()));
         s.tick(p.status(), true);
         drop(s);
         p.render(1);
@@ -2083,12 +2159,12 @@ mod player_tests {
     #[test]
     fn likes_and_playlist_edits_leave_the_cards_alone_and_a_rebuild_replays_them() {
         let mut s = session(&["C:/m/a.flac", "C:/m/b.flac"]);
-        let ids = vec!["c:/m/a.flac".to_string()];
+        let ids = vec![string_core::queue::SongId::from("c:/m/a.flac")];
         let (generation, cards) = (s.generation, s.cards_revision);
         s.toggle_like(&ids);
-        s.add_to_playlist("missing", ids.clone().into());
+        s.playlist_add("missing", &ids);
         let key = s.new_playlist("Mix", &ids);
-        s.add_to_playlist(&key, vec!["c:/m/b.flac".to_string()].into());
+        s.playlist_add(&key, &["c:/m/b.flac"]);
         assert!(s.generation > generation, "lists still refresh");
         assert_eq!(s.cards_revision, cards, "no card grid replays its rise");
         s.rebuild();

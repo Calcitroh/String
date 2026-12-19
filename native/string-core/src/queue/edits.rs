@@ -1,6 +1,6 @@
 //! Upcoming entries, shuffle changes and recovery of truncated queues.
 
-use super::{Catalog, Item, Queue};
+use super::{Catalog, Item, Queue, SongId};
 use rand::seq::SliceRandom;
 
 impl Queue {
@@ -11,14 +11,15 @@ impl Queue {
             return;
         }
         let current = self.at();
+        let replacement = super::SongId::from(to);
         for (i, item) in self.items.iter_mut().enumerate() {
             if item.id == from && (include_current || Some(i) != current) {
-                to.clone_into(&mut item.id);
+                item.id = replacement.clone();
             }
         }
-        for id in &mut self.orig {
+        for id in self.orig.iter_mut() {
             if id == from {
-                to.clone_into(id);
+                *id = replacement.clone();
             }
         }
         // Even a candidate outside the queue may have come from a list continuation.
@@ -46,10 +47,18 @@ impl Queue {
         self.changed();
     }
     /// With after_manual set, append after consecutive manual entries. Otherwise play next.
-    pub fn insert(&mut self, ids: &[String], after_manual: bool, lib: &Catalog) -> Vec<String> {
-        let accepted: Vec<_> = ids.iter().filter(|id| lib.playable(id)).cloned().collect();
+    pub fn insert(
+        &mut self,
+        ids: &[impl AsRef<str>],
+        after_manual: bool,
+        lib: &Catalog,
+    ) -> Vec<String> {
+        let accepted: Vec<_> = ids
+            .iter()
+            .filter_map(|id| lib.playable_id(id.as_ref()))
+            .collect();
         if accepted.is_empty() {
-            return accepted;
+            return Vec::new();
         }
         let mut i = self.ahead();
         if after_manual {
@@ -61,12 +70,12 @@ impl Queue {
             accepted
                 .iter()
                 .map(|id| Item {
-                    id: id.clone(),
+                    id: (*id).clone(),
                     manual: true,
                 })
                 .collect(),
         );
-        accepted
+        accepted.into_iter().map(|id| id.to_string()).collect()
     }
     pub fn remove(&mut self, i: usize) {
         if i < self.ahead() || i >= self.items.len() {
@@ -115,8 +124,8 @@ impl Queue {
         };
         let (start, end, _) = self.list(at);
         let after = &self.items[at + 1..end];
-        let older;
-        let orig = if at >= self.position.list_start {
+        let older: Vec<_>;
+        let orig: &[SongId] = if at >= self.position.list_start {
             &self.orig
         } else {
             older = self.items[start..end]
@@ -163,10 +172,10 @@ impl Queue {
     pub fn needs_legacy_order(&self) -> bool {
         self.legacy_missing_order
     }
-    pub fn restore_legacy_order(&mut self, order: Vec<String>) {
+    pub fn restore_legacy_order(&mut self, order: Vec<impl Into<SongId>>) {
         self.changed();
         self.legacy_missing_order = false;
-        self.orig = order;
+        self.orig = order.into_iter().map(Into::into).collect();
         let Some(at) = self.at() else {
             return;
         };

@@ -156,12 +156,15 @@ impl Stream {
         while self.ready.len() - self.taken < want * 2 && !self.done {
             self.ready.drain(..self.taken);
             self.taken = 0;
-            self.decoded.clear();
-            if self.source.read(&mut self.decoded, 4096)? == 0 {
+            if self.resampler.read_step(
+                &mut self.source,
+                4096,
+                &mut self.decoded,
+                &mut self.ready,
+            )? == 0
+            {
                 self.resampler.finish(0, &mut self.ready);
                 self.done = true;
-            } else {
-                self.resampler.process(&self.decoded, &mut self.ready);
             }
             let drop = self.drop.min(self.ready.len() / 2);
             self.ready.drain(..drop * 2);

@@ -3,6 +3,8 @@ pub mod credit;
 pub mod edit_info;
 pub mod genre_row;
 pub mod glyph;
+pub(crate) mod images;
+pub mod labels;
 pub mod library_motion;
 pub mod logo_disc;
 pub use library_motion::feedback;
@@ -10,6 +12,7 @@ pub mod menus;
 pub mod panel;
 pub mod queue_drawer;
 pub mod record;
+pub(crate) mod row_dates;
 pub mod side_playlists;
 pub mod songs;
 pub mod theme_card;
@@ -53,6 +56,55 @@ pub fn child(ui: &mut Ui, r: Rect, id: impl egui::AsIdSalt) -> Ui {
     u.set_clip_rect(ui.clip_rect().intersect(r));
     u
 }
+
+// Skip clipped widgets only for a simple vertical list. Keyboard navigation,
+// screen readers and pointer gestures still get the full interaction list.
+pub(crate) fn can_skip_rows(ui: &Ui) -> bool {
+    // Match child() exactly: top_down(Min) is left aligned across the row,
+    // but centers a smaller widget vertically inside its allocated space.
+    *ui.layout() == egui::Layout::top_down(egui::Align::Min)
+        && ui.spacing().item_spacing.y == 0.
+        && !ui.ctx().options(|options| options.screen_reader)
+        && ui.memory(|m| m.focused().is_none())
+        && !ui.input(|i| i.key_pressed(egui::Key::Tab) || i.pointer.any_down())
+}
+
+#[test]
+fn scroll_lists_skip_at_rest_and_keep_keyboard_and_accessibility_targets() {
+    let ctx = Context::default();
+    let output = ctx.run_ui(Default::default(), |root| {
+        let mut list = child(root, area(0., 0., 280., 500.), "list");
+        list.spacing_mut().item_spacing = Vec2::ZERO;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(&mut list, |ui| {
+                assert!(can_skip_rows(ui));
+                ui.spacing_mut().item_spacing.y = 1.;
+                assert!(!can_skip_rows(ui));
+                ui.spacing_mut().item_spacing.y = 0.;
+                ui.ctx().options_mut(|o| o.screen_reader = true);
+                assert!(!can_skip_rows(ui));
+                ui.ctx().options_mut(|o| o.screen_reader = false);
+                let button = ui.button("Focusable");
+                button.request_focus();
+                assert!(!can_skip_rows(ui));
+                button.surrender_focus();
+                assert!(can_skip_rows(ui));
+                ui.input_mut(|input| {
+                    input.events.push(egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::default(),
+                    })
+                });
+                assert!(!can_skip_rows(ui));
+            });
+    });
+    output.drop_without_applying_deltas();
+}
+
 pub fn label(p: &Painter, r: Rect, text: &str, face: &str, size: f32, color: Color32) {
     spaced(p, r, text, face, size, 0., color, Align2::LEFT_CENTER);
 }
@@ -112,9 +164,120 @@ fn paint_placed(
     g: std::sync::Arc<egui::Galley>,
     color: Color32,
 ) {
-    p.with_clip_rect(p.clip_rect().intersect(r.expand2(vec2(spacing, 3.))))
-        .galley(at.min, g, color);
+    let bounds = r.expand2(vec2(spacing, 3.));
+    let clip = p.clip_rect().intersect(bounds);
+    if clip == p.clip_rect() || label_fits(p, bounds, at.min, &g) {
+        // Keep the surrounding scroll area or panel clip. Adjacent labels
+        // can share it when their own box cannot remove a single pixel.
+        p.galley(at.min, g, color);
+    } else {
+        p.with_clip_rect(clip).galley(at.min, g, color);
+    }
 }
+
+fn label_fits(p: &Painter, bounds: Rect, pos: Pos2, g: &egui::Galley) -> bool {
+    use egui::emath::GuiRounding;
+    // Stay conservative for popups, transformed layers and changes in scale.
+    let px = p.pixels_per_point();
+    let [row] = g.rows.as_slice() else {
+        return false;
+    };
+    if p.layer_id() != egui::LayerId::background()
+        || px != g.pixels_per_point
+        || p.ctx().layer_transform_to_global(p.layer_id()).is_some()
+    {
+        return false;
+    }
+    // Compare the actual glyph extents to the same physical pixel edges
+    // used by the label clip. Include the row offset and any overhang,
+    // even when the layout stopped early to fit an ellipsis.
+    let pos = if p.ctx().tessellation_options(|o| o.round_text_to_pixels) {
+        pos.round_to_pixels(px)
+    } else {
+        pos
+    };
+    let ink = row
+        .visuals
+        .mesh_bounds
+        .translate((pos + row.pos.to_vec2()).to_vec2());
+    ink.min.x * px >= (bounds.min.x * px).round()
+        && ink.min.y * px >= (bounds.min.y * px).round()
+        && ink.max.x * px <= (bounds.max.x * px).round()
+        && ink.max.y * px <= (bounds.max.y * px).round()
+}
+#[test]
+fn shared_panel_clips_only_when_all_label_vertices_fit() {
+    use egui::epaint::{ClippedShape, Primitive};
+    let ctx = Context::default();
+    crate::theme::install(&ctx);
+    for (scale, snap) in [0.8, 1., 1.25, 1.5, 1.75, 2., 2.5]
+        .into_iter()
+        .flat_map(|scale| [(scale, true), (scale, false)])
+    {
+        ctx.set_pixels_per_point(scale);
+        ctx.tessellation_options_mut(|opts| opts.round_text_to_pixels = snap);
+        let mut examples = Vec::new();
+        let mut tight = 0;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let p = ui.painter();
+            for (face, size, text) in [
+                ("UI", 12., "Song 31"),
+                ("Strong", 14., "jazz Ág / déjà vu"),
+                ("Mono", 11., "0:33"),
+                ("Medium", 18., "『音楽』· α"),
+                ("HUD", 13., "ARTIST"),
+                ("UI", 12., "Å fÿ̇ 👋"),
+            ] {
+                for align in [
+                    Align2::LEFT_CENTER,
+                    Align2::CENTER_CENTER,
+                    Align2::RIGHT_CENTER,
+                ] {
+                    for width in [6., 48., 120., 200.] {
+                        for offset in [0., 0.125, 0.45, 0.5, 0.875] {
+                            let r = Rect::from_min_size(
+                                pos2(44. + offset, 30. - offset),
+                                vec2(width, 24.),
+                            );
+                            let (at, g) =
+                                place(p, r, text, face, size, 0., Color32::WHITE, align).unwrap();
+                            let bounds = r.expand2(vec2(0., 3.));
+                            if label_fits(p, bounds, at.min, &g) {
+                                let shape = egui::Shape::galley(at.min, g, Color32::WHITE);
+                                examples.push((bounds, ClippedShape::new(p.clip_rect(), shape)));
+                            } else {
+                                tight += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let px = output.pixels_per_point;
+        assert!((px - scale).abs() < 0.001);
+        assert!(!examples.is_empty() && tight > 0);
+        for (bounds, shape) in examples {
+            let left = (bounds.min.x * px).round();
+            let top = (bounds.min.y * px).round();
+            let right = (bounds.max.x * px).round();
+            let bottom = (bounds.max.y * px).round();
+            for item in ctx.tessellate(vec![shape], px) {
+                let Primitive::Mesh(mesh) = item.primitive else {
+                    panic!("expected text")
+                };
+                for vertex in mesh.vertices {
+                    let pos = vertex.pos * px;
+                    assert!(
+                        left <= pos.x && pos.x <= right && top <= pos.y && pos.y <= bottom,
+                        "vertex {pos:?} beyond {bounds:?} at {px}x"
+                    );
+                }
+            }
+        }
+        output.drop_without_applying_deltas();
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn place(
     p: &Painter,
@@ -129,22 +292,7 @@ fn place(
     if text.is_empty() || r.width() <= 0. {
         return None;
     }
-    let mut job = egui::text::LayoutJob::single_section(
-        text.into(),
-        egui::TextFormat {
-            font_id: font(face, size),
-            extra_letter_spacing: spacing,
-            color,
-            ..Default::default()
-        },
-    );
-    job.wrap = egui::text::TextWrapping {
-        max_width: r.width(),
-        max_rows: 1,
-        break_anywhere: true,
-        overflow_character: Some('…'),
-    };
-    let g = p.layout_job(job);
+    let g = labels::layout(p, text, r.width(), font(face, size), spacing, color);
     let at = align.anchor_size(align.pos_in_rect(&r), g.size());
     Some((at, g))
 }
@@ -190,6 +338,8 @@ pub fn text_glow(ink: Rect, blur: f32, alpha: f32, t: Tint) -> egui::Shape {
 /// A rectangle fading from `a` to `b`: left to right when `across`, else top to bottom (a CSS linear-gradient).
 pub fn gradient(p: &Painter, r: Rect, a: Color32, b: Color32, across: bool) {
     let mut m = egui::Mesh::default();
+    m.reserve_vertices(4);
+    m.reserve_triangles(2);
     let (c1, c3) = if across { (b, a) } else { (a, b) };
     m.colored_vertex(r.left_top(), a);
     m.colored_vertex(r.right_top(), c1);
@@ -211,15 +361,22 @@ pub fn stops(p: &Painter, r: Rect, stops: &[(f32, Color32)]) {
         gradient(p, band, a.1, b.1, false);
     }
 }
+// Keep the original closing sample too. Its sine isn't exactly zero.
+const STEPS: usize = 48;
+static CIRCLE: std::sync::LazyLock<[Vec2; STEPS + 1]> = std::sync::LazyLock::new(|| {
+    std::array::from_fn(|i| Vec2::angled(i as f32 * std::f32::consts::TAU / STEPS as f32))
+});
 /// A disc filled from `inner` at `focus` out to `outer` at its edge (a CSS radial-gradient), as one triangle fan.
 pub fn radial(p: &Painter, center: Pos2, radius: f32, focus: Pos2, inner: Color32, outer: Color32) {
     let mut m = egui::Mesh::default();
+    m.reserve_vertices(STEPS + 2);
+    m.reserve_triangles(STEPS);
     m.colored_vertex(focus, inner);
-    for i in 0..=48 {
-        let at = center + Vec2::angled(i as f32 * std::f32::consts::TAU / 48.) * radius;
+    for (i, &d) in CIRCLE.iter().enumerate() {
+        let at = center + d * radius;
         m.colored_vertex(at, outer);
         if i > 0 {
-            m.add_triangle(0, i, i + 1);
+            m.add_triangle(0, i as u32, i as u32 + 1);
         }
     }
     p.add(m);
@@ -227,12 +384,13 @@ pub fn radial(p: &Painter, center: Pos2, radius: f32, focus: Pos2, inner: Color3
 /// A ring from `outer` colour at radius `r1` fading to `inner` at `r0` (CSS `box-shadow: inset 0 0 …` on a circle).
 pub fn ring(p: &Painter, center: Pos2, r1: f32, r0: f32, outer: Color32, inner: Color32) {
     let mut m = egui::Mesh::default();
-    for i in 0..=48 {
-        let d = Vec2::angled(i as f32 * std::f32::consts::TAU / 48.);
+    m.reserve_vertices(2 * (STEPS + 1));
+    m.reserve_triangles(2 * STEPS);
+    for (i, &d) in CIRCLE.iter().enumerate() {
         m.colored_vertex(center + d * r1, outer);
         m.colored_vertex(center + d * r0, inner);
         if i > 0 {
-            let k = 2 * i;
+            let k = 2 * i as u32;
             m.add_triangle(k - 2, k - 1, k);
             m.add_triangle(k - 1, k, k + 1);
         }
@@ -411,7 +569,7 @@ pub fn rail(ui: &mut Ui, r: Rect, name: &str, frac: f32, t: Tint) -> (Response, 
     }
     (resp, value)
 }
-pub fn sleeve(p: &Painter, r: Rect, art: Option<covers::Art>) {
+pub fn sleeve(p: &Painter, r: Rect, art: Option<std::sync::Arc<covers::Art>>) {
     p.rect_filled(r, 1, pal().panel2);
     if let Some(art) = art {
         image(p, r, &art.cover)
@@ -419,7 +577,8 @@ pub fn sleeve(p: &Painter, r: Rect, art: Option<covers::Art>) {
     p.rect_stroke(r, 1, (1., pal().hair), StrokeKind::Inside);
 }
 pub fn image(p: &Painter, r: Rect, tex: &egui::TextureHandle) {
-    p.image(
+    images::paint(
+        p,
         tex.id(),
         r,
         Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),

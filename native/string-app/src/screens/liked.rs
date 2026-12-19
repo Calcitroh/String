@@ -34,7 +34,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         let list = !all.is_empty() || !v.views.filter.is_empty();
         let ids = detail::actions(ui, v, &all, false, list.then_some("Filter liked songs"));
         if list {
-            super::track_rows(ui, v, &ids, v.context(), Columns::Liked);
+            super::track_rows(ui, v, &ids, None, Columns::Liked);
             if ids.is_empty() {
                 library::note(ui, "No songs match");
             }

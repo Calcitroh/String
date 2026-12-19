@@ -6,8 +6,9 @@
 //! (`playlist_art`). Within a category, playlists keep their order in `playlists`; every change here writes that
 //! list back in the order shown, so it reads the same as the sidebar. A `cat` naming no category counts as none.
 use crate::model::Ids;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::HashSet;
+use string_core::state::ProfileFields;
 
 pub const CATS: &str = "playlistCats";
 
@@ -26,7 +27,7 @@ pub struct Spot {
 }
 
 /// The categories in order, each id once.
-pub fn cats(fields: &Map<String, Value>) -> Vec<Cat> {
+pub fn cats(fields: &ProfileFields) -> Vec<Cat> {
     let mut seen = HashSet::new();
     fields
         .get(CATS)
@@ -50,18 +51,18 @@ pub fn rank(cats: &[Cat], playlist: &Value) -> usize {
         .and_then(|c| cats.iter().position(|x| x.id == c))
         .map_or(0, |i| i + 1)
 }
-fn playlists(fields: &mut Map<String, Value>) -> Option<&mut Vec<Value>> {
+fn playlists(fields: &mut ProfileFields) -> Option<&mut Vec<Value>> {
     fields.get_mut("playlists")?.as_array_mut()
 }
-fn cat_list(fields: &mut Map<String, Value>) -> &mut Vec<Value> {
-    let list = fields.entry(CATS).or_insert_with(|| json!([]));
+fn cat_list(fields: &mut ProfileFields) -> &mut Vec<Value> {
+    let list = fields.get_or_insert_with(CATS, || json!([]));
     if !list.is_array() {
         *list = json!([]);
     }
     list.as_array_mut().unwrap()
 }
 /// What the order is now, to tell whether a change changed anything.
-fn layout(fields: &Map<String, Value>) -> Vec<(Value, Value)> {
+fn layout(fields: &ProfileFields) -> Vec<(Value, Value)> {
     fields
         .get("playlists")
         .and_then(Value::as_array)
@@ -79,14 +80,14 @@ fn layout(fields: &Map<String, Value>) -> Vec<(Value, Value)> {
         .collect()
 }
 /// Put `playlists` in the order shown, keeping each group's own order.
-pub fn regroup(fields: &mut Map<String, Value>) {
+pub fn regroup(fields: &mut ProfileFields) {
     let cats = cats(fields);
     if let Some(list) = playlists(fields) {
         list.sort_by_key(|p| rank(&cats, p));
     }
 }
 
-pub fn new_cat(fields: &mut Map<String, Value>, name: &str) -> String {
+pub fn new_cat(fields: &mut ProfileFields, name: &str) -> String {
     let taken: HashSet<String> = cats(fields).into_iter().map(|c| c.id).collect();
     let id = loop {
         let id = format!("c{:x}", rand::random::<u64>());
@@ -97,12 +98,12 @@ pub fn new_cat(fields: &mut Map<String, Value>, name: &str) -> String {
     cat_list(fields).push(json!({"id": id, "name": name, "closed": false}));
     id
 }
-fn cat_mut<'a>(fields: &'a mut Map<String, Value>, id: &str) -> Option<&'a mut Value> {
+fn cat_mut<'a>(fields: &'a mut ProfileFields, id: &str) -> Option<&'a mut Value> {
     cat_list(fields)
         .iter_mut()
         .find(|c| c["id"].as_str() == Some(id))
 }
-pub fn rename_cat(fields: &mut Map<String, Value>, id: &str, name: &str) -> bool {
+pub fn rename_cat(fields: &mut ProfileFields, id: &str, name: &str) -> bool {
     cat_mut(fields, id).is_some_and(|c| {
         let changed = c["name"].as_str() != Some(name);
         c["name"] = name.into();
@@ -110,14 +111,14 @@ pub fn rename_cat(fields: &mut Map<String, Value>, id: &str, name: &str) -> bool
     })
 }
 /// Fold a category shut or open it. Returns whether it's shut now.
-pub fn toggle_cat(fields: &mut Map<String, Value>, id: &str) -> Option<bool> {
+pub fn toggle_cat(fields: &mut ProfileFields, id: &str) -> Option<bool> {
     let c = cat_mut(fields, id)?;
     let closed = !c["closed"].as_bool().unwrap_or(false);
     c["closed"] = closed.into();
     Some(closed)
 }
 /// Remove a category. Its playlists stay, last among those outside any category. Returns its name.
-pub fn delete_cat(fields: &mut Map<String, Value>, id: &str) -> Option<String> {
+pub fn delete_cat(fields: &mut ProfileFields, id: &str) -> Option<String> {
     let list = cat_list(fields);
     let i = list.iter().position(|c| c["id"].as_str() == Some(id))?;
     let name = list[i]["name"].as_str().unwrap_or("").to_owned();
@@ -143,7 +144,7 @@ pub fn delete_cat(fields: &mut Map<String, Value>, id: &str) -> Option<String> {
     Some(name)
 }
 /// Move a category so it sits before `before` (`None`: last). True when the order changed.
-pub fn move_cat(fields: &mut Map<String, Value>, id: &str, before: Option<&str>) -> bool {
+pub fn move_cat(fields: &mut ProfileFields, id: &str, before: Option<&str>) -> bool {
     let old = layout(fields);
     let list = cat_list(fields);
     let Some(i) = list.iter().position(|c| c["id"].as_str() == Some(id)) else {
@@ -161,7 +162,7 @@ pub fn move_cat(fields: &mut Map<String, Value>, id: &str, before: Option<&str>)
     layout(fields) != old
 }
 /// Move a playlist to `to`. True when anything changed.
-pub fn move_playlist(fields: &mut Map<String, Value>, id: &str, to: &Spot) -> bool {
+pub fn move_playlist(fields: &mut ProfileFields, id: &str, to: &Spot) -> bool {
     let cats = cats(fields);
     let target = to
         .cat
@@ -205,7 +206,7 @@ pub fn move_playlist(fields: &mut Map<String, Value>, id: &str, to: &Spot) -> bo
     layout(fields) != old
 }
 /// Give a playlist its own picture (`None`: back to its songs' covers). Returns the picture it had.
-pub fn set_pic(fields: &mut Map<String, Value>, id: &str, pic: Option<&str>) -> Option<String> {
+pub fn set_pic(fields: &mut ProfileFields, id: &str, pic: Option<&str>) -> Option<String> {
     let p = playlists(fields)?
         .iter_mut()
         .find(|p| p["id"].as_str() == Some(id))?;
@@ -274,10 +275,10 @@ pub fn cat_songs(playlists: &[crate::model::Playlist], cat: usize) -> Ids {
 mod tests {
     use super::*;
 
-    fn fields(v: Value) -> Map<String, Value> {
-        v.as_object().unwrap().clone()
+    fn fields(v: Value) -> ProfileFields {
+        v.as_object().unwrap().clone().into()
     }
-    fn order(f: &Map<String, Value>) -> Vec<String> {
+    fn order(f: &ProfileFields) -> Vec<String> {
         f["playlists"]
             .as_array()
             .unwrap()
@@ -291,7 +292,7 @@ mod tests {
             })
             .collect()
     }
-    fn sample() -> Map<String, Value> {
+    fn sample() -> ProfileFields {
         fields(json!({
             "playlists": [
                 {"id":"a","name":"A","items":[]},

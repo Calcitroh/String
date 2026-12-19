@@ -8,34 +8,33 @@ use egui::{Id, Ui};
 use std::cmp::Reverse;
 pub fn show(ui: &mut Ui, v: &mut View<'_>) {
     let index = Index::get(ui, v);
-    let Some(a) = index
-        .artists
-        .iter()
-        .find(|a| a.card.is(&v.views.history.current))
-    else {
+    let Some((row, ids)) = detail::group(ui, v, |route| {
+        index.artists.iter().position(|a| a.card.is(route))
+    }) else {
         library::note(ui, "That artist isn't in the library any more");
         return;
     };
-    let ids = detail::group_ids(ui, v);
+    let a = &index.artists[row];
     let mut meta = count(ids.len(), "song");
     if !a.albums.is_empty() {
         meta.push_str(&format!(" · {}", count(a.albums.len(), "album")));
     }
     let plays = v.s.field("plays");
     let rank_key = Id::unique((
-        v.views.history.current.path(),
-        v.s.generation,
+        &v.views.history.current,
+        v.s.models.catalog_revision,
         v.s.plays_revision,
     ));
     let popular = library::cached(ui, "artist popular tracks", rank_key, || {
-        let mut result = ids.to_vec();
-        result.sort_by_key(|id| Reverse(plays[id][0].as_u64().unwrap_or(0)));
-        result.truncate(5);
-        Ids::from(result)
+        let mut result = library::First::new(5);
+        for id in ids.iter() {
+            result.offer(Reverse(plays[id.as_str()][0].as_u64().unwrap_or(0)), id);
+        }
+        result.values().cloned().collect::<Ids>()
     });
     let heading = if popular
         .first()
-        .is_some_and(|id| plays[id][0].as_u64().unwrap_or(0) > 0)
+        .is_some_and(|id| plays[id.as_str()][0].as_u64().unwrap_or(0) > 0)
     {
         "Popular"
     } else {
@@ -56,13 +55,12 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         );
         detail::actions(ui, v, &ids, true, None);
         section(ui, heading, None, v);
-        let ctx = v.context();
         ui.push_id("popular tracks", |ui| {
             std::mem::swap(
                 &mut v.views.artist_popular_selection,
                 &mut v.views.selection,
             );
-            super::track_rows(ui, v, &popular, ctx.clone(), Columns::Popular);
+            super::track_rows(ui, v, &popular, None, Columns::Popular);
             std::mem::swap(
                 &mut v.views.artist_popular_selection,
                 &mut v.views.selection,
@@ -79,7 +77,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         }
         if ids.len() > 5 {
             section(ui, "All songs", None, v);
-            super::track_rows(ui, v, &ids, ctx, Columns::Plain);
+            super::track_rows(ui, v, &ids, None, Columns::Plain);
         }
     });
 }

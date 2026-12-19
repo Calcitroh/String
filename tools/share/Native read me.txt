@@ -1,4 +1,4 @@
-String 4.0.4 for Windows
+String 4.0.5 for Windows
 ========================
 
 To install String, right-click String.zip, choose Extract All, then open

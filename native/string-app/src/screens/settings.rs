@@ -240,7 +240,7 @@ impl State {
             }
             let mut formats: HashMap<&str, usize> = HashMap::new();
             for id in v.s.models.songs.iter() {
-                let f = v.s.models.by_id[id].format.as_str();
+                let f = v.s.models.by_id[id].format.as_ref();
                 *formats
                     .entry(if f.is_empty() { "?" } else { f })
                     .or_default() += 1;
@@ -1370,6 +1370,7 @@ fn genres(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
             super::library::count(total, "song")
         )),
         GenreStatus::BadKey => Some("Last.fm says that key is wrong".into()),
+        GenreStatus::LastFmPro => Some("Last.fm requires Pro for genre lookup".into()),
         GenreStatus::BadDiscogsToken => Some("Discogs says that token is wrong".into()),
         GenreStatus::Offline => Some("Waiting for the internet".into()),
     };
@@ -1497,6 +1498,14 @@ fn genres(ui: &mut Ui, v: &mut View<'_>, st: &mut State) {
                 }
                 AudioBrainStatus::Off => {}
             });
+        if let Some(e) = v.platform.audio_brain.save_error() {
+            let line = format!("The sound analysis couldn't be saved: {e}");
+            Frame::new()
+                .inner_margin(Margin::symmetric(10, 4))
+                .show(ui, |ui| {
+                    ui.add(Label::new(mono(&line, 11.).color(pal().muted)).wrap());
+                });
+        }
     }
     let mut discover = v.s.setting("discoverOnline").as_bool().unwrap_or(false);
     if panel::switch(

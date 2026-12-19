@@ -64,8 +64,7 @@ pub(crate) fn rings(rate: u32) -> (Feeder, (rtrb::Consumer<f32>, rtrb::Consumer<
         joint: None,
         staged: Vec::new(),
         staged_at: 0,
-        decoded: Vec::with_capacity(STEP * 2),
-        resampled: Vec::new(),
+        decoded: Vec::new(),
     };
     (feeder, (sc, mc))
 }
@@ -89,7 +88,6 @@ pub(crate) struct Feeder {
     staged: Vec<f32>,
     staged_at: usize,
     decoded: Vec<f32>,
-    resampled: Vec<f32>,
 }
 
 struct Job {
@@ -400,9 +398,19 @@ impl Feeder {
             if self.samples.slots() < STEP * 2 && !before_inside {
                 return fill;
             }
-            self.decoded.clear();
-            self.resampled.clear();
-            let got = match job.source.read(&mut self.decoded, STEP) {
+            // Append directly after any still-queued samples at a gapless joint.
+            // Both process and finish preserve the prefix already in the buffer.
+            if self.staged_at == self.staged.len() {
+                self.staged.clear();
+                self.staged_at = 0;
+            }
+            let start = self.staged.len();
+            let got = match job.resampler.read_step(
+                &mut job.source,
+                STEP,
+                &mut self.decoded,
+                &mut self.staged,
+            ) {
                 Ok(n) => n,
                 Err(e) => {
                     // once: a song held at its end is read again on every fill
@@ -415,7 +423,6 @@ impl Feeder {
             };
             if got > 0 {
                 job.fed += got as u64;
-                job.resampler.process(&self.decoded, &mut self.resampled);
             } else {
                 let end_at = job.begin_at + job.lead as u64 + job.resampler.out_frames(job.fed);
                 let end_pos = job.begin_pos + (end_at - job.begin_at) as i64;
@@ -467,21 +474,15 @@ impl Feeder {
                 }
                 // the end: the rest of the resampler, and its ringing past the end
                 let tail = job.resampler.lead_in();
-                job.resampler.finish(tail, &mut self.resampled);
+                job.resampler.finish(tail, &mut self.staged);
                 job.done = true;
             }
-            let mut frames = &self.resampled[..];
             if job.drop > 0 {
-                let d = job.drop.min(frames.len() / 2);
+                let d = job.drop.min((self.staged.len() - start) / 2);
                 job.drop -= d;
-                frames = &frames[d * 2..];
+                self.staged.drain(start..start + d * 2);
             }
-            if self.staged_at == self.staged.len() {
-                self.staged.clear();
-                self.staged_at = 0;
-            }
-            self.staged.extend_from_slice(frames);
-            self.queued += (frames.len() / 2) as u64;
+            self.queued += ((self.staged.len() - start) / 2) as u64;
             if job.done {
                 let end = job.begin_at + job.lead as u64 + job.resampler.out_frames(job.fed);
                 let era = self.era;
@@ -575,6 +576,26 @@ mod tests {
         while let Ok(m) = ring.1.pop() {
             got.1.push(m);
         }
+    }
+
+    #[test]
+    fn native_packets_append_to_staged_samples_without_a_second_buffer() {
+        let path = wav("same-rate.wav", 48_000, STEP + 17);
+        let mut source = Source::open(&path).unwrap();
+        let mut r = Resampler::new(48_000, 48_000).unwrap();
+        let mut scratch = Vec::new();
+        let mut samples = vec![-0.5, 0.75];
+        for n in [STEP, 17, 0] {
+            let got = r
+                .read_step(&mut source, STEP, &mut scratch, &mut samples)
+                .unwrap();
+            assert_eq!(got, n);
+        }
+        r.finish(0, &mut samples);
+        assert_eq!(scratch.capacity(), 0);
+        assert_eq!(&samples[..2], &[-0.5, 0.75]);
+        assert_eq!(samples.len(), 2 + 2 * (STEP + 17));
+        assert!(samples[2..].iter().all(|&v| v == 0.25));
     }
 
     /// A file claiming a sample rate no sound has (a few hertz, millions) is refused like an unplayable song: no panic,

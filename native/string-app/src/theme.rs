@@ -48,7 +48,21 @@ impl Tint {
     }
 }
 pub fn font(face: &str, size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(face.into()))
+    // FontFamily owns its name. Reuse the six installed strings across
+    // labels, leaving font selection, size and fallback behavior unchanged.
+    static NAMES: std::sync::LazyLock<[Arc<str>; 6]> = std::sync::LazyLock::new(|| {
+        ["UI", "Medium", "Strong", "Bold", "HUD", "Mono"].map(Arc::from)
+    });
+    let name = match face {
+        "UI" => NAMES[0].clone(),
+        "Medium" => NAMES[1].clone(),
+        "Strong" => NAMES[2].clone(),
+        "Bold" => NAMES[3].clone(),
+        "HUD" => NAMES[4].clone(),
+        "Mono" => NAMES[5].clone(),
+        _ => face.into(),
+    };
+    FontId::new(size, FontFamily::Name(name))
 }
 pub fn hud(text: &str, size: f32) -> RichText {
     RichText::new(text)
@@ -188,6 +202,12 @@ pub fn apply_visuals(ctx: &Context, p: &themes::Palette) {
     });
 }
 pub fn time(sec: f64) -> String {
+    let mut text = String::with_capacity(8);
+    append_time(&mut text, sec);
+    text
+}
+pub fn append_time(text: &mut String, sec: f64) {
+    use std::fmt::Write;
     let s = sec.max(0.) as u64;
-    format!("{}:{:02}", s / 60, s % 60)
+    write!(text, "{}:{:02}", s / 60, s % 60).unwrap();
 }

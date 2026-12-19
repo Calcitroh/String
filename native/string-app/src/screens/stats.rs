@@ -238,7 +238,7 @@ struct Snapshot {
 }
 fn fallback_art(seed: String) -> Arc<CoverSource> {
     Arc::new(CoverSource {
-        seed,
+        seed: seed.into(),
         ..Default::default()
     })
 }
@@ -347,7 +347,11 @@ impl Snapshot {
             .take(TOP_EXPANDED)
             .map(|(name, seconds)| {
                 let key = norm(&name);
-                let group = models.catalog.artists.iter().find(|g| g.key == key);
+                let group = models
+                    .catalog
+                    .artists
+                    .iter()
+                    .find(|g| g.key.as_ref() == key);
                 let cover = group
                     .and_then(|g| g.ids.first())
                     .and_then(|id| models.by_id.get(id))
@@ -375,7 +379,7 @@ impl Snapshot {
             .map(|(t, seconds)| {
                 let song = models.by_id.get(&t.0);
                 let (name, artist) = song.map_or((t.1.as_str(), t.2.as_str()), |s| {
-                    (s.title.as_str(), s.artist.as_str())
+                    (s.title.as_ref(), s.artist.as_ref())
                 });
                 Rank {
                     title: name.into(),
@@ -388,7 +392,7 @@ impl Snapshot {
                         .into(),
                     ),
                     seconds,
-                    key: song.map(|s| s.id.clone()),
+                    key: song.map(|s| s.id.as_str().to_owned()),
                     cover: song
                         .map(|s| s.cover.clone())
                         .unwrap_or_else(|| fallback_art(t.0.clone())),
@@ -440,6 +444,7 @@ impl Combined {
 pub struct StatsView {
     snapshot: Option<Arc<Snapshot>>,
     combined: Option<Combined>,
+    away_since: Option<Instant>,
     pending: Option<std::sync::mpsc::Receiver<(Combined, Calculated)>>,
     phone_users: Vec<(String, String)>,
     phone_sync_requested: bool,
@@ -454,6 +459,30 @@ pub struct StatsView {
     expanded_row_painted: [bool; 2],
 }
 impl StatsView {
+    // Keep the last drawable snapshot. The merged dictionaries are only a
+    // calculation cache, and expensive to destroy on the window thread.
+    pub(crate) fn idle(
+        &mut self,
+        visible: bool,
+        ctx: &egui::Context,
+        store: &crate::storage::Storage,
+    ) {
+        if visible || (self.combined.is_none() && self.pending.is_none()) {
+            self.away_since = None;
+            return;
+        }
+        let elapsed = self.away_since.get_or_insert_with(Instant::now).elapsed();
+        let grace = Duration::from_secs(4);
+        if elapsed < grace {
+            ctx.request_repaint_after(grace - elapsed);
+            return;
+        }
+        let retired = (self.combined.take(), self.pending.take());
+        store.with_profile(move |_| drop(retired));
+        self.away_since = None;
+    }
+
+
     /// The worker owns the cached history during calculations. Even freeing an
     /// outdated multi-year merge happens away from painting and the session lock.
     fn refresh(&mut self, ctx: &egui::Context, s: &Session, kind: PeriodKind, hover: bool) {
@@ -620,7 +649,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                             progress = progress.min(wave.at(rank - TOP, TOP));
                         }
                         if rank_row(ui, v, which, rank, item, rows[0].seconds, progress) && let Some(id) = &item.key {
-                            if artists { v.go(Route::Artist(id.clone())); }
+                            if artists { v.go(Route::Artist(id.as_str().into())); }
                             else { play_ranked_song(v, rows, id, key, name); }
                         }
                     }

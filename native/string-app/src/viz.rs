@@ -49,15 +49,54 @@ static GLOW_INDICES: LazyLock<Vec<u32>> = LazyLock::new(|| {
 static SPECTRUM_INDICES: LazyLock<Vec<u32>> = LazyLock::new(|| {
     let mut idx = Vec::with_capacity(EDGE_LEN * 27);
     for i in 0..EDGE_LEN {
-        let a = (i * 7) as u32;
-        let b = (((i + 1) % EDGE_LEN) * 7) as u32;
-        idx.extend_from_slice(&[a, a + 1, b + 1]);
-        for j in 2..6 {
+        // The fan has one shared center. Keep every triangle and its winding.
+        let a = (1 + i * 6) as u32;
+        let b = (1 + ((i + 1) % EDGE_LEN) * 6) as u32;
+        idx.extend_from_slice(&[0, a, b]);
+        for j in 1..5 {
             idx.extend_from_slice(&[a + j, b + j, a + j + 1, a + j + 1, b + j, b + j + 1]);
         }
     }
     idx
 });
+
+/// One fixed topology per cache. Retain just the last set of storage. An
+/// outstanding frame always owns an immutable snapshot, even on a second
+/// paint in the same pass or when the previous frame is still being read.
+#[derive(Default)]
+pub(crate) struct FrameMesh(RefCell<Option<Arc<Mesh>>>);
+
+impl FrameMesh {
+    pub(crate) fn prepare(
+        &self,
+        texture: TextureId,
+        vertices: usize,
+        indices: &[u32],
+        keep: bool,
+        fill: impl FnOnce(&mut Mesh),
+    ) -> Arc<Mesh> {
+        let mut slot = self.0.borrow_mut();
+        let mut handle = slot
+            .take()
+            .filter(|m| Arc::strong_count(m) == 1)
+            .unwrap_or_else(|| {
+                let mut m = Mesh::with_texture(texture);
+                m.reserve_vertices(vertices);
+                m.indices.extend_from_slice(indices);
+                Arc::new(m)
+            });
+        let mesh = Arc::make_mut(&mut handle);
+        mesh.texture_id = texture;
+        mesh.vertices.clear();
+        fill(mesh);
+        debug_assert_eq!(mesh.vertices.len(), vertices);
+        debug_assert_eq!(mesh.indices.as_slice(), indices);
+        if keep {
+            *slot = Some(handle.clone());
+        }
+        handle
+    }
+}
 
 static SHADOW_INDICES: LazyLock<Vec<u32>> = LazyLock::new(|| {
     let mut idx = Vec::with_capacity(POINTS * 24);
@@ -89,6 +128,7 @@ struct Spark {
 }
 
 pub struct Viz {
+    pub logo: crate::ui::logo_disc::Logo,
     pub tint: Tint,
     pub level: [f32; BANDS],
     slow: [f32; BANDS],
@@ -102,11 +142,15 @@ pub struct Viz {
     sparks: Vec<Spark>,
     rng: u32,
     shadow_cache: RefCell<Option<(Pos2, f32, Arc<Mesh>)>>,
+    glow: FrameMesh,
+    spectrum: FrameMesh,
+    sleeve: FrameMesh,
 }
 
 impl Default for Viz {
     fn default() -> Self {
         Self {
+            logo: Default::default(),
             tint: Tint::Mono,
             level: [0.0; BANDS],
             slow: [0.0; BANDS],
@@ -120,6 +164,9 @@ impl Default for Viz {
             sparks: Vec::with_capacity(229),
             rng: 0x5232ad41,
             shadow_cache: RefCell::new(None),
+            glow: FrameMesh::default(),
+            spectrum: FrameMesh::default(),
+            sleeve: FrameMesh::default(),
         }
     }
 }
@@ -242,16 +289,24 @@ impl Viz {
         let glow = 0.06 + self.energy * 0.22 + self.pulse * 0.08;
         let glow_inner = self.tint.light(glow);
         let glow_outer = self.tint.light(0.0);
-        let mut mesh = Mesh::default();
-        mesh.reserve_vertices(POINTS * 2);
+        // During a fade the painter tints its copy. Give it sole ownership
+        // in that case so applying opacity never needs to copy the mesh.
+        let keep = p.opacity() == 1.;
         let r_inner = r * 0.9;
         let r_outer = r * 1.9;
-        for &v in unit {
-            mesh.colored_vertex(c + v * r_inner, glow_inner);
-            mesh.colored_vertex(c + v * r_outer, glow_outer);
-        }
-        mesh.indices.extend_from_slice(&GLOW_INDICES);
-        p.add(Shape::mesh(mesh));
+        let glow = self.glow.prepare(
+            TextureId::default(),
+            POINTS * 2,
+            &GLOW_INDICES,
+            keep,
+            |mesh| {
+                for &v in unit {
+                    mesh.colored_vertex(c + v * r_inner, glow_inner);
+                    mesh.colored_vertex(c + v * r_outer, glow_outer);
+                }
+            },
+        );
+        p.add(Shape::Mesh(glow));
 
         p.add(Shape::closed_line(
             self.ring(c, r, true),
@@ -259,8 +314,6 @@ impl Viz {
         ));
 
         let edge = self.ring(c, r, false);
-        let mut mesh = Mesh::default();
-        mesh.reserve_vertices(EDGE_LEN * 7);
         let fill = self.tint.light(0.05 + self.energy * 0.08);
         let stops = [
             (-13.0, self.tint.light(0.0)),
@@ -270,17 +323,24 @@ impl Viz {
             (13.0, self.tint.light(0.0)),
         ];
         let n = edge.len();
-        for (i, &v) in edge.iter().enumerate() {
-            let tangent = edge[(i + 1) % n] - edge[(i + n - 1) % n];
-            let normal = vec2(tangent.y, -tangent.x).normalized();
-            mesh.colored_vertex(c, fill);
-            mesh.colored_vertex(v, fill);
-            for (offset, color) in stops {
-                mesh.colored_vertex(v + normal * offset, color);
-            }
-        }
-        mesh.indices.extend_from_slice(&SPECTRUM_INDICES);
-        p.add(Shape::mesh(mesh));
+        let spectrum = self.spectrum.prepare(
+            TextureId::default(),
+            1 + EDGE_LEN * 6,
+            &SPECTRUM_INDICES,
+            keep,
+            |mesh| {
+                mesh.colored_vertex(c, fill);
+                for (i, &v) in edge.iter().enumerate() {
+                    let tangent = edge[(i + 1) % n] - edge[(i + n - 1) % n];
+                    let normal = vec2(tangent.y, -tangent.x).normalized();
+                    mesh.colored_vertex(v, fill);
+                    for (offset, color) in stops {
+                        mesh.colored_vertex(v + normal * offset, color);
+                    }
+                }
+            },
+        );
+        p.add(Shape::Mesh(spectrum));
 
         p.add(Shape::closed_line(
             edge,
@@ -359,23 +419,28 @@ impl Viz {
         p.add(Shape::Mesh(shadow_mesh));
 
         let rot = Rot2::from_angle(-self.spin.to_radians());
-        let mut mesh = Mesh::with_texture(texture);
-        mesh.reserve_vertices(1 + POINTS);
         let mid = pos2(0.5, 0.5);
-        mesh.vertices.push(Vertex {
-            pos: c,
-            uv: mid,
-            color: Color32::WHITE,
-        });
-        for &v in unit {
-            mesh.vertices.push(Vertex {
-                pos: c + v * r,
-                uv: mid + rot * v * 0.5,
-                color: Color32::WHITE,
-            });
-        }
-        mesh.indices.extend_from_slice(&DISC_INDICES);
-        p.add(Shape::mesh(mesh));
+        let sleeve = self.sleeve.prepare(
+            texture,
+            1 + POINTS,
+            &DISC_INDICES,
+            p.opacity() == 1.,
+            |mesh| {
+                mesh.vertices.push(Vertex {
+                    pos: c,
+                    uv: mid,
+                    color: Color32::WHITE,
+                });
+                for &v in unit {
+                    mesh.vertices.push(Vertex {
+                        pos: c + v * r,
+                        uv: mid + rot * v * 0.5,
+                        color: Color32::WHITE,
+                    });
+                }
+            },
+        );
+        p.add(Shape::Mesh(sleeve));
 
         p.circle_stroke(c, r, (1.0, self.tint.ink(0.24)));
         p.circle(
@@ -391,4 +456,64 @@ impl Viz {
 
 fn mirrored(i: usize, count: usize) -> usize {
     i.min(count - i) * 2 * (BANDS - 1) / count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sharing_the_center_preserves_every_triangle_in_order() {
+        // Map the original seven vertices per knot to one center and six
+        // non-center vertices. Compare the whole triangle stream, seam included.
+        let mut expected = vec![];
+        for i in 0..EDGE_LEN {
+            let a = (i * 7) as u32;
+            let b = (((i + 1) % EDGE_LEN) * 7) as u32;
+            expected.extend_from_slice(&[a, a + 1, b + 1]);
+            for j in 2..6 {
+                expected.extend_from_slice(&[a + j, b + j, a + j + 1, a + j + 1, b + j, b + j + 1]);
+            }
+        }
+        for i in &mut expected {
+            let (knot, offset) = (*i / 7, *i % 7);
+            *i = if offset == 0 { 0 } else { knot * 6 + offset };
+        }
+        assert_eq!(expected.as_slice(), SPECTRUM_INDICES.as_slice());
+        assert!(expected.iter().all(|&i| i as usize <= EDGE_LEN * 6));
+    }
+
+    #[test]
+    fn mesh_storage_reuses_released_frames_and_never_changes_an_outstanding_frame() {
+        let store = FrameMesh::default();
+        let build = |n: u64, keep| {
+            store.prepare(TextureId::Managed(n), 3, &[0, 1, 2], keep, |m| {
+                for x in 0..3 {
+                    m.vertices.push(Vertex {
+                        pos: pos2(x as f32, n as f32),
+                        uv: pos2(0.5, 0.5),
+                        color: Color32::WHITE,
+                    });
+                }
+            })
+        };
+        let a = build(1, true);
+        let first_data = a.vertices.as_ptr();
+        let first_indices = a.indices.as_ptr();
+        drop(a);
+        let b = build(2, true);
+        assert_eq!(b.vertices.as_ptr(), first_data);
+        assert_eq!(b.indices.as_ptr(), first_indices);
+        let c = build(3, true);
+        assert_ne!(b.vertices.as_ptr(), c.vertices.as_ptr());
+        assert_eq!(b.texture_id, TextureId::Managed(2));
+        assert_eq!(b.vertices[0].pos, pos2(0., 2.));
+        assert_eq!(c.texture_id, TextureId::Managed(3));
+        assert_eq!(c.vertices[0].pos, pos2(0., 3.));
+        drop(c);
+        let fading = build(4, false);
+        assert_eq!(Arc::strong_count(&fading), 1);
+        assert!(store.0.borrow().is_none());
+        assert_eq!(b.vertices[0].pos, pos2(0., 2.));
+    }
 }

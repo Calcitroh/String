@@ -16,7 +16,7 @@ fn catalog() -> Catalog {
         .enumerate()
         .map(|(i, id)| {
             (
-                id.clone(),
+                id.clone().into(),
                 Song {
                     artist_key: if matches!(i, 0 | 3) { "a" } else { "b" }.into(),
                     ..Default::default()
@@ -27,10 +27,10 @@ fn catalog() -> Catalog {
     let group = |key: &str, s| Group {
         key: key.into(),
         name: key.into(),
-        ids: ids(s),
+        ids: ids(s).into_iter().map(Into::into).collect(),
     };
     Catalog {
-        songs,
+        songs: songs.into_iter().map(Into::into).collect(),
         tracks,
         albums: vec![group("one", "s1"), group("two", "s2 s3")],
         artists: vec![group("a", "s1 s4"), group("b", "s2 s3")],
@@ -70,7 +70,88 @@ fn replacing_a_copy_preserves_live_queue_and_invalidates_preload() {
     }
 }
 fn upcoming(q: &Queue) -> Vec<String> {
-    q.upcoming().iter().map(|x| x.id.clone()).collect()
+    q.upcoming().iter().map(|x| x.id.to_string()).collect()
+}
+
+#[test]
+fn shared_paths_survive_catalog_changes_and_dictionary_round_trips() {
+    let lib = catalog();
+    let mut state = State::default();
+    let q = &mut state.queue;
+    assert!(q.play_ids(&ids("s1 missing s2 s1 s3"), 2, ctx("songs", ""), &lib));
+    assert_eq!(q.current(), Some("s2"));
+    assert_eq!(q.at(), Some(1));
+    let key = lib.tracks.get_key_value("s1").unwrap().0;
+    assert_eq!(q.items()[0].id.as_ptr(), key.as_ptr());
+    assert_eq!(q.items()[2].id.as_ptr(), key.as_ptr());
+    assert_eq!(q.original()[0].as_ptr(), key.as_ptr());
+    let snapshot = q.clone();
+    q.insert(&ids("s1 s3"), false, &lib);
+    assert_eq!(q.items()[2].id.as_ptr(), key.as_ptr());
+    let saved = serde_json::to_vec(&state).unwrap();
+    let mut restored: State = serde_json::from_slice(&saved).unwrap();
+    let loaded = &mut restored.queue;
+    assert_eq!(loaded.items(), state.queue.items());
+    assert_eq!(loaded.original(), state.queue.original());
+    assert_eq!(loaded.items()[2].id.as_ptr(), loaded.original()[0].as_ptr());
+    let rev = loaded.revision();
+    let ticket = loaded.what_next(false, opts(), &lib);
+    loaded.share_catalog_ids(&lib);
+    assert_eq!(loaded.revision(), rev);
+    assert_eq!(loaded.items()[2].id.as_ptr(), key.as_ptr());
+    assert_eq!(loaded.original()[0].as_ptr(), key.as_ptr());
+    assert!(loaded.clone().commit_next(ticket, opts(), &lib));
+    loaded.replace_track_id("s1", "s4", true);
+    assert_eq!(loaded.items()[0].id, "s4");
+    assert_eq!(state.queue.items()[0].id, "s1");
+    assert_eq!(snapshot.items()[0].id, "s1");
+    assert_eq!(snapshot.items().len(), 4);
+    assert_eq!(key, "s1");
+}
+
+#[test]
+fn sharing_paths_preserves_unknown_and_hidden_rows_and_does_not_change_wire_data() {
+    let mut lib = catalog();
+    lib.tracks.get_mut("s3").unwrap().hidden = true;
+    let mut state: State = serde_json::from_value(json!({"v":1,"queue":{
+        "items":["s3","absent","s1","s1"],"orig":["s1","s3","absent"],
+        "man":[3],"at":1,"pos":5.25,"ctx":{"kind":"songs"}
+    }}))
+    .unwrap();
+    let before = serde_json::to_value(&state).unwrap();
+    let missing = state.queue.items()[1].id.as_ptr();
+    state.queue.share_catalog_ids(&lib);
+    let key = lib.tracks.get_key_value("s3").unwrap().0;
+    assert_eq!(state.queue.items()[0].id.as_ptr(), key.as_ptr());
+    assert_eq!(state.queue.items()[1].id.as_ptr(), missing);
+    assert_eq!(state.queue.current(), Some("absent"));
+    assert_eq!(serde_json::to_value(&state).unwrap(), before);
+}
+
+#[test]
+fn shuffled_album_prefers_fresh_playable_groups_and_falls_back_when_exhausted() {
+    let mut lib = catalog();
+    let group = |key: &str, songs: &str| Group {
+        key: key.into(),
+        name: key.into(),
+        ids: ids(songs).into_iter().map(Into::into).collect(),
+    };
+    lib.albums = vec![
+        group("now", "s1"),
+        group("old", "s1 s3"),
+        group("fresh", "missing s2 s4"),
+        group("again", "s1"),
+    ];
+    lib.tracks.get_mut("s3").unwrap().hidden = true;
+    lib.tracks.get_mut("s4").unwrap().unplayable = true;
+    let mut q = Queue::default();
+    q.set_shuffle(true, &lib);
+    for _ in 0..32 {
+        q.play_ids(&ids("s1"), 0, ctx("album", "now"), &lib);
+        assert_eq!(q.what_next(false, opts(), &lib).id(), Some("s2"));
+    }
+    lib.tracks.get_mut("s2").unwrap().hidden = true;
+    assert_eq!(q.what_next(false, opts(), &lib).id(), Some("s1"));
 }
 
 #[test]
@@ -148,7 +229,7 @@ fn liked_full_or_partial_and_all_songs_wrap() {
         q.next(true, opts(), &lib);
         assert_eq!(q.current(), Some(want));
     }
-    lib.songs = ids("s1 missing s2");
+    lib.songs = ids("s1 missing s2").into_iter().map(Into::into).collect();
     lib.tracks.get_mut("s1").unwrap().unplayable = true;
     q.play_ids(&ids("s2"), 0, ctx("liked", ""), &lib);
     assert_eq!(q.next(true, opts(), &lib), NextAction::Restart);
@@ -165,7 +246,7 @@ fn unplayable_current_album_retains_display_order_and_artist_context_advances() 
     lib.albums.push(Group {
         key: "three".into(),
         name: "Three".into(),
-        ids: ids("s4"),
+        ids: vec!["s4".into()],
     });
     q.play_ids(&ids("s2"), 0, ctx("album", "two"), &lib);
     lib.tracks.get_mut("s2").unwrap().unplayable = true;
@@ -281,7 +362,7 @@ fn old_queue_restores_omitted_ends_without_guessing_ambiguous_order() {
 fn older_list_edits_shift_boundaries_and_history_is_capped() {
     let lib = catalog();
     let mut q = Queue::default();
-    q.play_ids(&vec!["s1".into(); 250], 249, ctx("album", "one"), &lib);
+    q.play_ids(&vec!["s1"; 250], 249, ctx("album", "one"), &lib);
     q.next(false, opts(), &lib);
     assert_eq!(q.at(), Some(200));
     q.previous(0., &lib);
@@ -339,12 +420,12 @@ fn compact_equal_order_manual_indices_and_legacy_defaults() {
 #[test]
 fn a_list_started_from_an_earlier_list_leaves_no_later_boundary() {
     let mut lib = catalog();
-    lib.songs.push("s5".into());
+    lib.songs = ids("s1 s2 s3 s4 s5").into_iter().map(Into::into).collect();
     lib.tracks.insert("s5".into(), Song::default());
     let group = |key: &str, s| Group {
         key: key.into(),
         name: key.into(),
-        ids: ids(s),
+        ids: ids(s).into_iter().map(Into::into).collect(),
     };
     lib.albums = vec![group("x", "s1 s2 s3"), group("y", "s4"), group("z", "s5")];
     let mut q = Queue::default();
@@ -378,7 +459,7 @@ fn shuffle_off_keeps_the_upcoming_songs_when_the_list_order_is_unknown() {
     .unwrap();
     let q = &mut state.queue;
     assert!(q.needs_legacy_order());
-    q.restore_legacy_order(vec![]);
+    q.restore_legacy_order(Vec::<String>::new());
     q.set_shuffle(false, &lib);
     assert_eq!(upcoming(q), ids("s2 s3"));
     q.set_shuffle(true, &lib);

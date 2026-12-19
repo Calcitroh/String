@@ -5,6 +5,8 @@ pub mod duplicates;
 pub mod edit;
 pub mod genres;
 pub mod phone;
+mod short_list;
+mod snapshot_map;
 pub mod spotify;
 pub mod suggest;
 mod text;

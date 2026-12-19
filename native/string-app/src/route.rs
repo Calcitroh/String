@@ -5,8 +5,8 @@ pub enum Route {
     Songs,
     Albums,
     Artists,
-    Album(String),
-    Artist(String),
+    Album(std::sync::Arc<str>),
+    Artist(std::sync::Arc<str>),
     Playlist(String),
     Liked,
     Search,
@@ -22,16 +22,26 @@ pub enum Route {
     /// One of the Albums page's shelves in full ("shelf/dust").
     Shelf(String),
 }
-fn encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
-                char::from(b).to_string()
+fn encode(prefix: &str, s: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b);
+    let extra = s.bytes().filter(|&b| !plain(b)).count() * 2;
+    let mut path = String::with_capacity(prefix.len() + s.len() + extra);
+    path.push_str(prefix);
+    if extra == 0 {
+        path.push_str(s);
+    } else {
+        for b in s.bytes() {
+            if plain(b) {
+                path.push(char::from(b));
             } else {
-                format!("%{b:02X}")
+                path.push('%');
+                path.push(char::from(HEX[(b >> 4) as usize]));
+                path.push(char::from(HEX[(b & 15) as usize]));
             }
-        })
-        .collect()
+        }
+    }
+    path
 }
 fn decode(s: &str) -> Option<String> {
     let mut out = Vec::new();
@@ -52,8 +62,8 @@ impl Route {
             && let Some(key) = decode(key)
         {
             return match kind {
-                "album" => Self::Album(key),
-                "artist" => Self::Artist(key),
+                "album" => Self::Album(key.into()),
+                "artist" => Self::Artist(key.into()),
                 "pl" => Self::Playlist(key),
                 "shelf" => Self::Shelf(key),
                 "person" if valid_handle(&key) => Self::PublicProfile(key),
@@ -79,11 +89,11 @@ impl Route {
     }
     pub fn path(&self) -> String {
         match self {
-            Self::Album(k) => format!("album/{}", encode(k)),
-            Self::Artist(k) => format!("artist/{}", encode(k)),
-            Self::Playlist(k) => format!("pl/{}", encode(k)),
-            Self::Shelf(k) => format!("shelf/{}", encode(k)),
-            Self::PublicProfile(handle) => format!("person/{}", encode(handle)),
+            Self::Album(k) => encode("album/", k),
+            Self::Artist(k) => encode("artist/", k),
+            Self::Playlist(k) => encode("pl/", k),
+            Self::Shelf(k) => encode("shelf/", k),
+            Self::PublicProfile(handle) => encode("person/", handle),
             Self::ProfileDemo => "profile-demo".into(),
             Self::ProfilePreview => "profile-preview".into(),
             v => v.title().to_lowercase(),
@@ -156,6 +166,35 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::Route;
+
+    #[test]
+    fn saved_paths_keep_the_exact_utf8_escaping_and_separators() {
+        let mut key: String = (0..=127u8).map(char::from).collect();
+        key.push_str("Été/Å\u{301} ΣΣ % 弦 🎶");
+        let old: String = key
+            .bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+                    char::from(b).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect();
+        for (route, kind) in [
+            (Route::Artist(key.clone().into()), "artist"),
+            (Route::Album(key.clone().into()), "album"),
+            (Route::Shelf(key.clone()), "shelf"),
+            (Route::Playlist(key.clone()), "pl"),
+        ] {
+            assert_eq!(route.path(), format!("{kind}/{old}"));
+            assert_eq!(Route::parse(&route.path()), route);
+        }
+        assert_eq!(
+            Route::Playlist("X-8.!_~*'()".into()).path(),
+            "pl/X-8.!_~*'()"
+        );
+    }
 
     #[test]
     fn profile_round_trips_through_saved_navigation() {

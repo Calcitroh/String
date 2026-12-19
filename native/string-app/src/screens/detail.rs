@@ -119,7 +119,7 @@ fn paint_backdrop(ui: &Ui, v: &View<'_>, hero: Rect, sleeve: Rect, h: &Hero<'_>,
     let Art::Cover(c) = h.art else {
         return;
     };
-    if c.file.is_empty() && c.embedded.is_empty() && c.fallback.is_empty() {
+    if !c.has_image() {
         return;
     }
     if let Some(img) = hero_backdrop::texture(ui.ctx(), c, r.size(), v.mono) {
@@ -172,7 +172,7 @@ pub fn hero(ui: &mut Ui, v: &mut View<'_>, h: Hero<'_>) {
     p.galley(pos2(x, y + 5.), title, Color32::WHITE);
     let mut mx = x;
     if let Some((name, key)) = h.artist {
-        let g = p.layout_no_wrap(name.into(), font("Mono", 12.5), pal().text);
+        let g = ui::labels::unwrapped(&p, name, font("Mono", 12.5), pal().text);
         let w = g.size().x.min(width * 0.6);
         let link = area(x, base - 20., w, 21.);
         clip_label(ui, link, name, "Mono", 12.5, pal().text);
@@ -195,7 +195,6 @@ pub fn hero(ui: &mut Ui, v: &mut View<'_>, h: Hero<'_>) {
 }
 
 pub fn actions(ui: &mut Ui, v: &mut View<'_>, ids: &Ids, more: bool, hint: Option<&str>) -> Ids {
-    let ctx = v.context();
     let (_, r) = ui.allocate_space(vec2(ui.available_width(), 56.));
     if let Some(hint) = hint {
         let w = if r.width() < 670. { 150. } else { 220. };
@@ -203,7 +202,7 @@ pub fn actions(ui: &mut Ui, v: &mut View<'_>, ids: &Ids, more: bool, hint: Optio
     }
     let ids = library::filtered(ui, v, ids);
     let filtered = !v.views.filter.trim().is_empty();
-    let playing = !filtered && library::is_now(v, &ctx) && v.st.playing;
+    let playing = !filtered && v.st.playing && library::page_is_now(v, &v.views.history.current);
     if ui::play_big(
         ui,
         Rect::from_min_size(r.min, Vec2::splat(56.)),
@@ -212,7 +211,7 @@ pub fn actions(ui: &mut Ui, v: &mut View<'_>, ids: &Ids, more: bool, hint: Optio
     )
     .clicked()
     {
-        library::play(v, &ids, ctx.clone(), false, filtered);
+        library::play(v, &ids, v.context(), false, filtered);
     }
     if ui::icon_btn(
         ui,
@@ -224,7 +223,7 @@ pub fn actions(ui: &mut Ui, v: &mut View<'_>, ids: &Ids, more: bool, hint: Optio
     )
     .clicked()
     {
-        library::play(v, &ids, ctx.clone(), true, filtered);
+        library::play(v, &ids, v.context(), true, filtered);
     }
     if more {
         let resp = ui::icon_btn(
@@ -236,16 +235,28 @@ pub fn actions(ui: &mut Ui, v: &mut View<'_>, ids: &Ids, more: bool, hint: Optio
             v.tint,
         );
         if resp.clicked() {
-            crate::ui::menus::ctx_menu(ctx, resp.rect.left_bottom(), filtered.then(|| ids.clone()));
+            crate::ui::menus::ctx_menu(
+                v.context(),
+                resp.rect.left_bottom(),
+                filtered.then(|| ids.clone()),
+            );
         }
     }
     ui.add_space(12.);
     ids
 }
-pub fn group_ids(ui: &Ui, v: &View<'_>) -> Ids {
-    let key = Id::unique((v.views.history.current.path(), v.s.generation));
+/// The catalog fixes the order of detail cards and the tracks inside a
+/// group. Sorting the Albums view only changes its display order.
+pub fn group(
+    ui: &Ui,
+    v: &View<'_>,
+    position: impl FnOnce(&Route) -> Option<usize>,
+) -> Option<(usize, Ids)> {
+    let route = &v.views.history.current;
+    let key = Id::unique((route, v.s.models.catalog_revision));
     library::cached(ui, "library detail tracks", key, || {
-        v.s.models.context_ids(&v.context())
+        let row = position(route)?;
+        Some((row, v.s.models.context_ids(&v.context())))
     })
     .as_ref()
     .clone()

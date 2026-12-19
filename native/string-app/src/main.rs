@@ -328,16 +328,34 @@ fn configure_heap() {
         fn mi_version() -> c_int;
         fn mi_option_set_default(option: c_int, value: c_long);
     }
-    // mimalloc v3/include/mimalloc.h, mi_option_page_commit_on_demand.
+    // mimalloc v3/include/mimalloc.h, mi_option_page_commit_on_demand
+    // and mi_option_arena_max_object_size (in KiB).
     const PAGE_COMMIT_ON_DEMAND: c_int = 40;
+    const ARENA_MAX_OBJECT_SIZE: c_int = 45;
     // SAFETY: the global allocator links these C functions. Only pass the
     // version-specific enum value to its matching release before workers start.
     unsafe {
         if mi_version() == 30302 {
             mi_option_set_default(PAGE_COMMIT_ON_DEMAND, 1);
+            // Keep the allocator's 4 MiB pages out of the pool used by
+            // temporary cover and library buffers. Reusing an already
+            // committed region for a few long-lived objects can otherwise
+            // pin the whole region after the burst ends.
+            mi_option_set_default(ARENA_MAX_OBJECT_SIZE, 3968);
         }
     }
 }
+/// Flush only unused mimalloc pages at the end of a burst. Never touch
+/// live allocations, the OS working set, or the audio callbacks.
+pub(crate) fn release_idle_pages() {
+    unsafe extern "C" {
+        fn mi_collect(force: bool);
+    }
+    // SAFETY: exported by the linked global allocator. Collect the calling
+    // thread's free lists, with no borrowed blocks passed to the allocator.
+    unsafe { mi_collect(true) }
+}
+
 fn main() {
     configure_heap();
     match run() {

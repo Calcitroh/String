@@ -9,7 +9,7 @@ fn cue_to(v: &mut View<'_>, title: &str, at: f64, play: bool) {
     let ids = v.s.models.songs.clone();
     if let Some(i) = ids
         .iter()
-        .position(|id| v.s.models.by_id[id].title == title)
+        .position(|id| v.s.models.by_id[id].title.as_ref() == title)
     {
         v.s.state.queue.play_ids(
             &ids,
@@ -26,7 +26,7 @@ fn shift(v: &mut View<'_>, title: &str, seconds: f64) {
         v.s.models
             .by_id
             .values()
-            .find(|s| s.title == title)
+            .find(|s| s.title.as_ref() == title)
             .map(|s| s.id.clone());
     if let Some(id) = id {
         timing::set(v.s, &id, seconds);
