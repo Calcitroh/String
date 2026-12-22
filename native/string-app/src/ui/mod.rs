@@ -304,6 +304,11 @@ pub fn tint(ctx: &Context) -> Tint {
 pub fn set_tint(ctx: &Context, t: Tint) {
     ctx.data_mut(|d| d.insert_temp(Id::unique("string tint"), t));
 }
+/// Half a screen pixel, in points. A picture cut round fades out this far either side of its edge, as egui softens the
+/// circles it draws itself; a bare mesh would end in steps.
+pub fn half_pixel(ctx: &Context) -> f32 {
+    0.5 / ctx.pixels_per_point()
+}
 /// A soft glow around `r` (CSS `box-shadow: 0 0 <blur> <color>`), drawn by egui's own feathered shadow, so it costs a
 /// handful of triangles.
 pub fn glow(p: &Painter, r: Rect, radius: f32, blur: f32, color: Color32) {

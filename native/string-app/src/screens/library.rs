@@ -7,7 +7,7 @@ use crate::{
     ui,
     view::View,
 };
-use egui::{Align, Align2, Color32, Id, Rect, Ui, vec2};
+use egui::{Align2, Color32, Id, Rect, Ui, vec2};
 use serde_json::{Value, json};
 use string_core::queue::SongId;
 use std::{
@@ -42,8 +42,18 @@ pub fn duration(s: f64) -> String {
         format!("{s} sec")
     }
 }
-/// A page title in letter-spaced HUD capitals with the web version's soft halo, and its detail beside it.
+/// The row a page's title shares with its buttons.
+pub const TITLE_ROW: f32 = 30.;
+/// A page title in letter-spaced HUD capitals with the web version's soft halo, and its detail beside it. The room above
+/// puts it level with the buttons of a `TITLE_ROW`, on every page, with buttons or without.
 pub fn heading(ui: &mut Ui, title: &str, detail: &str) {
+    let above = egui::Margin {
+        top: 5,
+        ..Default::default()
+    };
+    egui::Frame::new().inner_margin(above).show(ui, |ui| title_line(ui, title, detail));
+}
+fn title_line(ui: &mut Ui, title: &str, detail: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 14.;
         let (at, galley, _) = egui::Label::new(
@@ -563,15 +573,49 @@ pub fn clip_label(ui: &Ui, r: Rect, text: &str, face: &str, size: f32, color: Co
         Align2::LEFT_CENTER,
     );
 }
-pub fn title_bar(ui: &mut Ui, height: f32, title: &str, meta: &str, controls: f32) -> Rect {
-    let (_, r) = ui.allocate_space(vec2(ui.available_width(), height));
+pub fn title_bar(ui: &mut Ui, title: &str, meta: &str, controls: f32) -> Rect {
+    let (_, r) = ui.allocate_space(vec2(ui.available_width(), TITLE_ROW));
     let mut left = ui::child(
         ui,
         r.with_max_x((r.right() - controls - 8.).max(r.left())),
         "page title",
     );
-    left.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-        heading(ui, title, meta)
-    });
+    heading(&mut left, title, meta);
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_page_title_sits_at_the_same_height() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let middle = |draw: &dyn Fn(&mut Ui)| {
+            let output = ctx.run_ui(Default::default(), |ui| draw(ui));
+            let y = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == "TITLE" => {
+                    Some(t.pos.y + t.galley.size().y / 2.)
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            y.expect("the title")
+        };
+        let plain = middle(&|ui| heading(ui, "Title", "Detail"));
+        let with_controls = middle(&|ui| {
+            title_bar(ui, "Title", "Detail", 100.);
+        });
+        let with_tabs = middle(&|ui| {
+            ui.horizontal(|ui| {
+                heading(ui, "Title", "Detail");
+                ui.allocate_space(vec2(100., TITLE_ROW));
+            });
+        });
+        let panels = middle(&|ui| crate::ui::panel::page_title(ui, "Title", "Detail", |_| {}));
+        assert!((plain - with_controls).abs() <= 1., "{plain} and {with_controls}");
+        assert!((plain - with_tabs).abs() <= 1., "{plain} and {with_tabs}");
+        assert!((plain - panels).abs() <= 1., "{plain} and {panels}");
+    }
 }

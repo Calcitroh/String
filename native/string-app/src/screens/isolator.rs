@@ -619,24 +619,30 @@ fn box_at(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
 fn btn(ui: &mut Ui, r: Rect, label: &str, on: bool, hint: &str) -> bool {
+    // Switched on is a step up in grey, not a white block.
+    let look = if on {
+        [(46, 64), (151, 206), (240, 255)]
+    } else {
+        [(13, 35), (47, 115), (217, 217)]
+    };
+    plate(ui, r, label, look, hint)
+}
+/// The page's one main button (Split song, Choose song): dark, with a lit edge.
+fn main_btn(ui: &mut Ui, r: Rect, label: &str, hint: &str) -> bool {
+    plate(ui, r, label, [(20, 40), (172, 252), (240, 255)], hint)
+}
+/// A button whose fill, edge and words are each a grey at rest and one under the pointer.
+fn plate(ui: &mut Ui, r: Rect, label: &str, look: [(u8, u8); 3], hint: &str) -> bool {
     let response = widgets::hit(ui, r, ("iso", label, r.center().x.round() as i32), label)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(hint);
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), 0.12);
+    let [fill, edge, ink] =
+        look.map(|(rest, lit)| gray(rest + (hover * f32::from(lit - rest)) as u8));
     let p = ui.painter();
-    p.rect(
-        r,
-        2.,
-        gray(if on {
-            233 + (hover * 22.) as u8
-        } else {
-            13 + (hover * 22.) as u8
-        }),
-        Stroke::new(1., gray(if on { 252 } else { 47 + (hover * 68.) as u8 })),
-        StrokeKind::Inside,
-    );
+    p.rect(r, 2., fill, Stroke::new(1., edge), StrokeKind::Inside);
     widgets::spaced(
         p,
         r.shrink(1.),
@@ -644,7 +650,7 @@ fn btn(ui: &mut Ui, r: Rect, label: &str, on: bool, hint: &str) -> bool {
         "HUD",
         if r.width() < 37. { 9. } else { 10. },
         0.4,
-        gray(if on { 8 } else { 217 }),
+        ink,
         Align2::CENTER_CENTER,
     );
     response.clicked()
@@ -782,11 +788,10 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             let mut start = false;
             let mut title_end = right;
             if song.is_none() && !busy {
-                choose = btn(
+                choose = main_btn(
                     ui,
                     box_at(right - 118., y + 3., 118., 30.),
                     "CHOOSE SONG",
-                    true,
                     "Open Songs",
                 );
                 title_end -= 128.;
@@ -881,11 +886,10 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                     title_end-=12.;
                 }
             } else if !preview {
-                start = btn(
+                start = main_btn(
                     ui,
                     box_at(right - 120., y + 3., 120., 30.),
                     "SPLIT SONG",
-                    true,
                     "Separate six parts on this PC. Original file stays intact.",
                 );
                 title_end -= 132.;

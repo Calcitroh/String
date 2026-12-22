@@ -108,13 +108,13 @@ struct Cols {
     more: Rangef,
 }
 fn cols(left: f32, w: f32) -> Cols {
-    let mut x = left + 10.;
-    let mut take = |width: f32| {
-        let r = Rangef::new(x, x + width);
-        x += width + 12.;
-        r
-    };
     if w < 640. {
+        let mut x = left + 10.;
+        let mut take = |width: f32| {
+            let r = Rangef::new(x, x + width);
+            x += width + 12.;
+            r
+        };
         let title = (w - 20. - 36. - 40. - 56. - 32. - 48.).max(140.);
         return Cols {
             num: take(36.),
@@ -126,48 +126,35 @@ fn cols(left: f32, w: f32) -> Cols {
             more: take(32.),
         };
     }
-    let fr = (w - 20. - 184. - 72.).max(0.) / 8.;
+    // The same places as every other list of songs.
+    let [album, date, like] = ui::songs::columns_at(w);
+    let at = |from: f32, to: f32| Rangef::new(left + from, left + to);
     Cols {
-        num: take(44.),
-        title: take((fr * 4.).max(180.)),
-        album: Some(take((fr * 2.6).max(120.))),
-        extra: Some(take((fr * 1.4).max(90.))),
-        like: take(40.),
-        dur: take(64.),
-        more: take(36.),
+        num: at(10., 54.),
+        title: at(66., album - 8.),
+        album: Some(at(album, date - 6.)),
+        extra: Some(at(date, like - 6.)),
+        like: at(like, like + 30.),
+        dur: at(w - 104., w - 58.),
+        more: at(w - 46., w - 10.),
     }
 }
+/// The column names, as over every other list of songs.
 fn header(p: &Painter, r: Rect, c: &Cols) {
     let y = r.top() + 18.;
     let word = |x: f32, anchor: Align2, text: &str| {
-        caps(p, pos2(x, y), anchor, text, "HUD", 10., 0.16, pal().faint);
+        p.text(pos2(x, y), anchor, text, font("Mono", 10.), pal().muted);
     };
-    word(c.num.center(), Align2::CENTER_CENTER, "#");
-    word(c.title.min, Align2::LEFT_CENTER, "Title");
+    word(c.num.center() - 4., Align2::LEFT_CENTER, "#");
+    word(c.title.min, Align2::LEFT_CENTER, "TITLE");
     if let Some(a) = c.album {
-        word(a.min, Align2::LEFT_CENTER, "Album");
+        word(a.min, Align2::LEFT_CENTER, "ALBUM");
     }
     if let Some(e) = c.extra {
-        word(e.min, Align2::LEFT_CENTER, "Added");
+        word(e.min, Align2::LEFT_CENTER, "ADDED");
     }
-    word(c.dur.max, Align2::RIGHT_CENTER, "Time");
+    word(c.dur.max, Align2::RIGHT_CENTER, "TIME");
     p.hline(r.x_range(), r.top() + 36., (1., pal().hair2));
-}
-/// A filled heart: the outline drawn again and again, smaller each time.
-fn heart(p: &Painter, r: Rect, color: Color32) {
-    let mut size = 16.;
-    while size > 2. {
-        glyph::draw(
-            p,
-            Rect::from_center_size(
-                r.center() + vec2(0., (16. - size) * 0.04),
-                Vec2::splat(size),
-            ),
-            "heart",
-            color,
-        );
-        size -= 1.6;
-    }
 }
 /// Text that acts as a link: brighter and underlined under the pointer. True when clicked.
 fn link(
@@ -360,8 +347,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         let room = (hero.right() - x).max(40.);
         let meta_y = art.bottom() - 4. - 9.4;
         let mut size = (ctx.content_rect().width() * 0.05).clamp(28., 64.);
-        let fits =
-            |size: f32| ui::labels::unwrapped(&p, &name, font("Strong", size), Color32::WHITE);
+        // An album's title: the same weight, its letters as close.
+        let fits = |size: f32| ui::labels::unwrapped_spaced(&p, &name, font("Bold", size), -size * 0.02, Color32::WHITE);
         let mut title = fits(size);
         if title.size().x > room {
             size = (size * room / title.size().x).max(28.);
@@ -483,7 +470,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                     .id(id)
                     .font(font("UI", 12.5))
                     .hint_text("Filter playlist")
-                    .frame(egui::Frame::NONE),
+                    .frame(egui::Frame::NONE)
+                    .align(Align2::LEFT_CENTER),
             );
             if edit.changed() {
                 ctx.request_repaint();
@@ -581,7 +569,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                     num.center(),
                     Align2::CENTER_CENTER,
                     text.number(i + 1),
-                    font("Mono", 12.5),
+                    font("Mono", 11.),
                     pal().faint,
                 );
             }
@@ -596,16 +584,16 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
             let room = c.title.max - x;
             ui::label(
                 &p,
-                area(x, r.top() + 8., room, 19.),
+                area(x, r.top() + 6., room, 21.),
                 &song.title,
                 "Strong",
-                13.5,
+                14.,
                 if is_now { hi.ink(1.) } else { pal().text },
             );
-            let sub = area(x, r.top() + 27., room, 17.);
+            let sub = area(x, r.top() + 27., room, 18.);
             if song.artist.is_empty() {
                 ui::label(&p, sub, "Unknown artist", "UI", 12., pal().faint);
-            } else if link(ui, ("artist", i), sub, &song.artist, "UI", 12., pal().faint) {
+            } else if link(ui, ("artist", i), sub, &song.artist, "UI", 12., pal().muted) {
                 act = Some(Act::Go(Route::Artist(song.artist_key.clone())));
             }
             if let Some(a) = c.album
@@ -616,7 +604,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                     area(a.min, r.top(), a.span(), ROW),
                     &song.album,
                     "UI",
-                    12.5,
+                    13.,
                     pal().muted,
                 )
             {
@@ -628,8 +616,8 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                     area(e.min, r.top(), e.span(), ROW),
                     &ui::row_dates::Detail::Playlist(page.added[i]).text(i),
                     "Mono",
-                    11.5,
-                    pal().muted,
+                    11.,
+                    ui::row_dates::ink(pal()),
                 );
             }
             let liked = menus::is_liked(v.s, entry_id);
@@ -654,12 +642,13 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                         StrokeKind::Inside,
                     );
                 }
+                let icon = Rect::from_center_size(b.center(), Vec2::splat(13.));
                 if liked {
-                    heart(&p, b, hi.ink(1.));
+                    crate::screens::cards::lit_heart(&p, icon, hi);
                 } else {
                     glyph::draw(
                         &p,
-                        Rect::from_center_size(b.center(), Vec2::splat(16.)),
+                        icon,
                         "heart",
                         if like.hovered() {
                             pal().text
@@ -682,7 +671,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
                     "–"
                 },
                 font("Mono", 12.),
-                pal().faint,
+                pal().muted,
             );
             if over || selected {
                 let b = Rect::from_center_size(pos2(c.more.center(), cy), Vec2::splat(30.));
@@ -1346,6 +1335,17 @@ mod tests {
                 .insert(&s.models.liked, false, &s.models.catalog)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_playlists_columns_stand_where_the_song_tables_do() {
+        // String's page at the size it opens at: the album, the date, the heart's middle and the end of the times.
+        let c = cols(0., 1092.);
+        assert_eq!(c.title.min, 66.);
+        assert_eq!(c.album.unwrap().min, 482.);
+        assert!((c.extra.unwrap().min - 763.28).abs() < 0.01);
+        assert_eq!(c.like.center(), 953.);
+        assert_eq!(c.dur.max, 1034.);
     }
 
     #[test]

@@ -24,28 +24,39 @@ pub const SHEEN_AXIS: f32 = -0.75;
 /// Where the light comes from, for the lip's highlight: the upper left.
 const LIGHT: f32 = -2.3;
 
-/// The label: the cover cut round, turned `angle` (the same mapping as the sidebar's logo disc).
-pub fn label_mesh(c: Pos2, r: f32, texture: TextureId, angle: f32) -> Mesh {
+/// The label: the cover cut round, turned `angle` (the same mapping as the sidebar's logo disc), its edge fading out
+/// `fade` either side of `r`.
+pub fn label_mesh(c: Pos2, r: f32, texture: TextureId, angle: f32, fade: f32) -> Mesh {
     static EDGE: std::sync::LazyLock<[Vec2; SEGMENTS]> = std::sync::LazyLock::new(|| {
         std::array::from_fn(|i| Vec2::angled(TAU * i as f32 / SEGMENTS as f32))
     });
     let rot = Rot2::from_angle(-angle);
     let mid = pos2(0.5, 0.5);
     let mut mesh = Mesh::with_texture(texture);
-    mesh.reserve_vertices(SEGMENTS + 1);
-    mesh.reserve_triangles(SEGMENTS);
+    mesh.reserve_vertices(2 * SEGMENTS + 1);
+    mesh.reserve_triangles(3 * SEGMENTS);
     mesh.vertices.push(Vertex {
         pos: c,
         uv: mid,
         color: Color32::WHITE,
     });
+    let fade = fade.min(r);
     for (i, &v) in EDGE.iter().enumerate() {
         mesh.vertices.push(Vertex {
-            pos: c + v * r,
-            uv: mid + rot * v * 0.5,
+            pos: c + v * (r - fade),
+            uv: mid + rot * v * (0.5 - 0.5 * fade / r),
             color: Color32::WHITE,
         });
-        mesh.add_triangle(0, 1 + i as u32, 1 + ((i + 1) % SEGMENTS) as u32);
+        mesh.vertices.push(Vertex {
+            pos: c + v * (r + fade),
+            uv: mid + rot * v * 0.5,
+            color: Color32::TRANSPARENT,
+        });
+        let a = 1 + 2 * i as u32;
+        let b = 1 + 2 * ((i + 1) % SEGMENTS) as u32;
+        mesh.add_triangle(0, a, b);
+        mesh.add_triangle(a, a + 1, b);
+        mesh.add_triangle(b, a + 1, b + 1);
     }
     mesh
 }
@@ -256,7 +267,8 @@ fn vinyl(p: &Painter, c: Pos2, r: f32, disc: TextureId, angle: f32, label: f32, 
 fn label(p: &Painter, c: Pos2, lr: f32, texture: Option<TextureId>, angle: f32) {
     match texture {
         Some(t) => {
-            p.add(Shape::mesh(label_mesh(c, lr, t, angle)));
+            let fade = super::half_pixel(p.ctx());
+            p.add(Shape::mesh(label_mesh(c, lr, t, angle, fade)));
         }
         None => {
             p.circle_filled(c, lr, pal().panel2);
@@ -440,6 +452,19 @@ mod tests {
     }
 
     #[test]
+    fn the_label_fades_out_over_its_last_pixel() {
+        let c = pos2(100., 100.);
+        let mesh = label_mesh(c, 50., egui::TextureId::Managed(7), 0.3, 0.5);
+        let far = |v: &Vertex| (v.pos - c).length();
+        let edge = mesh.vertices.iter().map(far).fold(0., f32::max);
+        assert!((edge - 50.5).abs() < 0.01, "half a pixel past the label, not {edge}");
+        for v in &mesh.vertices {
+            let clear = far(v) > 50.;
+            assert_eq!(v.color.a(), if clear { 0 } else { 255 }, "at {}", far(v));
+        }
+    }
+
+    #[test]
     fn label_turns_with_the_angle() {
         let c = pos2(100., 100.);
         let r = 50.;
@@ -457,13 +482,13 @@ mod tests {
                 .unwrap()
                 .pos
         };
-        let still = label_mesh(c, r, tex, 0.);
+        let still = label_mesh(c, r, tex, 0., 0.5);
         let p = top(&still);
         assert!(
             (p - pos2(100., 50.)).length() < 1.5,
             "upright: the top of the picture is at the top, {p:?}"
         );
-        let turned = label_mesh(c, r, tex, std::f32::consts::FRAC_PI_2);
+        let turned = label_mesh(c, r, tex, std::f32::consts::FRAC_PI_2, 0.5);
         let p = top(&turned);
         assert!(
             (p - pos2(150., 100.)).length() < 1.5,

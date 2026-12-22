@@ -26,6 +26,11 @@ thread_local! {
     static LABELS: RefCell<Option<Labels>> = const { RefCell::new(None) };
 }
 
+/// The colour of a row's date: read on a chosen row too, which is lighter than the page.
+pub(crate) fn ink(pal: &crate::theme::themes::Palette) -> egui::Color32 {
+    pal.muted
+}
+
 impl Detail {
     pub fn text(self, row: usize) -> Arc<str> {
         self.at(row, Utc::now())

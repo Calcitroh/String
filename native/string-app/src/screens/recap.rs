@@ -767,7 +767,7 @@ fn hours(ui: &Ui, p: &Painter, v: &mut View<'_>, s: &Stage, r: &Recap, first_wee
         q.rect_filled(
             s.rect(604., y - 2.5, wbar, 5.),
             0,
-            if lit { pal().text } else { pal().faint },
+            if lit { pal().text } else { pal().dim },
         );
         text(
             &q,

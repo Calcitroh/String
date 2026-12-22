@@ -30,7 +30,10 @@ pub struct Palette {
     pub text: Color32,
     pub secondary: Color32,
     pub muted: Color32,
+    /// The quietest text a person still has to read: at least 4.5:1 on String's own surfaces.
     pub faint: Color32,
+    /// Behind the text: a lyric already sung, an arrow with nowhere to go, an unlit bar.
+    pub dim: Color32,
 }
 /// How the sidebar or the player bar is filled.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -114,7 +117,8 @@ pub static STRING: Theme = Theme {
         text: rgb(233, 233, 236),
         secondary: rgb(201, 201, 207),
         muted: rgb(142, 142, 150),
-        faint: rgb(90, 90, 98),
+        faint: rgb(122, 122, 131),
+        dim: rgb(90, 90, 98),
     },
     tint: None,
     side: Fill::Own,
@@ -162,6 +166,7 @@ pub static FOREST: Theme = Theme {
         secondary: rgb(201, 201, 207),
         muted: rgb(160, 160, 168),
         faint: rgb(130, 130, 138),
+        dim: rgb(130, 130, 138),
     },
     tint: Some([91, 170, 231]),
     side: Fill::Stops(&[
@@ -284,7 +289,8 @@ mod tests {
         assert_eq!(p.text, Color32::from_rgb(233, 233, 236));
         assert_eq!(p.secondary, Color32::from_rgb(201, 201, 207));
         assert_eq!(p.muted, Color32::from_rgb(142, 142, 150));
-        assert_eq!(p.faint, Color32::from_rgb(90, 90, 98));
+        assert_eq!(p.faint, Color32::from_rgb(122, 122, 131));
+        assert_eq!(p.dim, Color32::from_rgb(90, 90, 98));
     }
 
     #[test]
@@ -343,6 +349,35 @@ mod tests {
         };
         let (x, y) = (lum(a), lum(b));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn string_small_text_stays_readable() {
+        let p = STRING.pal;
+        for under in [p.bg, p.deep, p.bg2, p.panel] {
+            let (faint, muted) = (contrast(p.faint, under), contrast(p.muted, under));
+            assert!(faint >= 4.5, "faint on {under:?} is {faint}");
+            assert!(muted > faint + 1., "muted still stands above faint on {under:?}");
+        }
+    }
+
+    #[test]
+    fn a_rows_date_stays_readable_when_the_row_is_chosen() {
+        use crate::theme::Tint;
+        for (theme, tint) in [
+            (&STRING, Tint::Mono),
+            (&STRING, Tint::Arc),
+            (&STRING, Tint::Ember),
+            (&FOREST, Tint::Theme(FOREST.tint.unwrap())),
+        ] {
+            let ink = crate::ui::row_dates::ink(&theme.pal);
+            // A chosen row in Songs, the lightest a row gets.
+            let chosen = theme.pal.bg.blend(tint.ink(0.105));
+            for under in [theme.pal.bg, chosen] {
+                let seen = contrast(ink, under);
+                assert!(seen >= 4.5, "{} {tint:?}: a date on {under:?} is {seen}", theme.id);
+            }
+        }
     }
 
     #[test]

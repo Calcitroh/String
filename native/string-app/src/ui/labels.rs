@@ -97,6 +97,11 @@ pub(crate) fn unwrapped(p: &Painter, text: &str, font: FontId, color: Color32) -
     line(p, text, None, font, 0., color)
 }
 
+/// The whole line, with `spacing` px between its letters.
+pub(crate) fn unwrapped_spaced(p: &Painter, text: &str, font: FontId, spacing: f32, color: Color32) -> Arc<Galley> {
+    line(p, text, None, font, spacing, color)
+}
+
 /// Same positioning as Painter::text, with the one-line layout above.
 pub(crate) fn anchored(
     p: &Painter,
@@ -137,9 +142,6 @@ fn line(
     color: Color32,
 ) -> Arc<Galley> {
     let make = |font| {
-        let Some(width) = width else {
-            return p.layout_no_wrap(text.to_owned(), font, color);
-        };
         let mut job = egui::text::LayoutJob::single_section(
             text.into(),
             egui::TextFormat {
@@ -149,12 +151,14 @@ fn line(
                 ..Default::default()
             },
         );
-        job.wrap = egui::text::TextWrapping {
-            max_width: width,
-            max_rows: 1,
-            break_anywhere: true,
-            overflow_character: Some('…'),
-        };
+        if let Some(width) = width {
+            job.wrap = egui::text::TextWrapping {
+                max_width: width,
+                max_rows: 1,
+                break_anywhere: true,
+                overflow_character: Some('…'),
+            };
+        }
         p.layout_job(job)
     };
     LINES.with(|lines| {
@@ -320,6 +324,29 @@ mod tests {
         measure("Two\nlines", 14., false);
         ctx.set_pixels_per_point(1.5);
         assert_eq!(measure(text, 14., false).pixels_per_point, 1.5);
+    }
+
+    #[test]
+    fn whole_spaced_lines_are_reused_until_their_spacing_changes() {
+        let ctx = Context::default();
+        let title = |spacing: f32| {
+            let (mut line, mut slots) = (None, 0);
+            let output = ctx.run_ui(Default::default(), |ui| {
+                let _pass = begin(&ctx);
+                let (p, ink) = (ui.painter(), Color32::WHITE);
+                layout(p, "Playlist", 150., FontId::proportional(18.), 0., ink);
+                line = Some(unwrapped_spaced(p, "Night drive", FontId::proportional(48.), spacing, ink));
+                slots = LINES.with_borrow(|s| s.used);
+            });
+            output.drop_without_applying_deltas();
+            (line.unwrap(), slots)
+        };
+        let (close, slots) = title(-0.96);
+        assert_eq!(slots, 2, "the title takes a slot of its own");
+        assert!(Arc::ptr_eq(&close, &title(-0.96).0));
+        let plain = title(0.).0;
+        assert!(close.size().x < plain.size().x, "{} against {}", close.size().x, plain.size().x);
+        assert_eq!(close.rows.len(), 1);
     }
 
     #[test]

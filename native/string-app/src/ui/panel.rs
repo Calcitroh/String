@@ -23,6 +23,21 @@ pub fn line(ui: &Ui, text: &str, face: &str, size: f32, spacing: f32) -> Arc<egu
     job.sections[0].format.extra_letter_spacing = size * spacing;
     ui.painter().layout_job(job)
 }
+/// `line`, going on to more lines `height` apart where it runs out of `room`.
+fn wrapped(
+    ui: &Ui,
+    text: &str,
+    face: &str,
+    size: f32,
+    spacing: f32,
+    room: f32,
+    height: f32,
+) -> Arc<egui::Galley> {
+    let mut job = LayoutJob::simple(text.into(), font(face, size), Color32::PLACEHOLDER, room);
+    job.sections[0].format.extra_letter_spacing = size * spacing;
+    job.sections[0].format.line_height = Some(height);
+    ui.painter().layout_job(job)
+}
 fn caps(ui: &Ui, text: &str, size: f32, spacing: f32) -> Arc<egui::Galley> {
     line(ui, &text.to_uppercase(), "HUD", size, spacing)
 }
@@ -39,6 +54,8 @@ pub fn page_title(ui: &mut Ui, title: &str, sub: &str, actions: impl FnOnce(&mut
         let s = line(ui, &sub.to_uppercase(), "Mono", 11., 0.08);
         let (r, _) =
             ui.allocate_exact_size(vec2(t.size().x + 10. + s.size().x, 26.), Sense::hover());
+        // capitals sit high in their line: this puts them level with the buttons, where `library::heading` has them
+        let r = r.translate(vec2(0., 3.));
         let p = ui.painter();
         p.galley(
             pos2(r.left(), r.center().y - t.size().y * 0.5),
@@ -60,6 +77,25 @@ pub enum Kind {
     Primary,
     Ghost,
     Danger,
+}
+/// The main button's plate: dark, two corners cut `cut` deep, with a lit edge that brightens with `light` (0 to 1, the
+/// pointer over it). It leads by its edge, so no solid block glares out of a dark page. Returns the ink for its words.
+pub fn main_plate(p: &egui::Painter, r: Rect, cut: f32, tint: Tint, light: f32, fade: f32) -> Color32 {
+    // the line runs along the middle of its pixels, inside the plate
+    let r = r.shrink(0.5);
+    p.add(Shape::convex_polygon(
+        vec![
+            pos2(r.left() + cut, r.top()),
+            r.right_top(),
+            pos2(r.right(), r.bottom() - cut),
+            pos2(r.right() - cut, r.bottom()),
+            r.left_bottom(),
+            pos2(r.left(), r.top() + cut),
+        ],
+        tint.ink(0.07 + 0.1 * light).gamma_multiply(fade),
+        Stroke::new(1., tint.ink(0.7 + 0.3 * light).gamma_multiply(fade)),
+    ));
+    pal().text.lerp_to_gamma(Color32::WHITE, light).gamma_multiply(fade)
 }
 /// A HUD button: `Btn::new("Rescan", tint).icon("reload").sm().show(ui)`.
 pub struct Btn<'a> {
@@ -130,9 +166,10 @@ impl<'a> Btn<'a> {
         let colors = |active| match (self.kind, active) {
             (Kind::Plain, false) => (white(0.03), pal().hair3, pal().secondary),
             (Kind::Plain, true) => (t.ink(0.08), t.ink(0.6), pal().text),
-            (Kind::Primary, false) => (t.ink(1.), Color32::TRANSPARENT, INK),
-            (Kind::Primary, true) => (Color32::WHITE, Color32::TRANSPARENT, INK),
-            (Kind::Ghost, false) => (Color32::TRANSPARENT, Color32::TRANSPARENT, pal().muted),
+            // drawn by `main_plate`
+            (Kind::Primary, _) | (Kind::Ghost, false) => {
+                (Color32::TRANSPARENT, Color32::TRANSPARENT, pal().muted)
+            }
             (Kind::Ghost, true) => (white(0.04), pal().hair2, pal().text),
             (Kind::Danger, false) => (Color32::TRANSPARENT, white(0.5), pal().text),
             (Kind::Danger, true) => (Color32::WHITE, Color32::WHITE, INK),
@@ -147,19 +184,7 @@ impl<'a> Btn<'a> {
         ink = ink.gamma_multiply(fade);
         let p = ui.painter();
         if self.kind == Kind::Primary {
-            let c = if self.small { 5. } else { 8. };
-            p.add(Shape::convex_polygon(
-                vec![
-                    pos2(r.left() + c, r.top()),
-                    r.right_top(),
-                    pos2(r.right(), r.bottom() - c),
-                    pos2(r.right() - c, r.bottom()),
-                    r.left_bottom(),
-                    pos2(r.left(), r.top() + c),
-                ],
-                fill,
-                Stroke::NONE,
-            ));
+            ink = main_plate(p, r, if self.small { 5. } else { 8. }, t, light, fade);
         } else {
             p.rect_filled(r, 0, fill);
             if self.kind == Kind::Danger && !hot {
@@ -273,7 +298,9 @@ pub fn panel_h(ui: &mut Ui, label: &str, note: &str, tint: Tint) {
     let p = ui
         .painter()
         .with_clip_rect(r.expand2(vec2(0., 8.)).intersect(ui.clip_rect()));
-    let y = r.center().y;
+    // The heading stays level with its neighbours' when its note goes on to a second line.
+    let row = (note.size().y / note.rows.len().max(1) as f32).max(10.5);
+    let y = r.top() + row * 0.5;
     let from = r.left() + name.size().x + 10.;
     let to = if note.size().x > 0. {
         (r.right() - note.size().x - 10.).max(from)
@@ -297,7 +324,7 @@ pub fn panel_h(ui: &mut Ui, label: &str, note: &str, tint: Tint) {
             true,
         );
     }
-    p.galley(pos2(r.right(), y - note.size().y * 0.5), note, pal().faint);
+    p.galley(pos2(r.right(), r.top()), note, pal().faint);
     ui.add_space(16.);
 }
 
@@ -314,6 +341,102 @@ fn music_folders_note_fits_the_narrowest_settings_column() {
     assert!(output.shapes.iter().any(|shape| matches!(
         &shape.shape, Shape::Text(t) if t.galley.text() == note && t.galley.rows.len() == 1
     )));
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn long_settings_labels_wrap_inside_a_narrow_panel() {
+    let ctx = Context::default();
+    crate::theme::install(&ctx);
+    let mut place = Rect::NOTHING;
+    let output = ctx.run_ui(Default::default(), |ui| {
+        // A 320 px panel has two 22 px margins and two 1 px borders.
+        ui.set_width(274.);
+        lbl(ui, "Discogs personal token (optional, deepest sub-styles)");
+        switch(
+            ui,
+            "Curated genres from MusicBrainz (no key needed)",
+            &mut false,
+            Tint::Mono,
+        );
+        place = ui.min_rect();
+    });
+    assert!(place.width() <= 274., "the panel grew to {}", place.width());
+    let texts: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 2);
+    for (text, r) in texts {
+        // The switch itself takes the last 44 px of its row.
+        let end = if text.starts_with("Curated") { 274. - 44. } else { 274. };
+        assert!(r.right() <= place.left() + end, "{text} ends at {}", r.right());
+        assert!(place.y_range().contains(r.bottom()), "{text} hangs out below");
+    }
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn a_panels_heading_stays_level_when_its_note_wraps() {
+    let ctx = Context::default();
+    crate::theme::install(&ctx);
+    let heading = |note: &str| {
+        let output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(274.);
+            panel_h(ui, "Genres & Sound", note, Tint::Mono);
+        });
+        let y = output.shapes.iter().find_map(|shape| match &shape.shape {
+            Shape::Text(t) if t.galley.text() == "GENRES & SOUND" => Some(t.pos.y),
+            _ => None,
+        });
+        output.drop_without_applying_deltas();
+        y.expect("the heading")
+    };
+    let long = "Genres on Home and playlist suggestions";
+    assert_eq!(heading(long), heading("short"));
+}
+
+#[test]
+fn short_settings_labels_keep_their_height() {
+    let ctx = Context::default();
+    crate::theme::install(&ctx);
+    let mut heights = [0.; 2];
+    ctx.run_ui(Default::default(), |ui| {
+        ui.set_width(274.);
+        let top = ui.cursor().top();
+        switch(ui, "Autoplay when a list ends", &mut false, Tint::Mono);
+        let middle = ui.cursor().top();
+        lbl(ui, "Application ID");
+        heights = [middle - top, ui.cursor().top() - middle].map(|h| h - ui.spacing().item_spacing.y);
+    })
+    .drop_without_applying_deltas();
+    assert_eq!(heights, [38., 12.]);
+}
+
+#[test]
+fn the_main_button_is_dark_with_a_lit_edge() {
+    let ctx = Context::default();
+    crate::theme::install(&ctx);
+    let output = ctx.run_ui(Default::default(), |ui| {
+        Btn::new("Add folder", Tint::Mono).kind(Kind::Primary).show(ui);
+    });
+    let button = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            Shape::Path(p) if p.closed => Some(p),
+            _ => None,
+        })
+        .expect("the button's cut-corner shape");
+    assert!(button.fill.r() < 48, "a dark fill, not {:?}", button.fill);
+    let egui::epaint::ColorMode::Solid(edge) = button.stroke.color else {
+        panic!("a plain edge");
+    };
+    assert!(button.stroke.width > 0. && edge.r() > 128, "a lit edge, not {edge:?}");
     output.drop_without_applying_deltas();
 }
 
@@ -385,7 +508,16 @@ pub fn segment_row<'a>(
 }
 /// A row with a switch. True when the person flipped it.
 pub fn switch(ui: &mut Ui, label: &str, on: &mut bool, tint: Tint) -> bool {
-    let (r, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::click());
+    let w = ui.available_width();
+    // A long name goes on to a second line rather than under the switch.
+    let room = (w - 10. - 44. - 12.).max(60.);
+    let mut name = line(ui, label, "UI", 13.5, 0.);
+    let mut height = 38.;
+    if name.size().x > room {
+        name = wrapped(ui, label, "UI", 13.5, 0., room, 20.);
+        height = name.size().y + 18.;
+    }
+    let (r, mut resp) = ui.allocate_exact_size(vec2(w, height), Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
@@ -397,11 +529,9 @@ pub fn switch(ui: &mut Ui, label: &str, on: &mut bool, tint: Tint) -> bool {
     if light > 0. {
         p.rect_filled(r, 0, white(0.04 * light));
     }
-    p.text(
-        pos2(r.left() + 10., r.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        font("UI", 13.5),
+    p.galley(
+        pos2(r.left() + 10., r.center().y - name.size().y * 0.5),
+        name,
         pal().secondary,
     );
     let b = Rect::from_min_size(pos2(r.right() - 44., r.center().y - 8.), vec2(34., 16.));
@@ -601,10 +731,16 @@ fn any_field(
     );
     response
 }
-/// A small label above a field.
+/// A small label above a field. One too long for its panel goes on to a second line.
 pub fn lbl(ui: &mut Ui, text: &str) {
-    let g = caps(ui, text, 10.5, 0.2);
-    let (r, _) = ui.allocate_exact_size(vec2(g.size().x, 12.), Sense::hover());
+    let room = ui.available_width().max(60.);
+    let mut g = caps(ui, text, 10.5, 0.2);
+    let mut height = 12.;
+    if g.size().x > room {
+        g = wrapped(ui, &text.to_uppercase(), "HUD", 10.5, 0.2, room, 15.);
+        height = g.size().y;
+    }
+    let (r, _) = ui.allocate_exact_size(vec2(g.size().x, height), Sense::hover());
     ui.painter().galley(r.min, g, pal().faint);
 }
 /// A number with its name above and a line below.

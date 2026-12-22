@@ -181,7 +181,7 @@ impl Follow {
                     } else if active.is_some_and(|k| i < k) {
                         Color32::from_gray(96)
                     } else {
-                        theme::pal().faint
+                        theme::pal().dim
                     };
                     if lyrics.synced {
                         let res = ui
@@ -234,7 +234,7 @@ impl Follow {
                         let ink = if sung {
                             theme::pal().secondary
                         } else {
-                            theme::pal().faint
+                            theme::pal().dim
                         };
                         faded(
                             ui.painter(),

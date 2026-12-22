@@ -111,9 +111,12 @@ static SHADOW_INDICES: LazyLock<Vec<u32>> = LazyLock::new(|| {
 });
 
 static DISC_INDICES: LazyLock<Vec<u32>> = LazyLock::new(|| {
-    let mut idx = Vec::with_capacity(POINTS * 3);
+    let mut idx = Vec::with_capacity(POINTS * 9);
     for i in 0..POINTS {
-        idx.extend_from_slice(&[0, 1 + i as u32, 1 + ((i + 1) % POINTS) as u32]);
+        // the sleeve, then the pixel its edge fades over
+        let a = 1 + 2 * i as u32;
+        let b = 1 + 2 * ((i + 1) % POINTS) as u32;
+        idx.extend_from_slice(&[0, a, b, a, a + 1, b, b, a + 1, b + 1]);
     }
     idx
 });
@@ -420,9 +423,10 @@ impl Viz {
 
         let rot = Rot2::from_angle(-self.spin.to_radians());
         let mid = pos2(0.5, 0.5);
+        let fade = crate::ui::half_pixel(p.ctx()).min(r);
         let sleeve = self.sleeve.prepare(
             texture,
-            1 + POINTS,
+            1 + 2 * POINTS,
             &DISC_INDICES,
             p.opacity() == 1.,
             |mesh| {
@@ -433,9 +437,14 @@ impl Viz {
                 });
                 for &v in unit {
                     mesh.vertices.push(Vertex {
-                        pos: c + v * r,
-                        uv: mid + rot * v * 0.5,
+                        pos: c + v * (r - fade),
+                        uv: mid + rot * v * (0.5 - 0.5 * fade / r),
                         color: Color32::WHITE,
+                    });
+                    mesh.vertices.push(Vertex {
+                        pos: c + v * (r + fade),
+                        uv: mid + rot * v * 0.5,
+                        color: Color32::TRANSPARENT,
                     });
                 }
             },

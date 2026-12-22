@@ -113,7 +113,7 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         } else {
             SORT_W + 10. + VIEW_W
         };
-        let r = library::title_bar(ui, 30., "Albums", &detail, controls + 9.);
+        let r = library::title_bar(ui, "Albums", &detail, controls + 9.);
         let mut right = r.right();
         if !shelves_on {
             // The sort bar keeps its place at the right edge.
@@ -159,7 +159,6 @@ pub fn show_shelf(ui: &mut Ui, v: &mut View<'_>) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         let r = library::title_bar(
             ui,
-            30.,
             row.title(),
             &count(cards.as_ref().map_or(0, |c| c.len()), "album"),
             SORT_W + 9.,

@@ -71,7 +71,7 @@ impl Card {
 }
 
 fn circle_image(p: &Painter, r: Rect, texture: egui::TextureId, zoom: f32, color: Color32) {
-    let circle = CircleCover::new(r, texture, zoom, color);
+    let circle = CircleCover::new(r, texture, zoom, color, ui::half_pixel(p.ctx()));
     if p.opacity() < 1.0 {
         // The painter edits the vertex colors in place during a page fade.
         p.add(circle.mesh());
@@ -80,7 +80,7 @@ fn circle_image(p: &Painter, r: Rect, texture: egui::TextureId, zoom: f32, color
     }
 }
 
-// A stationary Artists page otherwise recreates 98 vertices and 288
+// A stationary Artists page otherwise recreates 195 vertices and 864
 // indices for each visible cover on every pass. Store only the geometry,
 // never a texture handle. Exact float bits distinguish even subpixel motion.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -90,6 +90,8 @@ struct CircleCover {
     texture: egui::TextureId,
     zoom: u32,
     color: Color32,
+    /// How far the edge fades to either side of the circle.
+    fade: u32,
 }
 
 #[derive(Default)]
@@ -101,13 +103,14 @@ impl egui::cache::ComputerMut<CircleCover, (CircleCover, Arc<Mesh>)> for CircleB
 }
 
 impl CircleCover {
-    fn new(r: Rect, texture: egui::TextureId, zoom: f32, color: Color32) -> Self {
+    fn new(r: Rect, texture: egui::TextureId, zoom: f32, color: Color32, fade: f32) -> Self {
         Self {
             center: <[f32; 2]>::from(r.center()).map(f32::to_bits),
             width: r.width().to_bits(),
             texture,
             zoom: zoom.to_bits(),
             color,
+            fade: fade.to_bits(),
         }
     }
 
@@ -127,7 +130,8 @@ impl CircleCover {
 
     fn mesh(self) -> Mesh {
         let center = egui::Pos2::from(self.center.map(f32::from_bits));
-        let width = f32::from_bits(self.width);
+        let radius = f32::from_bits(self.width) * 0.5;
+        let fade = f32::from_bits(self.fade).min(radius);
         let zoom = f32::from_bits(self.zoom);
         let color = self.color;
         // Retain the original endpoint at 2π including its floating-point
@@ -136,22 +140,32 @@ impl CircleCover {
             std::array::from_fn(|i| Vec2::angled(i as f32 * std::f32::consts::TAU / 96.))
         });
         let mut mesh = Mesh::with_texture(self.texture);
-        mesh.reserve_vertices(98);
-        mesh.reserve_triangles(96);
+        mesh.reserve_vertices(195);
+        mesh.reserve_triangles(288);
         let uv_center = pos2(0.5, 0.5);
         mesh.vertices.push(egui::epaint::Vertex {
             pos: center,
             uv: uv_center,
             color,
         });
+        let uv_radius = 0.5 / zoom;
+        let inner = 1. - fade / radius;
         for (i, &dir) in DIRECTIONS.iter().enumerate() {
             mesh.vertices.push(egui::epaint::Vertex {
-                pos: center + dir * width * 0.5,
-                uv: uv_center + dir * (0.5 / zoom),
+                pos: center + dir * (radius - fade),
+                uv: uv_center + dir * (uv_radius * inner),
                 color,
             });
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: center + dir * (radius + fade),
+                uv: uv_center + dir * uv_radius,
+                color: Color32::TRANSPARENT,
+            });
             if i > 0 {
-                mesh.add_triangle(0, i as u32, i as u32 + 1);
+                let b = 2 * i as u32 + 1;
+                mesh.add_triangle(0, b - 2, b);
+                mesh.add_triangle(b - 2, b - 1, b);
+                mesh.add_triangle(b, b - 1, b + 1);
             }
         }
         mesh
@@ -164,24 +178,31 @@ pub fn lit_heart(p: &Painter, r: Rect, t: Tint) {
     heart(p, r, t);
 }
 pub fn heart(p: &Painter, r: Rect, t: Tint) {
-    static OUTLINE: LazyLock<[Vec2; 65]> = LazyLock::new(|| {
+    // Each point with its direction from the middle, along which the edge fades.
+    static OUTLINE: LazyLock<[(Vec2, Vec2); 65]> = LazyLock::new(|| {
         std::array::from_fn(|i| {
             let a = i as f32 * std::f32::consts::TAU / 64.;
             let x = 16. * a.sin().powi(3);
             let y = 13. * a.cos() - 5. * (2. * a).cos() - 2. * (3. * a).cos() - (4. * a).cos();
-            vec2(x, -y - 2.)
+            let point = vec2(x, -y - 2.);
+            (point, point.normalized())
         })
     });
     // A triangle fan preserves the notch at the top of the heart.
     let (center, scale, color) = (r.center(), r.width() / 32., t.ink(1.));
+    let fade = ui::half_pixel(p.ctx());
     let mut mesh = Mesh::default();
-    mesh.reserve_vertices(66);
-    mesh.reserve_triangles(64);
+    mesh.reserve_vertices(131);
+    mesh.reserve_triangles(192);
     mesh.colored_vertex(center, color);
-    for (i, &point) in OUTLINE.iter().enumerate() {
-        mesh.colored_vertex(center + point * scale, color);
+    for (i, &(point, out)) in OUTLINE.iter().enumerate() {
+        mesh.colored_vertex(center + point * scale - out * fade, color);
+        mesh.colored_vertex(center + point * scale + out * fade, Color32::TRANSPARENT);
         if i > 0 {
-            mesh.add_triangle(0, i as u32, i as u32 + 1);
+            let b = 2 * i as u32 + 1;
+            mesh.add_triangle(0, b - 2, b);
+            mesh.add_triangle(b - 2, b - 1, b);
+            mesh.add_triangle(b, b - 1, b + 1);
         }
     }
     p.add(mesh);
@@ -732,40 +753,83 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_heart_fades_out_over_its_last_pixel() {
+        let ctx = egui::Context::default();
+        let r = area(20., 20., 13., 13.);
+        let output = ctx.run_ui(Default::default(), |ui| heart(ui.painter(), r, Tint::Mono));
+        let mesh = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Mesh(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("the heart");
+        // Its lowest point is 15 of the outline's 32 units under the middle.
+        let tip = r.center().y + 15. * 13. / 32.;
+        let lowest = |clear: bool| {
+            let ink = mesh.vertices.iter().filter(|v| (v.color.a() == 0) == clear);
+            ink.map(|v| v.pos.y).fold(0., f32::max)
+        };
+        assert!((lowest(false) - (tip - 0.5)).abs() < 0.01, "solid to {}", lowest(false));
+        assert!((lowest(true) - (tip + 0.5)).abs() < 0.01, "clear by {}", lowest(true));
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn round_pictures_fade_out_over_their_last_pixel() {
+        let r = area(20., 20., 128., 128.);
+        let mesh = CircleCover::new(r, egui::TextureId::Managed(3), 1., Color32::WHITE, 0.5).mesh();
+        let far = |v: &egui::epaint::Vertex| (v.pos - r.center()).length();
+        let edge = mesh.vertices.iter().map(far).fold(0., f32::max);
+        assert!((edge - 64.5).abs() < 0.01, "half a pixel past the circle, not {edge}");
+        for v in &mesh.vertices {
+            let clear = far(v) > 64.;
+            assert_eq!(v.color.a(), if clear { 0 } else { 255 }, "at {}", far(v));
+        }
+    }
+
+    #[test]
     fn circles_keep_exact_vertices_and_expire_when_the_card_leaves() {
         let ctx = egui::Context::default();
         let r = area(32.25, -19.75, 127.375, 127.375);
         let texture = egui::TextureId::Managed(34);
         let color = Color32::from_rgba_unmultiplied(230, 230, 230, 183);
         let zoom = 1.013;
-        let cover = CircleCover::new(r, texture, zoom, color);
+        let cover = CircleCover::new(r, texture, zoom, color, 0.5);
         let first = cover.cached(&ctx);
         assert_eq!(first.texture_id, texture);
-        assert_eq!(first.vertices.len(), 98);
-        assert_eq!(first.indices.len(), 288);
+        assert_eq!(first.vertices.len(), 195);
+        assert_eq!(first.indices.len(), 864);
         assert_eq!(first.vertices[0].pos, r.center());
         assert_eq!(first.vertices[0].uv, pos2(0.5, 0.5));
         for i in 0..=96 {
             let dir = Vec2::angled(i as f32 * std::f32::consts::TAU / 96.);
-            let vertex = first.vertices[i + 1];
-            assert_eq!(vertex.pos, r.center() + dir * r.width() * 0.5);
-            assert_eq!(vertex.uv, pos2(0.5, 0.5) + dir * (0.5 / zoom));
+            let radius = r.width() * 0.5;
+            let [vertex, edge] = [first.vertices[2 * i + 1], first.vertices[2 * i + 2]];
+            assert_eq!(vertex.pos, r.center() + dir * (radius - 0.5));
+            assert_eq!(vertex.uv, pos2(0.5, 0.5) + dir * (0.5 / zoom * (1. - 0.5 / radius)));
             assert_eq!(vertex.color, color);
+            assert_eq!(edge.pos, r.center() + dir * (radius + 0.5));
+            assert_eq!(edge.uv, pos2(0.5, 0.5) + dir * (0.5 / zoom));
+            assert_eq!(edge.color, Color32::TRANSPARENT);
             if i > 0 {
+                let b = 2 * i as u32 + 1;
                 assert_eq!(
-                    &first.indices[(i - 1) * 3..i * 3],
-                    &[0, i as u32, i as u32 + 1]
+                    &first.indices[(i - 1) * 9..i * 9],
+                    &[0, b - 2, b, b - 2, b - 1, b, b, b - 1, b + 1]
                 );
             }
         }
         ctx.memory_mut(|m| m.caches.update());
         assert!(Arc::ptr_eq(&first, &cover.cached(&ctx)));
         for changed in [
-            CircleCover::new(r.translate(vec2(0., 0.125)), texture, zoom, color),
-            CircleCover::new(r.expand(0.125), texture, zoom, color),
-            CircleCover::new(r, egui::TextureId::Managed(35), zoom, color),
-            CircleCover::new(r, texture, zoom.next_up(), color),
-            CircleCover::new(r, texture, zoom, Color32::WHITE),
+            CircleCover::new(r.translate(vec2(0., 0.125)), texture, zoom, color, 0.5),
+            CircleCover::new(r.expand(0.125), texture, zoom, color, 0.5),
+            CircleCover::new(r, egui::TextureId::Managed(35), zoom, color, 0.5),
+            CircleCover::new(r, texture, zoom.next_up(), color, 0.5),
+            CircleCover::new(r, texture, zoom, Color32::WHITE, 0.5),
+            CircleCover::new(r, texture, zoom, color, 0.25),
         ] {
             let mesh = changed.cached(&ctx);
             assert!(!Arc::ptr_eq(&first, &mesh));

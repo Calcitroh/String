@@ -255,6 +255,17 @@ fn row_link(
     response.is_some_and(|r| r.clicked())
 }
 
+/// Where a wide song table's album, date and heart columns begin, from its left edge. A playlist's own table takes
+/// them from here too, so every list of songs lines up.
+pub fn columns_at(w: f32) -> [f32; 3] {
+    let like = w - 154.;
+    [
+        66. + (w - 260.).max(180.) * 0.50,
+        like - (w * 0.16).max(88.),
+        like,
+    ]
+}
+
 /// Drag payloads use Ids. A right-click returns `Action::Menu`; the caller opens `ui::menus::track_menu`.
 pub fn show(
     ui: &mut Ui,
@@ -281,17 +292,9 @@ pub fn show(
     let compact = w < 670.;
     let album = !compact && columns != Columns::Album;
     let extra = !compact && matches!(columns, Columns::Liked | Columns::Added | Columns::Popular);
-    let like_x = w - 154.;
-    let title_end = if album {
-        66. + (w - 260.).max(180.) * 0.50
-    } else {
-        like_x
-    };
-    let extra_x = if extra {
-        like_x - (w * 0.16).max(88.)
-    } else {
-        like_x
-    };
+    let [album_x, date_x, like_x] = columns_at(w);
+    let title_end = if album { album_x } else { like_x };
+    let extra_x = if extra { date_x } else { like_x };
     let cols = [12., 66., title_end, extra_x, w - 104., w - 58.];
     let (_, header) = ui.allocate_space(vec2(w, 36.));
     let base = header.left();
@@ -314,9 +317,6 @@ pub fn show(
         if a == 0 {
             r = r.with_min_x(base + 28.);
         }
-        if a == 4 {
-            r = r.with_min_x(r.right() - 31.);
-        }
         let sorted;
         let caption = if let Some((key, ascending)) = sort
             && key == k
@@ -326,16 +326,23 @@ pub fn show(
         } else {
             title
         };
-        label(
+        super::spaced(
             ui.painter(),
             r,
             caption,
             "Mono",
             10.,
+            0.,
             if sort.is_some_and(|(key, _)| key == k) {
                 pal().text
             } else {
                 pal().muted
+            },
+            // The times end at the column's right edge, so their heading does too.
+            if a == 4 {
+                Align2::RIGHT_CENTER
+            } else {
+                Align2::LEFT_CENTER
             },
         );
         if sort.is_some() && !k.is_empty() && hit(ui, r, ("sort", k), title).clicked() {
@@ -485,7 +492,7 @@ pub fn show(
                     &value,
                     "Mono",
                     11.,
-                    pal().faint,
+                    super::row_dates::ink(pal()),
                 );
             }
             let is_liked =
@@ -609,6 +616,60 @@ mod selection_tests {
             }
             assert_eq!(draw(bounds.center().x).1, egui::CursorIcon::PointingHand);
             assert_ne!(draw(bounds.right() + 10.).1, egui::CursorIcon::PointingHand);
+        }
+    }
+
+    #[test]
+    fn the_time_heading_ends_where_the_times_do() {
+        let ctx = Context::default();
+        crate::theme::install(&ctx);
+        let mut library = string_core::library::Library::default();
+        let mut song = string_core::library::Track {
+            path: "a.flac".into(),
+            ..Default::default()
+        };
+        song.tags.duration = 24.;
+        library.tracks.push(song);
+        let s = Session::new(Default::default(), Default::default(), library);
+        let none = serde_json::Value::Null;
+        for sort in [None, Some(("duration", true))] {
+            let output = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(1092.);
+                let table = Table {
+                    ids: &s.models.songs,
+                    models: &s.models,
+                    columns: Columns::Added,
+                    liked: &none,
+                    plays: &none,
+                    now: None,
+                    playing: false,
+                    tint: Tint::Mono,
+                    mono: false,
+                    playlist: false,
+                    sort,
+                };
+                show(ui, table, &mut Selection::default(), &mut CoverCache::new(&ctx));
+            });
+            let end = |start: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text().starts_with(start) => {
+                            assert!(!t.galley.elided, "{start} is cut short");
+                            Some(t.pos.x + t.galley.size().x)
+                        }
+                        _ => None,
+                    })
+                    .expect(start)
+            };
+            assert!(
+                (end("TIME") - end("0:24")).abs() <= 1.,
+                "TIME ends at {}, the times at {}",
+                end("TIME"),
+                end("0:24")
+            );
+            output.drop_without_applying_deltas();
         }
     }
 

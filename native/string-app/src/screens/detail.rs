@@ -40,7 +40,8 @@ pub fn filter(ui: &mut Ui, v: &mut View<'_>, field: Rect, hint: &str) {
             .id(id)
             .font(font("UI", 12.5))
             .hint_text(hint)
-            .frame(egui::Frame::NONE),
+            .frame(egui::Frame::NONE)
+            .align(egui::Align2::LEFT_CENTER),
     );
     if clear
         && ui::icon_btn(
@@ -162,12 +163,15 @@ pub fn hero(ui: &mut Ui, v: &mut View<'_>, h: Hero<'_>) {
     let title = p.layout_job(job);
     let base = cover.bottom() - 5.;
     let y = base - 25. - title.size().y;
-    p.text(
+    ui::menus::caps(
+        &p,
         pos2(x, y + 4.),
         egui::Align2::LEFT_BOTTOM,
-        h.label.to_uppercase(),
-        font("Strong", 11.),
-        pal().text,
+        h.label,
+        "HUD",
+        10.5,
+        0.2,
+        v.tint.ink(1.),
     );
     p.galley(pos2(x, y + 5.), title, Color32::WHITE);
     let mut mx = x;

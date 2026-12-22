@@ -243,6 +243,10 @@ fn fallback_art(seed: String) -> Arc<CoverSource> {
     })
 }
 fn total(model: &Listening, from: chrono::NaiveDate, to: chrono::NaiveDate) -> f64 {
+    // All time starts after today when the first plays were recorded with the PC's clock ahead.
+    if from > to {
+        return 0.;
+    }
     model.days().range(from..=to).map(|(_, d)| d.s).sum()
 }
 /// Pure chart and ranking data, with no references to the UI or session.
@@ -262,22 +266,25 @@ impl Calculated {
         let now = Local::now().naive_local();
         let week = week_start();
         let period = |k| model.period(k, now, week).expect("current calendar period");
-        let tiles = KINDS[..4]
+        let first = model.first_day();
+        let since = |day: chrono::NaiveDate| format!("Since {}", day.format("%b %-d, %Y"));
+        let tiles = KINDS
             .iter()
             .map(|&(k, _, _, prev)| {
                 let p = period(k);
-                let (from, to) = p.previous.unwrap();
-                (
-                    duration(total(model, p.from, p.to), false),
-                    format!("{prev} {}", duration(total(model, from, to), false)),
-                )
+                let below = match p.previous {
+                    Some((from, to)) => {
+                        format!("{prev} {}", duration(total(model, from, to), false))
+                    }
+                    None => first.map_or_else(|| "Nothing yet".into(), since),
+                };
+                (duration(total(model, p.from, p.to), false), below)
             })
             .collect();
-        let first = model.first_day();
         let subtitle = first.map_or_else(
             || "Time spent listening, counted as you play".into(),
             |day| {
-                let mut s = format!("Since {}", day.format("%b %-d, %Y"));
+                let mut s = since(day);
                 let streak = model.streak(now.date());
                 if streak > 1 {
                     s.push_str(&format!(" · {streak}-day streak"));
@@ -695,88 +702,98 @@ fn play_ranked_song(v: &mut View<'_>, rows: &[Rank], id: &str, period: &str, nam
     }
 }
 
+/// The totals, which are also how the period below them is chosen.
 fn periods(ui: &mut Ui, v: &mut View<'_>, snapshot: &Snapshot) {
     let wave = Motion::current(ui.ctx()).wave(ui.ctx(), ui.scope_id().with("totals"));
-    let cols = if ui.available_width() < 760. { 2 } else { 4 };
-    let width = (ui.available_width() - 12. * (cols - 1) as f32) / cols as f32;
-    for row in (0..4).step_by(cols) {
+    let cols = tile_columns(ui.available_width());
+    let room = (ui.available_width() - 12. * (cols - 1) as f32) / cols as f32 - 32.;
+    let size = total_size(ui.painter(), &snapshot.tiles, room);
+    for (row, kinds) in KINDS.chunks(cols).enumerate() {
+        if row > 0 {
+            ui.add_space(12.);
+        }
+        let row = row * cols;
+        // A last row with fewer totals gives them the whole width.
+        let width = (ui.available_width() - 12. * (kinds.len() - 1) as f32) / kinds.len() as f32;
         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 102.));
-        for (col, &(kind, key, title, _)) in KINDS[row..row + cols].iter().enumerate() {
+        for (col, &(kind, key, title, _)) in kinds.iter().enumerate() {
             let r = area(
                 rect.left() + col as f32 * (width + 12.),
                 rect.top(),
                 width,
                 102.,
             );
-            let resp = ui::hit(ui, r, ("tile", key), title);
-            let light = ui::feedback(&resp, resp.hovered() || resp.has_focus());
             let selected = kind == snapshot.kind;
-            let border = if selected {
-                v.tint.ink(0.62 + 0.18 * light)
-            } else {
-                pal().hair2.lerp_to_gamma(v.tint.ink(0.45), light)
-            };
-            let mut painter = ui.painter().clone();
-            let progress = wave.at(row + col, 4);
-            painter.multiply_opacity(0.5 + 0.5 * progress);
-            let p = &painter;
-            p.rect(
-                r,
-                0,
-                if selected {
-                    v.tint.ink(0.06 + 0.02 * light)
-                } else {
-                    stats_panel().lerp_to_gamma(pal().raised, light)
-                },
-                (1., border),
-                StrokeKind::Inside,
-            );
-            let r = r.translate(vec2(0., 6. * (1. - progress)));
-            let inner = r.shrink2(vec2(16., 0.));
-            let band = |lo, hi| inner.with_min_y(r.top() + lo).with_max_y(r.top() + hi);
-            ui::label(
-                p,
-                band(0., 46.),
-                &title.to_uppercase(),
-                "HUD",
-                11.5,
-                if selected {
-                    v.tint.ink(1.)
-                } else {
-                    pal().secondary
-                },
-            );
-            ui::label(
-                p,
-                band(28., 76.),
-                &snapshot.tiles[row + col].0,
-                "Strong",
-                24.,
-                pal().text,
-            );
-            ui::label(
-                p,
-                band(65., 95.),
-                &snapshot.tiles[row + col].1,
-                "Mono",
-                11.,
-                pal().muted,
-            );
-            if resp.clicked() {
+            let progress = wave.at(row + col, KINDS.len());
+            let total = &snapshot.tiles[row + col];
+            if total_card(ui, r, key, title, total, size, selected, progress, v.tint).clicked() {
                 v.s.set_field("statsKind", key.into());
             }
         }
-        if row + cols < 4 {
-            ui.add_space(12.);
-        }
     }
-    ui.add_space(22.);
-    let options = KINDS.map(|(_, key, title, _)| (key, title));
-    let current = KINDS.iter().find(|k| k.0 == snapshot.kind).unwrap().1;
-    if let Some(key) = ui::panel::seg(ui, &options, current, v.tint) {
-        v.s.set_field("statsKind", key.into());
+}
+/// One period's total over what it's compared with.
+#[allow(clippy::too_many_arguments)]
+fn total_card(
+    ui: &mut Ui,
+    r: egui::Rect,
+    key: &str,
+    title: &str,
+    (total, below): &(String, String),
+    size: f32,
+    selected: bool,
+    progress: f32,
+    tint: Tint,
+) -> egui::Response {
+    let resp = ui.interact(r, ui.scope_id().with(("tile", key)), egui::Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, format!("{title}, {total}"))
+    });
+    let light = ui::feedback(&resp, resp.hovered() || resp.has_focus());
+    let border = if selected {
+        tint.ink(0.62 + 0.18 * light)
+    } else {
+        pal().hair2.lerp_to_gamma(tint.ink(0.45), light)
+    };
+    let mut painter = ui.painter().clone();
+    painter.multiply_opacity(0.5 + 0.5 * progress);
+    let p = &painter;
+    p.rect(
+        r,
+        0,
+        if selected {
+            tint.ink(0.06 + 0.02 * light)
+        } else {
+            stats_panel().lerp_to_gamma(pal().raised, light)
+        },
+        (1., border),
+        StrokeKind::Inside,
+    );
+    let r = r.translate(vec2(0., 6. * (1. - progress)));
+    let inner = r.shrink2(vec2(16., 0.));
+    let band = |lo, hi| inner.with_min_y(r.top() + lo).with_max_y(r.top() + hi);
+    let ink = if selected { tint.ink(1.) } else { pal().secondary };
+    ui::label(p, band(0., 46.), &title.to_uppercase(), "HUD", 11.5, ink);
+    ui::label(p, band(28., 76.), total, "Strong", size, pal().text);
+    ui::label(p, band(65., 95.), below, "Mono", 11., pal().muted);
+    resp
+}
+/// The size the totals are written at: 24, or smaller together so the longest of them fits in `room`.
+fn total_size(p: &egui::Painter, totals: &[(String, String)], room: f32) -> f32 {
+    let widest = totals
+        .iter()
+        .map(|(total, _)| ui::labels::unwrapped(p, total, font("Strong", 24.), pal().text).size().x)
+        .fold(0., f32::max);
+    // Down to the half pixel below, so rounding never asks for more than there is.
+    if widest <= room { 24. } else { (48. * room / widest).floor() / 2. }
+}
+/// How many totals share a row: all five once "Last month 120 hr 45 min" fits under each.
+fn tile_columns(width: f32) -> usize {
+    match width {
+        w if w >= 990. => 5,
+        w if w >= 620. => 3,
+        _ => 2,
     }
-    ui.add_space(14.);
 }
 /// The Stats panels' fill: near-black, in the theme's tone.
 fn stats_panel() -> egui::Color32 {
@@ -1065,6 +1082,84 @@ mod locale_tests {
     }
 
     #[test]
+    fn a_total_and_its_comparison_fit_every_card() {
+        // "Last month 120 hr 45 min" in 11 px Mono, and the card's 16 px margins.
+        let needed = 24. * 6.45 + 32.;
+        for width in 480..1600 {
+            let width = width as f32;
+            let cols = tile_columns(width);
+            let card = (width - 12. * (cols - 1) as f32) / cols as f32;
+            assert!(card >= needed, "{cols} cards of {card} in {width}");
+        }
+        assert_eq!(tile_columns(1092.), 5, "one row at the size String opens at");
+    }
+
+    #[test]
+    fn a_total_of_thousands_of_hours_is_never_cut() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let tiles: Vec<_> = ["15 min", "45 min", "120 hr 45 min", "8784 hr 45 min", "10000 hr 45 min"]
+            .map(|total| (total.to_owned(), String::new()))
+            .into();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            for width in 480..1600 {
+                let cols = tile_columns(width as f32);
+                let room = (width as f32 - 12. * (cols - 1) as f32) / cols as f32 - 32.;
+                let size = total_size(ui.painter(), &tiles, room);
+                assert!((16. ..=24.).contains(&size), "{size} px text in {width}");
+                for (total, _) in &tiles {
+                    let r = area(0., 0., room, 48.);
+                    let drawn = ui::spaced(ui.painter(), r, total, "Strong", size, 0., pal().text, Align2::LEFT_CENTER);
+                    let whole = ui.painter().layout_no_wrap(total.clone(), font("Strong", size), pal().text);
+                    assert!(drawn.width() + 0.5 >= whole.size().x, "{total} was cut in {width}");
+                }
+            }
+            assert_eq!(total_size(ui.painter(), &tiles[..3], 156.), 24., "ordinary totals keep their size");
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn a_screen_reader_hears_which_total_is_chosen() {
+        use egui::accesskit::{Role, Toggled};
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            for (i, (title, total)) in [("This week", "45 min"), ("All time", "2 hr 30 min")].into_iter().enumerate() {
+                let r = area(i as f32 * 212., 0., 200., 102.);
+                let total = (total.to_owned(), String::new());
+                total_card(ui, r, title, title, &total, 24., i == 1, 1., Tint::Mono);
+            }
+        });
+        let nodes = &output.platform_output.accesskit_update.as_ref().expect("accessible nodes").nodes;
+        let mut heard: Vec<_> = nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::RadioButton)
+            .map(|(_, n)| (n.label().unwrap_or_default().to_owned(), n.toggled()))
+            .collect();
+        heard.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            heard,
+            [
+                ("All time, 2 hr 30 min".to_owned(), Some(Toggled::True)),
+                ("This week, 45 min".to_owned(), Some(Toggled::False)),
+            ]
+        );
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn listening_dated_after_today_counts_as_no_time_yet() {
+        // The first plays were recorded with the PC's clock ahead: All time runs from then back to today.
+        let song = string_core::stats::Track("a".into(), "Glass Orbit".into(), "Test Signal".into());
+        let mut model = Listening::default();
+        assert!(model.add(&song, 20., Local::now().naive_local() + chrono::Days::new(400)));
+        let page = Calculated::read(&model, Week);
+        assert_eq!(page.tiles.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["0 min"; 5]);
+    }
+
+    #[test]
     fn phone_status_uses_middle_dots_before_the_check_error_and_link() {
         let phone = serde_json::json!({"plays":1,"at":Local::now().timestamp_millis(),"error":"unavailable"});
         assert!(phone_note(&phone).ends_with(" · checked just now · couldn't read it last time ·"));
@@ -1075,7 +1170,7 @@ mod locale_tests {
 fn your_week(ui: &mut Ui, v: &mut View<'_>) {
     let monday = string_core::stats::last_full_week(Local::now().date_naive());
     let sunday = monday + chrono::Days::new(6);
-    ui.add_space(12.);
+    ui.add_space(22.);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.;
         if crate::ui::panel::Btn::new("Your week", v.tint)
@@ -1095,5 +1190,5 @@ fn your_week(ui: &mut Ui, v: &mut View<'_>) {
             .color(pal().muted),
         );
     });
-    ui.add_space(6.);
+    ui.add_space(16.);
 }

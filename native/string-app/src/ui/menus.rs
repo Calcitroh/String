@@ -22,7 +22,7 @@ use crate::{
 };
 use egui::{
     Align, Align2, Area, Color32, Context, Frame, Id, Key, Layout, Modifiers, Order, Painter, Pos2,
-    Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
+    Rect, Response, Sense, Shape, StrokeKind, Ui,
     epaint::Shadow,
     pos2,
     text::{CCursor, CCursorRange, LayoutJob},
@@ -1344,22 +1344,7 @@ fn dialog_btn(ui: &mut Ui, text: &str, look: Look, hi: Tint) -> Response {
             }
             if hot { pal().text } else { pal().muted }
         }
-        Look::Primary => {
-            let (a, b) = (r.min, r.max);
-            p.add(Shape::convex_polygon(
-                vec![
-                    pos2(a.x + 8., a.y),
-                    pos2(b.x, a.y),
-                    pos2(b.x, b.y - 8.),
-                    pos2(b.x - 8., b.y),
-                    pos2(a.x, b.y),
-                    pos2(a.x, a.y + 8.),
-                ],
-                if hot { Color32::WHITE } else { hi.ink(1.) },
-                Stroke::NONE,
-            ));
-            ink
-        }
+        Look::Primary => super::panel::main_plate(p, r, 8., hi, f32::from(hot), 1.),
         Look::Danger => {
             if hot {
                 p.rect_filled(r, 0, Color32::WHITE);

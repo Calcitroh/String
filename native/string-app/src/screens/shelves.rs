@@ -433,7 +433,7 @@ fn chip(ui: &mut Ui, r: Rect, salt: (&str, &str), label: &str, on: bool) -> bool
         p.rect_stroke(r, 0, (1., pal().hair2), StrokeKind::Inside);
     }
     let color = match (on, hover) {
-        (false, _) => pal().faint,
+        (false, _) => pal().dim,
         (true, true) => pal().text,
         (true, false) => pal().muted,
     };

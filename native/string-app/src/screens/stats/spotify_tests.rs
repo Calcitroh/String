@@ -101,6 +101,15 @@ fn stats_include_the_spotify_layer() {
         day.tiles[0],
         ("1 min".to_string(), "Yesterday 5 min".to_string())
     );
+    // All time is a total of its own: 30 s, 416 s, 40 s, 300 s and 1,200 s.
+    assert_eq!(day.tiles.len(), KINDS.len());
+    assert_eq!(
+        day.tiles[4],
+        (
+            "33 min".to_string(),
+            format!("Since {}", first.format("%b %-d, %Y"))
+        )
+    );
     assert_eq!(day.buckets[9].seconds, 70.);
     assert_eq!(
         day.subtitle,

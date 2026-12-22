@@ -102,13 +102,13 @@ impl Probe {
                 if !v.views.filter.is_empty() {
                     return Err("Escape did not clear the filter".into());
                 }
-                self.click(pos2(width - 102., 199.));
+                self.click(pos2(width - 102., 181.));
             }
             6 => {
                 if v.s.field("sort")["key"] != "duration" {
                     return Err("Time column did not sort Songs".into());
                 }
-                self.click(pos2(width - 102., 199.));
+                self.click(pos2(width - 102., 181.));
             }
             7 => {
                 if self.original_sort["key"] != "duration" && v.s.field("sort")["dir"] != -1 {
