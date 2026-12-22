@@ -237,6 +237,22 @@ impl Probe {
                     return Err("Right-clicking an album card did not open its song menu".into());
                 }
                 crate::ui::menus::close_menu();
+                // the artist's name in the player bar, just after the cover
+                self.click(pos2(97., ctx.viewport_rect().height() - 32.));
+            }
+            24 => {
+                let Some(song) = v.s.bar_song(v.st) else {
+                    return Ok(false);
+                };
+                let page = if song.artist_key.is_empty() {
+                    Route::Songs
+                } else {
+                    Route::Artist(song.artist_key.clone())
+                };
+                if v.views.history.current != page {
+                    return Err("The artist in the player bar did not open their page".into());
+                }
+                v.go(Route::Albums);
                 check_dropped_paths(v)?;
                 super::albums::set_sort(v, self.original_album_sort.clone());
                 v.s.set_field("albumView", self.original_album_view.clone());

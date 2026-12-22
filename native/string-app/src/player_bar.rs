@@ -1,9 +1,14 @@
 use crate::{
+    model::Song,
+    route::Route,
     theme::{themes, *},
     ui::{self, area, covers::Size},
     view::{Overlay, View},
 };
-use egui::{Align2, Color32, Rect, Ui, Vec2, pos2, vec2};
+use egui::{
+    Align2, Color32, Galley, Painter, Pos2, Rangef, Rect, Ui, Vec2, pos2, text::CCursor, vec2,
+};
+use std::sync::Arc;
 use string_core::queue::Repeat;
 
 struct BarLayout {
@@ -46,6 +51,108 @@ impl BarLayout {
 
 pub(crate) fn bars_fit(r: Rect) -> bool {
     BarLayout::new(r).bars_x.is_some()
+}
+
+/// "artist · album" under the title, one line cut with "…" at the end of its room. Each name opens its own page; the
+/// rest of the corner (the cover, the title, the space around them) goes to the song.
+struct Names {
+    at: Rect,
+    line: Arc<Galley>,
+    artist: Rangef,
+    album: Rangef,
+}
+
+impl Names {
+    fn new(p: &Painter, r: Rect, song: Option<&Song>) -> Option<Self> {
+        let song = song?;
+        let artist = song.artist_name();
+        let text = if song.album.is_empty() {
+            artist.to_owned()
+        } else {
+            format!("{artist} · {}", song.album)
+        };
+        let color = Color32::PLACEHOLDER;
+        let (at, line) = ui::place(p, r, &text, "UI", 12., 0., color, Align2::LEFT_CENTER)?;
+        // a letter cut away counts as the line's end
+        let x = |n| at.left() + line.pos_from_cursor(CCursor::new(n)).left();
+        let end = artist.chars().count();
+        Some(Self {
+            artist: Rangef::new(at.left(), x(end)),
+            album: Rangef::new(x(end + 3), at.right()),
+            at,
+            line,
+        })
+    }
+    /// Draws the line, the name under the pointer lit and underlined. Returns the page a click asked for, and where the
+    /// song's menu should open: a right-click on a name counts as one on the song.
+    fn show(
+        self,
+        ui: &mut Ui,
+        r: Rect,
+        song: &Song,
+        key: Option<u64>,
+        mut menu: Option<Pos2>,
+        t: Tint,
+    ) -> (Option<Route>, Option<Pos2>) {
+        let mut page = None;
+        let mut lit = None;
+        for (id, x, name, to, route) in [
+            (
+                "bar artist",
+                self.artist,
+                &song.artist,
+                &song.artist_key,
+                Route::Artist as fn(Arc<str>) -> Route,
+            ),
+            (
+                "bar album",
+                self.album,
+                &song.album,
+                &song.album_key,
+                Route::Album,
+            ),
+        ] {
+            if to.is_empty() || x.span() <= 0. {
+                continue;
+            }
+            // the key: a click that ends on the next song isn't one on its artist
+            let link = ui::hit(ui, Rect::from_x_y_ranges(x, r.y_range()), (id, key), name)
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            menu = menu.or(ui::menus::menu_pos(&link));
+            if link.clicked() {
+                page = Some(route(to.clone()));
+            }
+            if link.hovered() || link.has_focus() {
+                lit = Some(x);
+            }
+        }
+        let p = ui.painter();
+        let Some(x) = lit else {
+            ui::paint_placed(p, r, 0., self.at, self.line, pal().muted);
+            return (page, menu);
+        };
+        for (part, color) in [
+            (Rangef::new(r.left(), x.min), pal().muted),
+            (x, pal().text),
+            (Rangef::new(x.max, r.right()), pal().muted),
+        ] {
+            if part.span() > 0. {
+                let clip = Rect::from_x_y_ranges(part, r.y_range().expand(3.));
+                p.with_clip_rect(p.clip_rect().intersect(clip)).galley(
+                    self.at.min,
+                    self.line.clone(),
+                    color,
+                );
+            }
+        }
+        if let Some(row) = self.line.rows.first()
+            && let Some(glyph) = row.glyphs.first()
+        {
+            let baseline = self.at.top() + row.pos.y + glyph.pos.y;
+            p.hline(x, baseline + 3., (1., t.ink(0.5)));
+        }
+        (page, menu)
+    }
 }
 
 /// The player bar, laid out as the web version's grid: three columns (`minmax(200px, 1fr) minmax(320px, 1.6fr)
@@ -128,23 +235,11 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         pal().text,
         Align2::LEFT_CENTER,
     );
-    let sub = ui::spaced(
-        &p,
-        area(text_x, cy + 2., text_w, 16.),
-        &song.map_or_else(String::new, |s| {
-            if s.album.is_empty() {
-                s.artist_name().to_owned()
-            } else {
-                format!("{} · {}", s.artist_name(), s.album)
-            }
-        }),
-        "UI",
-        12.,
-        0.,
-        pal().muted,
-        Align2::LEFT_CENTER,
-    );
-    let text_end = title.right().max(sub.right()).max(text_x);
+    let sub_r = area(text_x, cy + 2., text_w, 16.);
+    let names = Names::new(&p, sub_r, song);
+    let text_end = title
+        .right()
+        .max(names.as_ref().map_or(text_x, |n| n.at.right()));
     let liked = song.is_some_and(|s| !v.s.field("liked")[s.id.as_str()].is_null());
     let has_song = song.is_some();
     let info = ui::hit(
@@ -153,10 +248,17 @@ pub fn show(ui: &mut Ui, v: &mut View<'_>) {
         "jump song",
         "Show current song",
     );
-    if let (Some(at), Some(s)) = (ui::menus::menu_pos(&info), song) {
+    let mut menu = ui::menus::menu_pos(&info);
+    let mut page = None;
+    if let (Some(names), Some(s)) = (names, song) {
+        (page, menu) = names.show(ui, sub_r, s, v.st.key, menu, t);
+    }
+    if let (Some(at), Some(s)) = (menu, song) {
         ui::menus::track_menu(vec![s.id.clone()], at, ui::menus::Origin::none());
     }
-    if info.clicked() {
+    if let Some(page) = page {
+        v.go(page);
+    } else if info.clicked() {
         v.jump_current();
     }
     if has_song
@@ -467,6 +569,14 @@ mod player_tests {
             serde_json::from_value(json!({"path":"next.wav","title":"Next","duration":3600}))
                 .unwrap(),
         );
+        lib.tracks.push(
+            serde_json::from_value(json!({"path":"named.wav","title":"Named","artist":"Ada & Bo","album":"North Lines","duration":100}))
+                .unwrap(),
+        );
+        lib.tracks.push(
+            serde_json::from_value(json!({"path":"long.wav","title":"Long","artist":"An Orchestra With A Very Long Name Indeed ".repeat(4),"album":"Far Away","duration":100}))
+                .unwrap(),
+        );
         let mut s = Session::new(Default::default(), Default::default(), lib);
         assert!(
             s.state
@@ -602,6 +712,128 @@ mod player_tests {
             assert!(painted(&frame(ctx, v, vec![]).1, "Nothing playing"));
             v.st.key = Some(0);
             assert!(painted(&frame(ctx, v, vec![]).1, "Test"));
+        });
+    }
+    fn click(ctx: &Context, v: &mut View<'_>, at: Pos2, which: PointerButton) {
+        frame(ctx, v, vec![Event::PointerMoved(at)]);
+        frame(ctx, v, vec![button(at, which, true)]);
+        frame(ctx, v, vec![button(at, which, false)]);
+    }
+    /// The middle of `part` as the bar paints it, inside the line that reads `line`.
+    fn middle(shapes: &[Shape], line: &str, part: &str) -> Pos2 {
+        let from = line[..line.find(part).unwrap()].chars().count();
+        shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Text(t) if t.galley.job.text == line => {
+                    let x = |n| {
+                        let at = t.galley.pos_from_cursor(egui::text::CCursor::new(n));
+                        t.pos.x + at.left()
+                    };
+                    Some(pos2(
+                        (x(from) + x(from + part.chars().count())) / 2.,
+                        t.pos.y + t.galley.size().y / 2.,
+                    ))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {line}"))
+    }
+    fn play(v: &mut View<'_>, id: &str) {
+        v.s.play_ids(v.player, &[id], 0, Value::Null);
+        v.st.key = Some(1);
+        assert_eq!(v.s.bar_song(v.st).unwrap().id, id);
+    }
+    #[test]
+    fn the_artist_and_album_in_the_bar_open_their_pages() {
+        const LINE: &str = "Ada & Bo · North Lines";
+        with_bar(|ctx, v| {
+            play(v, "named.wav");
+            let song = v.s.bar_song(v.st).unwrap();
+            let (artist, album) = (song.artist_key.clone(), song.album_key.clone());
+            let (_, shapes) = frame(ctx, v, vec![]);
+            for (at, page) in [
+                (middle(&shapes, LINE, "Ada & Bo"), Route::Artist(artist)),
+                (middle(&shapes, LINE, "North Lines"), Route::Album(album)),
+                (middle(&shapes, "Named", "Named"), Route::Songs),
+                (pos2(46., 458.), Route::Songs),
+            ] {
+                v.go(Route::Home);
+                v.views.reveal_id = None;
+                click(ctx, v, at, PointerButton::Primary);
+                assert_eq!(v.views.history.current, page);
+                let song = (page == Route::Songs).then_some("named.wav");
+                assert_eq!(v.views.reveal_id.as_deref(), song);
+            }
+        });
+    }
+    #[test]
+    fn a_name_in_the_bar_lights_up_under_the_pointer_and_keeps_the_song_menu() {
+        // The open menu is shared by the whole process: one test at a time.
+        let _turn = crate::playlist_art::TEST_TURN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        const LINE: &str = "Ada & Bo · North Lines";
+        with_bar(|ctx, v| {
+            play(v, "named.wav");
+            let (_, shapes) = frame(ctx, v, vec![]);
+            let lit = |shapes: &[Shape]| {
+                shapes
+                    .iter()
+                    .filter(|s| matches!(s, Shape::Text(t) if t.galley.job.text == LINE && t.fallback_color == pal().text))
+                    .count()
+            };
+            let (artist, title) = (
+                middle(&shapes, LINE, "Ada & Bo"),
+                middle(&shapes, "Named", "Named"),
+            );
+            for (at, on) in [(title, 0), (artist, 1)] {
+                frame(ctx, v, vec![Event::PointerMoved(at)]);
+                assert_eq!(lit(&frame(ctx, v, vec![]).1), on);
+            }
+            v.go(Route::Home);
+            ui::menus::close_menu();
+            click(ctx, v, artist, PointerButton::Secondary);
+            assert!(ui::menus::is_open(), "the song's own menu");
+            assert_eq!(v.views.history.current, Route::Home);
+            ui::menus::close_menu();
+        });
+    }
+    #[test]
+    fn a_name_the_bar_has_no_page_or_room_for_is_not_a_link() {
+        with_bar(|ctx, v| {
+            // no artist and no album: the line shows the song, as the rest of the corner does
+            let (_, shapes) = frame(ctx, v, vec![]);
+            let at = middle(&shapes, "Unknown artist", "Unknown artist");
+            v.go(Route::Home);
+            click(ctx, v, at, PointerButton::Primary);
+            assert_eq!(v.views.history.current, Route::Songs);
+            // a name cut short reaches the end of its room and no further: the heart after it stays the heart
+            play(v, "long.wav");
+            let artist = v.s.bar_song(v.st).unwrap().artist_key.clone();
+            let (_, shapes) = frame(ctx, v, vec![]);
+            let line = shapes
+                .iter()
+                .find_map(|s| match s {
+                    Shape::Text(t) if t.galley.job.text.ends_with("Far Away") => {
+                        assert!(t.galley.elided);
+                        Some(t.galley.rect.translate(t.pos.to_vec2()))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            for (at, page) in [
+                (
+                    pos2(line.right() - 3., line.center().y),
+                    Route::Artist(artist),
+                ),
+                (pos2(line.right() + 13. + 16., 458.), Route::Home),
+            ] {
+                v.go(Route::Home);
+                click(ctx, v, at, PointerButton::Primary);
+                assert_eq!(v.views.history.current, page);
+            }
+            assert!(!v.s.field("liked")["long.wav"].is_null());
         });
     }
     #[test]

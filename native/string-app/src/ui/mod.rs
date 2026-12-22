@@ -156,7 +156,7 @@ pub fn glowing(
         None => Rect::from_min_size(align.pos_in_rect(&r), Vec2::ZERO),
     }
 }
-fn paint_placed(
+pub(crate) fn paint_placed(
     p: &Painter,
     r: Rect,
     spacing: f32,
@@ -279,7 +279,7 @@ fn shared_panel_clips_only_when_all_label_vertices_fit() {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn place(
+pub(crate) fn place(
     p: &Painter,
     r: Rect,
     text: &str,
